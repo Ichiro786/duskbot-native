@@ -1,21 +1,57 @@
+<div align="center">
+
 # DuskBot Native
 
-An unofficial Kotlin and Jetpack Compose Android client for [dusk bot](https://github.com/DuskBotAI/duskbot). It pairs with a compatible DuskBot workspace; the desktop app, server, and original React/Capacitor client are not included.
+**Your DuskBot workspace, in a native Android app.**
 
-## Build
+Kotlin · Jetpack Compose · Material 3 Expressive · Android 8.0+
 
-Use JDK 21 and Android SDK platform 36, then run:
+[Get the prerelease APK](../../releases/tag/v0.0.1) · [What’s new](docs/native-android/CHANGELOG.md) · [Feature coverage](docs/native-android/PARITY.md)
+
+<br>
+
+<img src="docs/native-android/screenshots/01-home-amoled.png" width="200" alt="AMOLED Pixel home with pinned bots">
+<img src="docs/native-android/screenshots/02-chat-amoled.png" width="200" alt="AMOLED Pixel conversation">
+<img src="docs/native-android/screenshots/50-providers.png" width="200" alt="Provider settings on Android">
+
+<sub>Actual app screens from the emulator, using a test workspace.</sub>
+
+</div>
+
+DuskBot Native is an **unofficial Android client** for [dusk bot](https://github.com/DuskBotAI/duskbot). Pair it with your existing workspace to chat with bots, manage rooms, and use their browser from your phone. The Android interface is built in Compose, not a React or Capacitor shell. You still need a compatible DuskBot workspace: this repo doesn’t include or host the server.
+
+## Make it yours
+
+Pick the home layout and conversation style separately. **AMOLED Pixel** is the default. **Tonal Expressive** uses a softer palette and a frosted chat header; **Quiet Ink** keeps the layout spare. New in 0.4.3: a darker, translucent Tonal search bar, frosted headers for Tonal and Ink, and less work while replies stream.
+
+| AMOLED Pixel | Tonal Expressive | Quiet Ink |
+| :--: | :--: | :--: |
+| <img src="docs/native-android/screenshots/04-chat-sent-amoled.png" width="175" alt="AMOLED Pixel chat"> | <img src="docs/native-android/screenshots/motion-tonal-chat.png" width="175" alt="Tonal Expressive chat"> | <img src="docs/native-android/screenshots/motion-ink-chat.png" width="175" alt="Quiet Ink chat"> |
+
+## What you can do
+
+- **Chat and organize:** stream replies, attach files, react to messages, pin bots and rooms, and use room mentions.
+- **Work from your phone:** control a paired workspace’s browser, choose a model and reasoning level from the composer, and check supported providers in Settings. Some sign-ins and API-key setup still need the computer.
+- **Wake a linked InstaBox machine:** configure it under **Settings → Workspaces → InstaBox wake**. Wake was reported working on the author’s free-plan workspace; provider cooldowns can still apply. [Wake guide](docs/native-android/WAKE.md)
+
+## Install and pair
+
+1. Download the APK from the [v0.0.1 prerelease](../../releases/tag/v0.0.1). The tag starts this repo’s release history; the APK itself is **0.4.3-debug (build 177)**.
+2. Install it on Android 8.0 or later. It sits beside the original DuskBot app. If you already have the matching native debug build 177, this is the same APK.
+3. Open the app and scan your workspace’s pairing QR or enter its pairing code. See the [architecture notes](docs/native-android/ARCHITECTURE.md) for pairing and connection details.
+
+> **Debug prerelease.** The test signing key is public by design and is not a production signing identity. Check the release’s `SHA256SUMS`. Push while the app is closed and other parity features are not finished.
+
+## Build locally
+
+Use **JDK 21** and **Android SDK platform 36**.
 
 ```sh
 ./gradlew :app:assembleDebug :protocol:test :app:testDebugUnitTest :app:lintDebug
 ```
 
-The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. It keeps the same `bot.dusk.nativeapp.debug` application ID and intentionally public **debug-only** keystore as the fork's test APKs. CI version codes start above the fork's builds so compatible debug builds can update in place. Do not use the debug key for public production releases or distribute a private signing key.
+The APK goes to `app/build/outputs/apk/debug/app-debug.apk`. The original fork still hosts the server-backed integration fixture and emulator workflow. The standalone build workflow is an [inactive template](docs/ci/README.md).
 
-The original monorepo provides the real server-backed emulator fixture and TypeScript vector and art regeneration tools. Those scripts are kept as reference; run the full interop/emulator workflow from the [source fork](https://github.com/Ichiro786/duskbot/tree/7ea3d7dcbce7c487c3d37806ff6052e236314099), not as standalone tests. An app-only APK does not replace the server.
+## Credits and license
 
-## Provenance and license
-
-Imported from [Ichiro786/duskbot PR #1](https://github.com/Ichiro786/duskbot/pull/1), code at [71ac470](https://github.com/Ichiro786/duskbot/commit/71ac4703675efe6bedec20d87bf5f1f643675e24), screenshots at [7ea3d7d](https://github.com/Ichiro786/duskbot/commit/7ea3d7dcbce7c487c3d37806ff6052e236314099). Original history remains in the fork. See the [native changelog](docs/native-android/CHANGELOG.md) and [architecture](docs/native-android/ARCHITECTURE.md).
-
-The imported work carries the [PolyForm Noncommercial 1.0.0 license and required notice](LICENSE). See also the app's [third-party notices](app/src/main/assets/licenses/third-party.txt).
+Imported from [Ichiro786/duskbot PR #1](https://github.com/Ichiro786/duskbot/pull/1), with app source at [71ac470](https://github.com/Ichiro786/duskbot/commit/71ac4703675efe6bedec20d87bf5f1f643675e24) and screenshots at [7ea3d7d](https://github.com/Ichiro786/duskbot/commit/7ea3d7dcbce7c487c3d37806ff6052e236314099). Original history stays in the fork. The import preserves dusk bot’s [PolyForm Noncommercial license and required notice](LICENSE) and the app’s [third-party notices](app/src/main/assets/licenses/third-party.txt).
