@@ -6,7 +6,7 @@
 
 Kotlin · Jetpack Compose · Material 3 Expressive · Android 8.0+
 
-[Get the prerelease APK](../../releases/tag/v0.0.1) · [What’s new](docs/native-android/CHANGELOG.md) · [Feature coverage](docs/native-android/PARITY.md)
+[Get the prerelease APK](https://github.com/Ichiro786/duskbot-native/releases/tag/v0.0.1) · [What’s new](docs/native-android/CHANGELOG.md) · [Feature coverage](docs/native-android/PARITY.md)
 
 <br>
 
@@ -36,7 +36,7 @@ Pick the home layout and conversation style separately. **AMOLED Pixel** is the 
 
 ## Install and pair
 
-1. Download the APK from the [v0.0.1 prerelease](../../releases/tag/v0.0.1). The tag starts this repo’s release history; the APK itself is **0.4.3-debug (build 177)**.
+1. Download the APK from the [v0.0.1 prerelease](https://github.com/Ichiro786/duskbot-native/releases/tag/v0.0.1). The tag starts this repo’s release history; the APK itself is **0.4.3-debug (build 177)**.
 2. Install it on Android 8.0 or later. It sits beside the original DuskBot app. If you already have the matching native debug build 177, this is the same APK.
 3. Open the app and scan your workspace’s pairing QR or enter its pairing code. See the [architecture notes](docs/native-android/ARCHITECTURE.md) for pairing and connection details.
 
