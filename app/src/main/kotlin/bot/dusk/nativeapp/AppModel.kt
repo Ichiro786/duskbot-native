@@ -28,6 +28,8 @@ import bot.dusk.nativeapp.protocol.AccountDevice
 import bot.dusk.nativeapp.protocol.Codec
 import bot.dusk.nativeapp.protocol.DeviceInfo
 import bot.dusk.nativeapp.protocol.LinkPayload
+import bot.dusk.nativeapp.protocol.DeepLinkTarget
+import bot.dusk.nativeapp.protocol.DeepLinks
 import bot.dusk.nativeapp.protocol.Links
 import bot.dusk.nativeapp.protocol.PairException
 import bot.dusk.nativeapp.protocol.PairFailure
@@ -55,7 +57,7 @@ sealed interface PairState {
     data class Failed(val failure: PairFailure) : PairState
 }
 
-data class OpenTarget(val botId: String?, val roomId: String?, val threadId: String?)
+data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppModel(application: Application) : AndroidViewModel(application) {
@@ -219,6 +221,22 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         Links.parseOpenLink(text)?.let { target ->
             _open.tryEmit(OpenTarget(target["bot"], target["group"], target["thread"]))
+            return true
+        }
+        DeepLinks.parse(text)?.let { dl ->
+            when (dl) {
+                is DeepLinkTarget.OpenBot -> _open.tryEmit(OpenTarget(botId = dl.botId, threadId = dl.threadId))
+                is DeepLinkTarget.OpenThread -> {
+                    val wsState = _workspace.value?.state?.value
+                    val bot = dl.botId ?: wsState?.bots?.firstOrNull { b -> b.threadId == dl.threadId || b.tasks.any { it.threadId == dl.threadId } }?.id
+                    val room = dl.roomId ?: wsState?.rooms?.firstOrNull { it.threadId == dl.threadId }?.id
+                    _open.tryEmit(OpenTarget(botId = bot, roomId = room, threadId = dl.threadId))
+                }
+                is DeepLinkTarget.OpenPlugin -> _open.tryEmit(OpenTarget(pluginId = dl.appId))
+                is DeepLinkTarget.InstallGithub -> _open.tryEmit(OpenTarget(installUrl = dl.url))
+                DeepLinkTarget.CloudAccount -> _open.tryEmit(OpenTarget(openAccount = true))
+                is DeepLinkTarget.SlackOAuth -> _open.tryEmit(OpenTarget(pluginId = "slack"))
+            }
             return true
         }
         val scanned = Links.readScanned(text) ?: return false

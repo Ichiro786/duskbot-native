@@ -53,7 +53,16 @@ import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.Room
 import bot.dusk.nativeapp.protocol.responder
+import bot.dusk.nativeapp.protocol.bulletin
+import bot.dusk.nativeapp.protocol.deleteRoom
+import bot.dusk.nativeapp.protocol.description
+import bot.dusk.nativeapp.protocol.patchRoomFull
 import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.ui.common.DialogAction
+import bot.dusk.nativeapp.ui.common.GlassDialog
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import bot.dusk.nativeapp.ui.avatar.RoomAvatar
 import bot.dusk.nativeapp.ui.common.GlassSheet
@@ -224,17 +233,54 @@ fun NewRoomSheet(ws: Workspace, bots: List<Bot>, preselected: Set<String>, onDis
 
 /** A room's members and how they take turns; changing it needs an admin phone, as the workspace requires. */
 @Composable
-fun RoomSheet(ws: Workspace, room: Room, members: List<Bot>, canEdit: Boolean, onDismiss: () -> Unit) {
-    GlassSheet(onDismiss, tag = "room.sheet") {
-        Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+fun RoomSheet(
+    ws: Workspace,
+    room: Room,
+    members: List<Bot>,
+    canEdit: Boolean,
+    onDismiss: () -> Unit,
+    allBots: List<Bot> = members,
+    onDeleted: () -> Unit = onDismiss,
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+    var name by remember(room.id, room.name) { mutableStateOf(room.name) }
+    var desc by remember(room.id, room.description) { mutableStateOf(room.description) }
+    var bulletinText by remember(room.id, room.bulletin) { mutableStateOf(room.bulletin) }
+    var chosenIds by remember(room.id, room.memberIds) { mutableStateOf(room.memberIds.toSet()) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val changed = name.trim() != room.name || desc != room.description || bulletinText != room.bulletin || chosenIds != room.memberIds.toSet()
+
+    GlassSheet(onDismiss, tag = "room.sheet") { sheet ->
+        Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
             Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoomAvatar(members, 52.dp)
                 Spacer(Modifier.width(14.dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(room.name.ifBlank { members.joinToString { it.name } }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (members.size == 1) "1 bot" else "${members.size} bots", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (canEdit) {
+                OutlinedTextField(
+                    name, { name = it.take(100) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    label = { Text("Room name") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                )
+                OutlinedTextField(
+                    desc, { desc = it.take(500) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    label = { Text("Description") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                )
+                OutlinedTextField(
+                    bulletinText, { bulletinText = it.take(12_000) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    label = { Text("Shared bulletin") }, minLines = 2, maxLines = 5, shape = RoundedCornerShape(18.dp),
+                )
+            } else if (room.bulletin.isNotBlank()) {
+                Text("Bulletin", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 24.dp, top = 8.dp))
+                Text(room.bulletin, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+            }
+
             Text("Who answers", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 8.dp))
             ModePicker(room.responder ?: Responder.Auto, members, enabled = canEdit) { ws.patchRoom(room.id, responder = it) }
             if (!canEdit) Text(
@@ -242,19 +288,85 @@ fun RoomSheet(ws: Workspace, room: Room, members: List<Bot>, canEdit: Boolean, o
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
+
             Text("Members", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 24.dp, top = 16.dp, bottom = 8.dp))
-            members.forEach { bot ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BotAvatar(bot.name, bot.body, bot.color, 40.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(bot.name, style = MaterialTheme.typography.titleMedium)
-                        if (bot.description.isNotBlank()) Text(bot.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (canEdit && allBots.size > 1) {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    MemberChips(allBots, chosenIds, enabled = !saving, tagPrefix = "room.edit.member.") { id ->
+                        val next = if (id in chosenIds) chosenIds - id else chosenIds + id
+                        if (next.size >= 2) chosenIds = next
                     }
-                    val lead = room.responder as? Responder.Member
-                    if (lead?.botId == bot.id) Icon(Icons.Rounded.Star, "Leads", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                members.forEach { bot ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BotAvatar(bot.name, bot.body, bot.color, 40.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(bot.name, style = MaterialTheme.typography.titleMedium)
+                            if (bot.description.isNotBlank()) Text(bot.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        val lead = room.responder as? Responder.Member
+                        if (lead?.botId == bot.id) Icon(Icons.Rounded.Star, "Leads", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)) }
+            if (canEdit && changed) {
+                Button(
+                    enabled = !saving && chosenIds.size >= 2,
+                    onClick = {
+                        saving = true; err = null
+                        scope.launch {
+                            try {
+                                ws.client?.patchRoomFull(
+                                    roomId = room.id,
+                                    name = name.trim(),
+                                    description = desc,
+                                    bulletin = bulletinText,
+                                    memberIds = allBots.filter { it.id in chosenIds }.map { it.id },
+                                )
+                                haptic(Haptic.CONFIRM)
+                                sheet.close(onDismiss)
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { err = refusal(e) }
+                            finally { saving = false }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("room.save"),
+                ) { Text(if (saving) "Saving…" else "Save changes") }
+            }
+            if (canEdit) {
+                OutlinedButton(
+                    enabled = !saving,
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("room.delete"),
+                ) {
+                    Icon(Icons.Rounded.Delete, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Delete room")
                 }
             }
         }
+    }
+    if (confirmDelete) {
+        GlassDialog(
+            "Delete ${room.name.ifBlank { "this room" }}?",
+            "The room and its conversation history will be permanently removed.",
+            onDismiss = { confirmDelete = false },
+            confirm = DialogAction("Delete", "room.delete.confirm", destructive = true) {
+                confirmDelete = false
+                saving = true
+                scope.launch {
+                    try {
+                        ws.client?.deleteRoom(room.id)
+                        onDeleted()
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { err = refusal(e) }
+                    finally { saving = false }
+                }
+            },
+            dismiss = DialogAction("Cancel") { confirmDelete = false },
+        )
     }
 }

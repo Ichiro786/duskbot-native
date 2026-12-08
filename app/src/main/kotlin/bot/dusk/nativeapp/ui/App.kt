@@ -1,6 +1,7 @@
 package bot.dusk.nativeapp.ui
 
 import bot.dusk.nativeapp.ui.computer.BrowserScreen
+import bot.dusk.nativeapp.ui.computer.DesktopViewerScreen
 import bot.dusk.nativeapp.ui.common.LocalMenus
 import bot.dusk.nativeapp.ui.common.MenuLayer
 import bot.dusk.nativeapp.ui.common.Menus
@@ -58,7 +59,13 @@ import bot.dusk.nativeapp.ui.settings.McpServersScreen
 import bot.dusk.nativeapp.ui.settings.PluginDetailScreen
 import bot.dusk.nativeapp.ui.settings.PluginsScreen
 import bot.dusk.nativeapp.ui.settings.SettingsScreen
+import bot.dusk.nativeapp.ui.settings.AdvancedSettingsScreen
+import bot.dusk.nativeapp.ui.settings.FeedbackScreen
+import bot.dusk.nativeapp.ui.settings.LiveCallScreen
+import bot.dusk.nativeapp.ui.settings.NotificationsInboxScreen
 import bot.dusk.nativeapp.ui.settings.TemplatesScreen
+import bot.dusk.nativeapp.ui.settings.UpdatesScreen
+import bot.dusk.nativeapp.ui.settings.VaultScreen
 import bot.dusk.nativeapp.ui.theme.DuskTheme
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import dev.chrisbanes.haze.HazeState
@@ -88,6 +95,13 @@ object Routes {
     const val PLUGIN_DETAIL = "settings/plugins/{appId}"
     const val MCP_SERVERS = "settings/mcp"
     const val TEMPLATES = "settings/templates"
+    const val INBOX = "settings/inbox"
+    const val VAULT = "settings/vault"
+    const val ADVANCED = "settings/advanced"
+    const val FEEDBACK = "settings/feedback"
+    const val UPDATES = "settings/updates"
+    const val LIVE_CALL = "call/{botId}?thread={thread}"
+    const val DESKTOP_VIEWER = "desktop?bot={bot}"
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
 
@@ -106,6 +120,8 @@ object Routes {
     fun instabox(placeId: String) = "settings/instabox/$placeId"
     fun provider(id: String) = "settings/providers/$id"
     fun pluginDetail(appId: String) = "settings/plugins/${android.net.Uri.encode(appId)}"
+    fun liveCall(botId: String, thread: String? = null) = "call/$botId" + (thread?.let { "?thread=${android.net.Uri.encode(it)}" } ?: "")
+    fun desktopViewer(botId: String? = null) = "desktop" + (botId?.let { "?bot=${android.net.Uri.encode(it)}" } ?: "")
     fun routines(botId: String? = null) = "settings/routines" + (botId?.let { "?bot=$it" } ?: "")
 }
 
@@ -156,6 +172,9 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
         model.open.collect { target ->
             if (places?.places.isNullOrEmpty()) return@collect
             when {
+                target.pluginId != null -> nav.navigate(Routes.pluginDetail(target.pluginId)) { launchSingleTop = true }
+                target.installUrl != null -> nav.navigate(Routes.TEMPLATES) { launchSingleTop = true }
+                target.openAccount -> nav.navigate(Routes.ACCOUNT) { launchSingleTop = true }
                 target.botId != null -> nav.navigate(Routes.chat(target.botId, target.threadId)) { launchSingleTop = true }
                 target.roomId != null -> nav.navigate(Routes.room(target.roomId)) { launchSingleTop = true }
             }
@@ -199,14 +218,20 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             )
         }
         composable(Routes.SEARCH) {
-            SearchScreen(model, onBack = { nav.popBackStack() }, open = { hit ->
-                val bot = hit.botId
-                val group = hit.groupId
-                when {
-                    bot != null -> nav.navigate(Routes.chat(bot, hit.threadId, hit.messageId))
-                    group != null -> nav.navigate(Routes.room(group))
-                }
-            })
+            SearchScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                open = { hit ->
+                    val bot = hit.botId
+                    val group = hit.groupId
+                    when {
+                        bot != null -> nav.navigate(Routes.chat(bot, hit.threadId, hit.messageId))
+                        group != null -> nav.navigate(Routes.room(group))
+                    }
+                },
+                openBot = { nav.navigate(Routes.chat(it)) },
+                openRoom = { nav.navigate(Routes.room(it)) },
+            )
         }
         composable(Routes.CHAT, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null }, navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
@@ -216,6 +241,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 onBack = { nav.popBackStack() }, openProfile = { nav.navigate(Routes.profile(botId)) },
                 openBrowser = { thread, url -> nav.navigate(Routes.browser(botId, thread, url)) },
                 openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
+                openDesktop = { nav.navigate(Routes.desktopViewer(botId)) },
             )
         }
         composable(Routes.ROOM) { entry ->
@@ -232,6 +258,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openAgent = { page -> nav.navigate(Routes.agent(botId, page)) },
                 onDeleted = { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = false } } },
                 onDuplicated = { newId -> nav.navigate(Routes.chat(newId)) { popUpTo(Routes.HOME) } },
+                openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
             )
         }
         composable(Routes.CREATE) { CreateBotScreen(model, onBack = { nav.popBackStack() }, created = { nav.navigate(Routes.chat(it)) { popUpTo(Routes.HOME) } }) }
@@ -281,7 +308,42 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             val id = entry.arguments?.getString("id") ?: return@composable
             ProviderScreen(model, id, onBack = { nav.popBackStack() })
         }
-        composable(Routes.ROUTINES, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry -> RoutinesScreen(model, botId = entry.arguments?.getString("bot"), onBack = { nav.popBackStack() }) }
+        composable(Routes.ROUTINES, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+            RoutinesScreen(
+                model,
+                botId = entry.arguments?.getString("bot"),
+                onBack = { nav.popBackStack() },
+                openResult = { bId, rId, tId ->
+                    when {
+                        bId != null -> nav.navigate(Routes.chat(bId, tId))
+                        rId != null -> nav.navigate(Routes.room(rId))
+                    }
+                },
+            )
+        }
+        composable(Routes.INBOX) {
+            NotificationsInboxScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                openTarget = { bId, rId, tId ->
+                    when {
+                        bId != null -> nav.navigate(Routes.chat(bId, tId))
+                        rId != null -> nav.navigate(Routes.room(rId))
+                    }
+                },
+            )
+        }
+        composable(Routes.VAULT) { VaultScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.ADVANCED) { AdvancedSettingsScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.FEEDBACK) { FeedbackScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.UPDATES) { UpdatesScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.LIVE_CALL, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@composable
+            LiveCallScreen(model, botId, entry.arguments?.getString("thread"), onBack = { nav.popBackStack() })
+        }
+        composable(Routes.DESKTOP_VIEWER, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+            DesktopViewerScreen(model, entry.arguments?.getString("bot"), onBack = { nav.popBackStack() })
+        }
         composable(Routes.PHONES) { PhonesScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.ABOUT) { AboutScreen(onBack = { nav.popBackStack() }) }
         composable(Routes.ACCOUNT) { AccountScreen(model, onBack = { nav.popBackStack() }) }

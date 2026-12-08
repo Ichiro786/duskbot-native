@@ -757,7 +757,7 @@ private fun Pill(label: String, enabled: Boolean, strong: Boolean, onClick: () -
 
 /** For a bot whose computer has its own screen (a VM, or a Cloud's own desktop): what it is, and its browser when it has one. */
 @Composable
-fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit) {
+fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit, watchDesktop: () -> Unit = {}) {
     GlassSheet(onDismiss, tag = "computer.sheet") { sheet ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -776,12 +776,13 @@ fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrow
                     )
                 }
             }
-            Text(
-                "Watching a computer's whole desktop isn't in the Android app yet. Open dusk bot on the computer, or in a browser, to see it.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            if (bot.hasBrowser) Button(onClick = { sheet.close(watchBrowser) }, Modifier.fillMaxWidth().height(52.dp).testTag("computer.browser")) {
+            if (bot.computer != "off") Button(onClick = { sheet.close(watchDesktop) }, Modifier.fillMaxWidth().height(52.dp).testTag("computer.desktop")) {
                 Icon(Icons.Rounded.Monitor, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Watch desktop screen")
+            }
+            if (bot.hasBrowser) Button(onClick = { sheet.close(watchBrowser) }, Modifier.fillMaxWidth().height(52.dp).testTag("computer.browser")) {
+                Icon(Icons.Rounded.Language, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Watch its browser")
             }

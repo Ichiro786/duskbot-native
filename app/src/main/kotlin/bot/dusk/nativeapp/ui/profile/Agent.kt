@@ -72,7 +72,16 @@ import bot.dusk.nativeapp.protocol.Instance
 import bot.dusk.nativeapp.protocol.ModelSelection
 import bot.dusk.nativeapp.protocol.Skill
 import bot.dusk.nativeapp.protocol.WorkspaceClient
+import bot.dusk.nativeapp.protocol.cwdPath
+import bot.dusk.nativeapp.protocol.memoryEnabled
+import bot.dusk.nativeapp.protocol.outboundEnabled
+import bot.dusk.nativeapp.protocol.readsOtherChats
 import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.protocol.toolScope
+import bot.dusk.nativeapp.ui.settings.BotVoicePage
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.common.Empty
 import bot.dusk.nativeapp.ui.common.GlassIconButton
@@ -109,6 +118,8 @@ fun AgentPage(model: AppModel, botId: String, page: String, onBack: () -> Unit) 
         "memory" -> MemoryPage(ws, bot, onBack)
         "skills" -> SkillsPage(ws, bot, onBack)
         "apps" -> BotAppsPage(ws, bot, onBack)
+        "voice" -> BotVoicePage(model, ws, bot, onBack)
+        "advanced" -> BotAdvancedPage(ws, bot, onBack)
         else -> Box(Modifier.fillMaxSize()) { GlassTopBar("", onBack) }
     }
 }
@@ -568,5 +579,84 @@ private fun BotAppsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BotAdvancedPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
+    val snackbar = LocalSnackbar.current
+    val haptic = rememberHaptic()
+    val scope = rememberCoroutineScope()
+    var cwd by remember(bot.id, bot.cwdPath) { mutableStateOf(bot.cwdPath) }
+    var toolScopeVal by remember(bot.id, bot.toolScope) { mutableStateOf(bot.toolScope) }
+    var readsOthers by remember(bot.id, bot.readsOtherChats) { mutableStateOf(bot.readsOtherChats) }
+    var memoryOn by remember(bot.id, bot.memoryEnabled) { mutableStateOf(bot.memoryEnabled) }
+    var outboundOn by remember(bot.id, bot.outboundEnabled) { mutableStateOf(bot.outboundEnabled) }
+
+    fun patch(block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) {
+        haptic(Haptic.TAP)
+        ws.patchBot(bot.id, buildJsonObject(block))
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("agent.advanced")) {
+        GlassTopBar("Tools & permissions", onBack, subtitle = bot.name)
+        SectionLabel("Working folder")
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = cwd,
+                onValueChange = { cwd = it.take(512) },
+                modifier = Modifier.fillMaxWidth().testTag("advanced.cwd"),
+                label = { Text("Working directory path (optional)") },
+                placeholder = { Text("/Users/you/projects/app") },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+            )
+            if (cwd.trim() != bot.cwdPath) {
+                Button(
+                    onClick = {
+                        patch { put("cwd", cwd.trim()) }
+                        scope.launch { snackbar.showSnackbar("Saved working folder") }
+                    },
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("Save folder") }
+            }
+        }
+        SectionLabel("Tool scope")
+        val scopes = listOf("default" to "Default", "minimal" to "Minimal", "full" to "Full")
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+            scopes.forEachIndexed { idx, (value, label) ->
+                SegmentedButton(
+                    selected = toolScopeVal == value,
+                    onClick = {
+                        toolScopeVal = value
+                        patch { put("toolScope", value) }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(idx, scopes.size),
+                ) { Text(label, maxLines = 1) }
+            }
+        }
+        SectionLabel("Capabilities & permissions")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Read other chats", style = MaterialTheme.typography.bodyLarge)
+                Text("Allow ${bot.name} to reference other conversations in this workspace", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(readsOthers, { readsOthers = it; patch { put("readsOtherChats", it) } })
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Long-term memory", style = MaterialTheme.typography.bodyLarge)
+                Text("Keep notes and context between conversations", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(memoryOn, { memoryOn = it; patch { put("memoryEnabled", it) } })
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Outbound network & messages", style = MaterialTheme.typography.bodyLarge)
+                Text("Permit outbound requests and external notifications", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(outboundOn, { outboundOn = it; patch { put("outbound", it) } })
+        }
+        Spacer(Modifier.height(28.dp))
     }
 }

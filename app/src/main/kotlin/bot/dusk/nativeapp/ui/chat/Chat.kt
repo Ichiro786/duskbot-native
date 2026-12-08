@@ -158,6 +158,7 @@ fun ChatScreen(
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit = { _, _ -> },
     openPlugin: (String) -> Unit = {},
+    openDesktop: () -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -177,6 +178,11 @@ fun ChatScreen(
     val composer = remember(threadId) { ComposerState() }
 
     LaunchedEffect(Unit) { model.takeShared()?.let { composer.insert(it) } }
+    LaunchedEffect(bot?.id, ws.saved.place.id) {
+        bot?.id?.let { model.settings.recordRecentBot(ws.saved.place.id, it) }
+        val target = bot?.id?.let { "bot:$it" } ?: room?.id?.let { "room:$it" }
+        if (target != null) model.settings.saveLastChat(ws.saved.place.id, target)
+    }
 
     var asked by remember { mutableStateOf(false) }
     LaunchedEffect(thread, bot?.id, online) {
@@ -195,7 +201,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -215,6 +221,7 @@ private fun Conversation(
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit,
     openPlugin: (String) -> Unit,
+    openDesktop: () -> Unit,
 ) {
     val haze = LocalHaze.current
     val snackbar = LocalSnackbar.current

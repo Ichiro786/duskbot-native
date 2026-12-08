@@ -49,6 +49,11 @@ import androidx.compose.material.icons.rounded.Star
 import android.content.Intent
 import androidx.core.content.FileProvider
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import bot.dusk.nativeapp.protocol.cwdPath
+import bot.dusk.nativeapp.protocol.voiceId
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.ui.platform.LocalContext
@@ -151,7 +156,7 @@ fun BodyChoices(selected: String?, color: String?, onPick: (String) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutines: () -> Unit, openChat: (String?) -> Unit, openAgent: (String) -> Unit, onDeleted: () -> Unit = onBack, onDuplicated: (String) -> Unit = {}) {
+fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutines: () -> Unit, openChat: (String?) -> Unit, openAgent: (String) -> Unit, onDeleted: () -> Unit = onBack, onDuplicated: (String) -> Unit = {}, openCall: (String?) -> Unit = {}) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val state by ws.state.collectAsStateWithLifecycle()
@@ -196,7 +201,7 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = { openChat(null) }, Modifier.weight(1.3f).height(56.dp)) { Icon(Icons.AutoMirrored.Rounded.Chat, null); Spacer(Modifier.width(8.dp)); Text("Message", style = MaterialTheme.typography.titleSmall) }
-                FilledTonalButton(onClick = openRoutines, Modifier.weight(1f).height(56.dp)) { Icon(Icons.Rounded.Schedule, null); Spacer(Modifier.width(8.dp)); Text("Routines", maxLines = 1) }
+                FilledTonalButton(onClick = { openCall(bot.threadId) }, Modifier.weight(1f).height(56.dp)) { Icon(Icons.Rounded.Call, null); Spacer(Modifier.width(8.dp)); Text("Call", maxLines = 1) }
             }
         }
         }
@@ -218,6 +223,8 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
             Icons.Rounded.Apps,
             "agent.row.apps",
         ) { openAgent("apps") }
+        AgentRow("Voice", bot.voiceId ?: "Default voice & voice notes", Icons.Rounded.RecordVoiceOver, "agent.row.voice") { openAgent("voice") }
+        AgentRow("Tools & permissions", bot.cwdPath.ifBlank { "Working folder, tool scope, permissions" }, Icons.Rounded.Build, "agent.row.advanced") { openAgent("advanced") }
         AgentRow("Routines", "Scheduled and repeating work", Icons.Rounded.Schedule, "agent.row.routines", openRoutines)
 
         SectionLabel("Colour")

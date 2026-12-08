@@ -36,6 +36,20 @@ data class Appearance(
     val reducedMotion: Boolean = false,
 )
 
+
+data class Phase3Prefs(
+    val voiceSpeed: Float = 1f,
+    val voiceLanguage: String = "",
+    val voiceAutoRead: Boolean = false,
+    val voiceCleanup: Boolean = true,
+    val voiceInlineDictation: Boolean = true,
+    val restoreLastChat: Boolean = true,
+    val dragTimestamps: Boolean = true,
+    val appLanguage: String = "system",
+    val aiConsentAccepted: Boolean = false,
+    val sentFeedback: List<String> = emptyList(),
+)
+
 private val Context.store: DataStore<Preferences> by preferencesDataStore("settings")
 
 private object K {
@@ -55,6 +69,19 @@ private object K {
     fun wakeOnOpen(placeId: String) = booleanPreferencesKey("wake.open.$placeId")
     fun pinnedRooms(placeId: String) = stringPreferencesKey("home.pinnedRooms.$placeId")
     fun order(placeId: String) = stringPreferencesKey("home.order.$placeId")
+    fun collapsedFolders(placeId: String) = stringPreferencesKey("home.collapsed.$placeId")
+    fun recentBots(placeId: String) = stringPreferencesKey("home.recentBots.$placeId")
+    fun lastChat(placeId: String) = stringPreferencesKey("home.lastChat.$placeId")
+    val voiceSpeed = floatPreferencesKey("p3.voiceSpeed")
+    val voiceLanguage = stringPreferencesKey("p3.voiceLanguage")
+    val voiceAutoRead = booleanPreferencesKey("p3.voiceAutoRead")
+    val voiceCleanup = booleanPreferencesKey("p3.voiceCleanup")
+    val voiceInlineDictation = booleanPreferencesKey("p3.voiceInlineDictation")
+    val restoreLastChat = booleanPreferencesKey("p3.restoreLastChat")
+    val dragTimestamps = booleanPreferencesKey("p3.dragTimestamps")
+    val appLanguage = stringPreferencesKey("p3.appLanguage")
+    val aiConsent = booleanPreferencesKey("p3.aiConsent")
+    val sentFeedback = stringPreferencesKey("p3.sentFeedback")
 }
 
 internal fun readAppearance(p: Preferences): Appearance {
@@ -113,4 +140,55 @@ class Settings(private val context: Context) {
     suspend fun saveDraft(thread: String, text: String) = context.store.edit {
         if (text.isBlank()) it.remove(K.draft(thread)) else it[K.draft(thread)] = text
     }
+
+    val phase3: Flow<Phase3Prefs> = context.store.data.map { p ->
+        Phase3Prefs(
+            voiceSpeed = p[K.voiceSpeed] ?: 1f,
+            voiceLanguage = p[K.voiceLanguage].orEmpty(),
+            voiceAutoRead = p[K.voiceAutoRead] ?: false,
+            voiceCleanup = p[K.voiceCleanup] ?: true,
+            voiceInlineDictation = p[K.voiceInlineDictation] ?: true,
+            restoreLastChat = p[K.restoreLastChat] ?: true,
+            dragTimestamps = p[K.dragTimestamps] ?: true,
+            appLanguage = p[K.appLanguage] ?: "system",
+            aiConsentAccepted = p[K.aiConsent] ?: false,
+            sentFeedback = p[K.sentFeedback].orEmpty().split("\n").filter { it.isNotBlank() },
+        )
+    }
+
+    suspend fun setVoiceSpeed(value: Float) = context.store.edit { it[K.voiceSpeed] = value.coerceIn(0.5f, 2.0f) }
+    suspend fun setVoiceLanguage(value: String) = context.store.edit { it[K.voiceLanguage] = value.trim() }
+    suspend fun setVoiceAutoRead(on: Boolean) = context.store.edit { it[K.voiceAutoRead] = on }
+    suspend fun setVoiceCleanup(on: Boolean) = context.store.edit { it[K.voiceCleanup] = on }
+    suspend fun setVoiceInlineDictation(on: Boolean) = context.store.edit { it[K.voiceInlineDictation] = on }
+    suspend fun setRestoreLastChat(on: Boolean) = context.store.edit { it[K.restoreLastChat] = on }
+    suspend fun setDragTimestamps(on: Boolean) = context.store.edit { it[K.dragTimestamps] = on }
+    suspend fun setAppLanguage(lang: String) = context.store.edit { it[K.appLanguage] = lang }
+    suspend fun setAiConsent(accepted: Boolean) = context.store.edit { it[K.aiConsent] = accepted }
+    suspend fun recordFeedback(entry: String) = context.store.edit { p ->
+        val list = p[K.sentFeedback].orEmpty().split("\n").filter { it.isNotBlank() }.toMutableList()
+        list.add(0, entry.replace("\n", " ").take(200))
+        p[K.sentFeedback] = list.take(25).joinToString("\n")
+    }
+
+    fun collapsedFolders(placeId: String): Flow<Set<String>> = context.store.data.map { p ->
+        p[K.collapsedFolders(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }.toSet()
+    }
+    suspend fun toggleFolderCollapsed(placeId: String, folder: String) = context.store.edit { p ->
+        val cur = p[K.collapsedFolders(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }.toMutableSet()
+        if (!cur.add(folder)) cur.remove(folder)
+        p[K.collapsedFolders(placeId)] = cur.joinToString("\n")
+    }
+
+    fun recentBots(placeId: String): Flow<List<String>> = context.store.data.map { p ->
+        p[K.recentBots(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }
+    }
+    suspend fun recordRecentBot(placeId: String, botId: String) = context.store.edit { p ->
+        val cur = p[K.recentBots(placeId)].orEmpty().split("\n").filter { it.isNotBlank() && it != botId }.toMutableList()
+        cur.add(0, botId)
+        p[K.recentBots(placeId)] = cur.take(8).joinToString("\n")
+    }
+
+    suspend fun lastChat(placeId: String): String? = context.store.data.first()[K.lastChat(placeId)]?.takeIf { it.isNotBlank() }
+    suspend fun saveLastChat(placeId: String, target: String) = context.store.edit { it[K.lastChat(placeId)] = target }
 }

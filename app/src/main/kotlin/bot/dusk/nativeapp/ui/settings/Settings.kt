@@ -60,7 +60,16 @@ import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
+import bot.dusk.nativeapp.protocol.RoutineRun
+import bot.dusk.nativeapp.protocol.RoutinesSnapshot
+import bot.dusk.nativeapp.protocol.deleteRoutine
+import bot.dusk.nativeapp.protocol.routinesWithRuns
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -137,7 +146,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             SettingRow("Apps & plugins", "Connected apps, marketplace, and custom MCP servers", Icons.Rounded.Extension, onClick = { open(Routes.PLUGINS) })
             SettingRow("Bot templates", "Ready-made bots, organization library, and team backups", Icons.Rounded.Groups, onClick = { open(Routes.TEMPLATES) })
             SettingRow("Providers", "The AIs your bots use: install, sign in, check", Icons.Rounded.Hub, onClick = { open(Routes.PROVIDERS) })
-            SettingRow("Routines", "Scheduled work your bots do", Icons.Rounded.Schedule, onClick = { open(Routes.routines()) })
+            SettingRow("Notifications inbox", "Recent alerts from your bots and routines", Icons.Rounded.Notifications, onClick = { open(Routes.INBOX) })
+            SettingRow("Routines", "Scheduled work and 7-day run history", Icons.Rounded.Schedule, onClick = { open(Routes.routines()) })
+            SettingRow("Vault", "Saved site logins and encrypted secrets", Icons.Rounded.Lock, onClick = { open(Routes.VAULT) })
+            SettingRow("Updates & what's new", "Check workspace updates and release notes", Icons.Rounded.SystemUpdate, onClick = { open(Routes.UPDATES) })
+            SettingRow("Send feedback", "Report an issue or share ideas with dusk bot", Icons.Rounded.Feedback, onClick = { open(Routes.FEEDBACK) })
             SettingRow("Paired phones", "Phones that can reach ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, onClick = { open(Routes.PHONES) })
         }
         SettingRow(
@@ -153,6 +166,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
                 }
             },
         )
+        SettingRow("Advanced", "Voice, dictation, language, push diagnostics, legal", Icons.Rounded.Tune, onClick = { open(Routes.ADVANCED) })
         SettingRow("About", "Version ${BuildConfig.VERSION_NAME} · licences", Icons.Rounded.Info, onClick = { open(Routes.ABOUT) })
     }
 }
@@ -255,55 +269,102 @@ private fun reason(e: Exception, what: String) = when {
 }
 
 @Composable
-fun RoutinesScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
+fun RoutinesScreen(
+    model: AppModel,
+    botId: String?,
+    onBack: () -> Unit,
+    openResult: (botId: String?, roomId: String?, threadId: String?) -> Unit = { _, _, _ -> },
+) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val state by ws.state.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
-    var routines by remember { mutableStateOf<Load<List<Routine>>>(Load.Loading) }
+    var snap by remember { mutableStateOf<Load<RoutinesSnapshot>>(Load.Loading) }
+    var deleting by remember { mutableStateOf<Routine?>(null) }
     LaunchedEffect(reload, ws.client) {
-        routines = try {
-            Load.Ready((ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")).routines().filter { botId == null || it.botId == botId })
+        snap = try {
+            val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
+            val sevenDaysAgo = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+            val res = client.routinesWithRuns(sevenDaysAgo)
+            val filtered = res.routines.filter { botId == null || it.botId == botId }
+            val ids = filtered.map { it.id }.toSet()
+            Load.Ready(RoutinesSnapshot(filtered, res.runs.filter { it.routineId in ids }))
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Load.Failed(reason(e, "Routines")) }
     }
     val bot = botId?.let { id -> state.bots.firstOrNull { it.id == id } }
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("routines")) {
         GlassTopBar(bot?.let { "${it.name}'s routines" } ?: "Routines", onBack)
-        when (val r = routines) {
+        when (val r = snap) {
             Load.Loading -> Loading(Modifier.fillMaxWidth().padding(32.dp))
             is Load.Failed -> Empty("Routines unavailable", r.reason, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
-            is Load.Ready -> if (r.value.isEmpty()) Empty("No routines", "Routines are set up on the computer. They show here once they exist.", Modifier.fillMaxWidth())
+            is Load.Ready -> if (r.value.routines.isEmpty()) Empty("No routines", "Routines are set up on the computer. They show here once they exist.", Modifier.fillMaxWidth())
             else LazyColumn {
-                items(r.value, key = { it.id }) { routine ->
+                items(r.value.routines, key = { it.id }) { routine ->
                     val owner = state.bots.firstOrNull { it.id == routine.botId }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (owner != null) BotAvatar(owner.name, owner.body, owner.color, 40.dp)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(routine.name.ifBlank { "Routine" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(listOfNotNull(owner?.name, routine.prompt.takeIf { it.isNotBlank() }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val runs = r.value.runs.filter { it.routineId == routine.id }.sortedByDescending { it.startedAt }.take(5)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (owner != null) BotAvatar(owner.name, owner.body, owner.color, 40.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(routine.name.ifBlank { "Routine" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(owner?.name, routine.prompt.takeIf { it.isNotBlank() }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = {
+                                scope.launch {
+                                    try { ws.client?.runRoutine(routine.id); snackbar.showSnackbar("Started ${routine.name}"); reload++ }
+                                    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
+                                }
+                            }) { Icon(Icons.Rounded.PlayArrow, "Run ${routine.name} now") }
+                            IconButton(onClick = { deleting = routine }) { Icon(Icons.Rounded.Delete, "Delete ${routine.name}") }
+                            Switch(routine.enabled, { on ->
+                                scope.launch {
+                                    try {
+                                        val updated = ws.client?.setRoutineEnabled(routine.id, on)
+                                        val current = snap
+                                        if (current is Load.Ready) snap = Load.Ready(current.value.copy(routines = current.value.routines.map { if (it.id == routine.id) updated ?: it.copy(enabled = on) else it }))
+                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
+                                }
+                            }, modifier = Modifier.testTag("routine.toggle"))
                         }
-                        IconButton(onClick = {
-                            scope.launch {
-                                try { ws.client?.runRoutine(routine.id); snackbar.showSnackbar("Started ${routine.name}") }
-                                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
+                        if (runs.isNotEmpty()) {
+                            Column(Modifier.padding(start = 54.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                runs.forEach { run ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable(enabled = run.threadId != null || run.botId != null || run.groupId != null) {
+                                                openResult(run.botId ?: routine.botId, run.groupId, run.threadId)
+                                            }.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(run.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelSmall, color = if (run.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(run.error ?: run.summary ?: whenText(run.startedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    }
+                                }
                             }
-                        }) { Icon(Icons.Rounded.PlayArrow, "Run ${routine.name} now") }
-                        Switch(routine.enabled, { on ->
-                            scope.launch {
-                                try {
-                                    val updated = ws.client?.setRoutineEnabled(routine.id, on)
-                                    val current = routines
-                                    if (current is Load.Ready) routines = Load.Ready(current.value.map { if (it.id == routine.id) updated ?: it.copy(enabled = on) else it })
-                                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
-                            }
-                        }, modifier = Modifier.testTag("routine.toggle"))
+                        }
                     }
                 }
             }
         }
+    }
+    deleting?.let { routine ->
+        GlassDialog(
+            "Delete ${routine.name.ifBlank { "this routine" }}?",
+            "Its schedule will stop permanently.",
+            onDismiss = { deleting = null },
+            confirm = DialogAction("Delete", "routine.delete.confirm", destructive = true) {
+                deleting = null
+                scope.launch {
+                    try { ws.client?.deleteRoutine(routine.id); reload++; snackbar.showSnackbar("Deleted ${routine.name}") }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
+                }
+            },
+            dismiss = DialogAction("Cancel") { deleting = null },
+        )
     }
 }
 
