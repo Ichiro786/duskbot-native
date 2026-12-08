@@ -58,6 +58,8 @@ import androidx.compose.material3.Switch
 import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Text
@@ -132,6 +134,8 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
         SettingRow("Appearance", appearance?.let { "${it.theme.label} · ${it.mode.label}" }, Icons.Rounded.Palette, onClick = { open(Routes.APPEARANCE) })
         SettingRow("Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" }, Icons.Rounded.Computer, onClick = { open(Routes.PLACES) })
         if (workspace != null) {
+            SettingRow("Apps & plugins", "Connected apps, marketplace, and custom MCP servers", Icons.Rounded.Extension, onClick = { open(Routes.PLUGINS) })
+            SettingRow("Bot templates", "Ready-made bots, organization library, and team backups", Icons.Rounded.Groups, onClick = { open(Routes.TEMPLATES) })
             SettingRow("Providers", "The AIs your bots use: install, sign in, check", Icons.Rounded.Hub, onClick = { open(Routes.PROVIDERS) })
             SettingRow("Routines", "Scheduled work your bots do", Icons.Rounded.Schedule, onClick = { open(Routes.routines()) })
             SettingRow("Paired phones", "Phones that can reach ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, onClick = { open(Routes.PHONES) })

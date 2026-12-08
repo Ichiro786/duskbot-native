@@ -157,6 +157,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit = { _, _ -> },
+    openPlugin: (String) -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -194,7 +195,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -213,6 +214,7 @@ private fun Conversation(
     onBack: () -> Unit,
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit,
+    openPlugin: (String) -> Unit,
 ) {
     val haze = LocalHaze.current
     val snackbar = LocalSnackbar.current
@@ -350,7 +352,7 @@ private fun Conversation(
                             onOpenBrowser = if (bot != null) ({ url -> openBrowser(threadId, url) }) else null,
                         )
                         message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
-                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId)
+                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
                         message.failedReply != null -> FailedReplyCardView(
                             info = message.failedReply!!,

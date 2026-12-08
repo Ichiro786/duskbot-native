@@ -54,7 +54,11 @@ import bot.dusk.nativeapp.ui.settings.PlacesScreen
 import bot.dusk.nativeapp.ui.settings.ProviderScreen
 import bot.dusk.nativeapp.ui.settings.ProvidersScreen
 import bot.dusk.nativeapp.ui.settings.RoutinesScreen
+import bot.dusk.nativeapp.ui.settings.McpServersScreen
+import bot.dusk.nativeapp.ui.settings.PluginDetailScreen
+import bot.dusk.nativeapp.ui.settings.PluginsScreen
 import bot.dusk.nativeapp.ui.settings.SettingsScreen
+import bot.dusk.nativeapp.ui.settings.TemplatesScreen
 import bot.dusk.nativeapp.ui.theme.DuskTheme
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import dev.chrisbanes.haze.HazeState
@@ -80,6 +84,10 @@ object Routes {
     const val CONNECTION_LOG = "settings/connection-log"
     const val PROVIDERS = "settings/providers"
     const val PROVIDER = "settings/providers/{id}"
+    const val PLUGINS = "settings/plugins"
+    const val PLUGIN_DETAIL = "settings/plugins/{appId}"
+    const val MCP_SERVERS = "settings/mcp"
+    const val TEMPLATES = "settings/templates"
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
 
@@ -97,6 +105,7 @@ object Routes {
     fun agent(botId: String, page: String) = "agent/$botId/$page"
     fun instabox(placeId: String) = "settings/instabox/$placeId"
     fun provider(id: String) = "settings/providers/$id"
+    fun pluginDetail(appId: String) = "settings/plugins/${android.net.Uri.encode(appId)}"
     fun routines(botId: String? = null) = "settings/routines" + (botId?.let { "?bot=$it" } ?: "")
 }
 
@@ -206,6 +215,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 thread = entry.arguments?.getString("thread"), focusMessage = entry.arguments?.getString("message"),
                 onBack = { nav.popBackStack() }, openProfile = { nav.navigate(Routes.profile(botId)) },
                 openBrowser = { thread, url -> nav.navigate(Routes.browser(botId, thread, url)) },
+                openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
             )
         }
         composable(Routes.ROOM) { entry ->
@@ -241,6 +251,32 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         }
         composable(Routes.CONNECTION_LOG) { ConnectionLogScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.PROVIDERS) { ProvidersScreen(model, onBack = { nav.popBackStack() }, open = { nav.navigate(Routes.provider(it)) }) }
+        composable(Routes.PLUGINS) {
+            PluginsScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                openApp = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
+                openMcp = { nav.navigate(Routes.MCP_SERVERS) },
+                openTemplates = { nav.navigate(Routes.TEMPLATES) },
+            )
+        }
+        composable(Routes.PLUGIN_DETAIL) { entry ->
+            val appId = entry.arguments?.getString("appId") ?: return@composable
+            PluginDetailScreen(
+                model,
+                appId = appId,
+                onBack = { nav.popBackStack() },
+                openMcp = { nav.navigate(Routes.MCP_SERVERS) },
+            )
+        }
+        composable(Routes.MCP_SERVERS) { McpServersScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.TEMPLATES) {
+            TemplatesScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                openBot = { botId -> nav.navigate(Routes.chat(botId)) { popUpTo(Routes.HOME) } },
+            )
+        }
         composable(Routes.PROVIDER) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             ProviderScreen(model, id, onBack = { nav.popBackStack() })

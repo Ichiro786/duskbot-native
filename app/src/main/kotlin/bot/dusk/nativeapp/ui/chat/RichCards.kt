@@ -333,6 +333,7 @@ fun ConnectorCardView(
     workspace: Workspace,
     botId: String?,
     threadId: String,
+    onManageApp: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -365,6 +366,12 @@ fun ConnectorCardView(
                         onClick = { workspace.resumeConnector(botId, message.id, threadId) },
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("card.connector.resume"),
                     ) { Text("Continue task") }
+                }
+                if (onManageApp != null && connector.slug.isNotBlank()) {
+                    TextButton(
+                        onClick = { onManageApp(connector.slug) },
+                        modifier = Modifier.align(Alignment.End).testTag("card.connector.manage"),
+                    ) { Text("Manage app") }
                 }
             }
             botId == null -> SettledLine("Connect this app on the computer", positive = false)
