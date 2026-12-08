@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Mail
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -114,7 +115,13 @@ private fun SignedIn(model: AppModel, account: AccountState) {
                 )
             }
         }
+        val uri = LocalUriHandler.current
+        if (account.clouds.any { it.status.contains("trial", ignoreCase = true) || it.status.contains("paused", ignoreCase = true) }) {
+            SectionLabel("Billing & plan")
+            SettingRow("Manage billing or trial", "View subscription status and invoices on dusk.bot", Icons.AutoMirrored.Rounded.OpenInNew, onClick = { runCatching { uri.openUri("https://dusk.bot/account") } })
+        }
         SectionLabel("This phone")
+        SettingRow("Manage avatar & account", "Update profile photo, billing, or delete account on dusk.bot", Icons.AutoMirrored.Rounded.OpenInNew, onClick = { runCatching { uri.openUri("https://dusk.bot/account") } })
         SettingRow("Sign out", "Your paired workspaces stay on this phone", Icons.AutoMirrored.Rounded.Logout, onClick = { leaving = true })
     }
     if (leaving) {

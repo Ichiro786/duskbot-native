@@ -93,6 +93,7 @@ import bot.dusk.nativeapp.protocol.XConnectorStatus
 import bot.dusk.nativeapp.protocol.addMcpServer
 import bot.dusk.nativeapp.protocol.authorizeConnector
 import bot.dusk.nativeapp.protocol.connectEmailAccount
+import bot.dusk.nativeapp.protocol.connectOnePassword
 import bot.dusk.nativeapp.protocol.connectedApps
 import bot.dusk.nativeapp.protocol.connectorCatalog
 import bot.dusk.nativeapp.protocol.connectorDirectory
@@ -482,6 +483,7 @@ fun PluginDetailScreen(
     var disconnectingAccount by remember { mutableStateOf<ConnectorAccount?>(null) }
     var showEmailDialog by remember { mutableStateOf(false) }
     var confirmDisconnectOp by remember { mutableStateOf(false) }
+    var showOpConnectDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload, ws.client) {
         state = try {
@@ -730,10 +732,15 @@ fun PluginDetailScreen(
                                 }
                             } else {
                                 Text(
-                                    op?.error ?: "Connect a 1Password service account token (ops_...) in Settings on the host computer.",
+                                    op?.error ?: "Connect a 1Password service account token (starts with ops_). The token is HPKE-sealed for ${ws.saved.shown} before sending.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Button(
+                                    enabled = !busy,
+                                    onClick = { showOpConnectDialog = true },
+                                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("op.connect"),
+                                ) { Text("Connect 1Password token") }
                             }
                         }
 
@@ -839,6 +846,47 @@ fun PluginDetailScreen(
             OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("App password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             OutlinedTextField(imapHost, { imapHost = it }, Modifier.fillMaxWidth(), label = { Text("IMAP host (optional)") }, singleLine = true)
             OutlinedTextField(smtpHost, { smtpHost = it }, Modifier.fillMaxWidth(), label = { Text("SMTP host (optional)") }, singleLine = true)
+        }
+    }
+
+
+    if (showOpConnectDialog) {
+        var token by remember { mutableStateOf("") }
+        var opErr by remember { mutableStateOf<String?>(null) }
+        GlassDialog(
+            title = "Connect 1Password",
+            onDismiss = { showOpConnectDialog = false },
+            confirm = DialogAction("Connect", "op.connect.confirm") {
+                val clean = token.trim()
+                if (!clean.startsWith("ops_")) {
+                    opErr = "Service account tokens start with ops_."
+                    return@DialogAction
+                }
+                showOpConnectDialog = false
+                busy = true
+                scope.launch {
+                    try {
+                        ws.client?.connectOnePassword(clean)
+                        snackbar.showSnackbar("Connected 1Password")
+                        reload++
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "1Password")) }
+                    finally { busy = false }
+                }
+            },
+            dismiss = DialogAction("Cancel") { showOpConnectDialog = false },
+            tag = "op.connect.dialog",
+        ) {
+            Text("Sealed end-to-end with HPKE P-256 for this server.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it; opErr = null },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Service account token (ops_…)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            opErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
     }
 

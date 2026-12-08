@@ -33,7 +33,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
@@ -68,7 +68,10 @@ import bot.dusk.nativeapp.data.Phase3Prefs
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.HttpError
+import bot.dusk.nativeapp.protocol.LiveCallEvent
 import bot.dusk.nativeapp.protocol.LiveCallInfo
+import bot.dusk.nativeapp.protocol.LiveCallReducer
+import bot.dusk.nativeapp.protocol.LiveCallState
 import bot.dusk.nativeapp.protocol.TtsVoice
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.currentLiveCall
@@ -353,24 +356,36 @@ fun LiveCallScreen(model: AppModel, botId: String, threadId: String?, onBack: ()
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
 
-    var activeCall by remember { mutableStateOf<LiveCallInfo?>(null) }
-    var muted by remember { mutableStateOf(false) }
-    var speaker by remember { mutableStateOf(true) }
-    var statusText by remember { mutableStateOf("Checking live call status…") }
+    var callState by remember { mutableStateOf<LiveCallState>(LiveCallState.Idle) }
 
     LaunchedEffect(ws.client) {
         while (true) {
             val client = ws.client
             if (client != null) {
                 runCatching { client.currentLiveCall() }
-                    .onSuccess { call ->
-                        activeCall = call
-                        statusText = if (call != null) "Active call with ${call.botName.ifBlank { bot?.name ?: "bot" }}" else "Ready to connect"
+                    .onSuccess { call -> callState = LiveCallReducer.reduce(callState, LiveCallEvent.CallObserved(call)) }
+                    .onFailure { err ->
+                        callState = if (callState is LiveCallState.Active) {
+                            LiveCallReducer.reduce(callState, LiveCallEvent.ConnectionLost)
+                        } else {
+                            LiveCallReducer.reduce(callState, LiveCallEvent.ErrorOccurred(voiceErr(err as? Exception ?: Exception(err.message))))
+                        }
                     }
-                    .onFailure { statusText = voiceErr(it as? Exception ?: Exception(it.message)) }
             }
             delay(4_000)
         }
+    }
+
+    val active = (callState as? LiveCallState.Active)
+    val muted = active?.muted == true
+    val speaker = active?.speaker ?: true
+    val statusText = when (val s = callState) {
+        LiveCallState.Idle -> "No active call"
+        LiveCallState.Connecting -> "Connecting…"
+        is LiveCallState.Active -> "Active call · ${s.call.botName.ifBlank { bot?.name ?: "bot" }} (${if (s.muted) "Muted" else "Live"})"
+        is LiveCallState.Reconnecting -> "Reconnecting call…"
+        is LiveCallState.Ended -> "Call ended${s.call?.let { " · ${it.callId}" }.orEmpty()}"
+        is LiveCallState.Failed -> s.message
     }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("live.call"), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -380,33 +395,35 @@ fun LiveCallScreen(model: AppModel, botId: String, threadId: String?, onBack: ()
         Spacer(Modifier.height(16.dp))
         Text(bot?.name ?: "Voice Call", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(6.dp))
-        Text(statusText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(statusText, style = MaterialTheme.typography.bodyMedium, color = if (callState is LiveCallState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
         Text(
-            "Uses /api/live/session and /api/live/call/end. Starting a full-duplex WebRTC media stream from Android requires the native WebRTC peer library, which is not yet bundled in this build.",
+            "Monitors and ends active calls via /api/live/call and /api/live/call/end. Originating a new full-duplex WebRTC audio stream from Android requires bundling a native WebRTC peer SDK (org.webrtc), which is not included in this build.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 32.dp),
         )
         Spacer(Modifier.weight(1f))
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalIconButton(onClick = { muted = !muted }, modifier = Modifier.size(56.dp)) {
+            FilledTonalIconButton(onClick = { callState = LiveCallReducer.reduce(callState, LiveCallEvent.ToggleMute) }, modifier = Modifier.size(56.dp)) {
                 Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (muted) "Unmute" else "Mute")
             }
-            FilledTonalIconButton(onClick = { speaker = !speaker }, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.VolumeUp, "Speaker")
+            FilledTonalIconButton(onClick = { callState = LiveCallReducer.reduce(callState, LiveCallEvent.ToggleSpeaker) }, modifier = Modifier.size(56.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.VolumeUp, if (speaker) "Speaker on" else "Speaker off")
             }
-            val current = activeCall
-            if (current != null) {
+            val currentCall = active?.call ?: (callState as? LiveCallState.Reconnecting)?.call
+            if (currentCall != null) {
                 Button(
                     onClick = {
                         scope.launch {
                             try {
-                                ws.client?.endLiveCall(current.callId)
-                                activeCall = null
+                                val ended = ws.client?.endLiveCall(currentCall.callId)
+                                callState = LiveCallReducer.reduce(callState, LiveCallEvent.EndedByUser(ended ?: currentCall))
                                 snackbar.showSnackbar("Call ended")
                             } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { snackbar.showSnackbar(voiceErr(e)) }
+                            catch (e: Exception) {
+                                callState = LiveCallReducer.reduce(callState, LiveCallEvent.ErrorOccurred(voiceErr(e)))
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -417,7 +434,7 @@ fun LiveCallScreen(model: AppModel, botId: String, threadId: String?, onBack: ()
                 Button(
                     onClick = {
                         scope.launch {
-                            snackbar.showSnackbar("WebRTC audio peer requires adding the Android WebRTC SDK to start a new call from this device.")
+                            snackbar.showSnackbar("Adding a native Android WebRTC SDK is required to originate a new voice call from this phone.")
                         }
                     },
                     shape = CircleShape,

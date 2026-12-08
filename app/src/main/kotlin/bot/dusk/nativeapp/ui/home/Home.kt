@@ -45,7 +45,22 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import bot.dusk.nativeapp.data.Link
+import bot.dusk.nativeapp.protocol.moveBotsToSection
+import bot.dusk.nativeapp.ui.LocalSnackbar
+import bot.dusk.nativeapp.ui.common.DialogAction
+import bot.dusk.nativeapp.ui.common.DialogField
+import bot.dusk.nativeapp.ui.common.GlassDialog
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -121,6 +136,7 @@ fun HomeScreen(
     openSettings: () -> Unit,
     createBot: () -> Unit,
     addPlace: () -> Unit,
+    openProfile: (String) -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val places by model.places.collectAsStateWithLifecycle()
@@ -141,6 +157,7 @@ fun HomeScreen(
         home.pinnedCount = lists.pinned.size
         home.chatCount = lists.chats.size
         home.pinRoom = { roomId, on -> model.saveHomeLayout(placeId, layout.pin(roomId, on)) }
+        home.openProfile = openProfile
     }
     val saveOrder = { order: List<String> ->
         model.saveHomeLayout(placeId, layout.moved(lists.keys, order))
@@ -156,7 +173,9 @@ fun HomeScreen(
     LaunchedEffect(placeId, shortcutBots.map { it.id to it.name }) { publishShortcuts(context, shortcutBots) }
     val open: (Bot) -> Unit = { bot -> openBot(bot.id) }
     val placeList = places?.places?.map { it.place.id to it.shown }.orEmpty()
-    var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    val collapsed by remember(placeId) { model.settings.collapsedFolders(placeId) }.collectAsStateWithLifecycle(emptySet())
     val tonal = preset == Preset.Tonal
     val ground = if (tonal && !LocalDusk.current.dark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background
 
@@ -177,6 +196,28 @@ fun HomeScreen(
                 )
             }
             item { ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake) }
+            if (state.link is Link.Asleep || state.link is Link.Offline || state.link is Link.Limited || state.link is Link.Gone) item(key = "recovery") {
+                val (headline, detail, primaryLabel, primaryAction) = when (val l = state.link) {
+                    Link.Asleep -> arrayOf("Workspace is paused", "${ws.saved.shown} is asleep to save resources. Wake it now to resume chatting.", "Wake now", { ws.wake() })
+                    is Link.Offline -> arrayOf("Workspace unreachable", l.reason, "Retry connection", { ws.retry() })
+                    is Link.Limited -> arrayOf("Wake rate-limited", "This Cloud was woken too frequently recently. Try again shortly.", "Retry", { ws.retry() })
+                    Link.Gone -> arrayOf("Workspace unavailable", "${ws.saved.shown} was deleted or removed.", "Switch workspace", addPlace)
+                    else -> arrayOf("", "", "", {})
+                }
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(16.dp)
+                        .testTag("home.recovery"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(headline as String, style = MaterialTheme.typography.titleMedium)
+                    Text(detail as String, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = primaryAction as () -> Unit) { Text(primaryLabel as String) }
+                        if (placeList.size > 1) OutlinedButton(onClick = openSettings) { Text("Workspaces") }
+                    }
+                }
+            }
             if (shared != null) item {
                 Row(
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
@@ -198,21 +239,60 @@ fun HomeScreen(
                     }
                 }
             } else {
-                val toggle = { name: String -> collapsed = if (name in collapsed) collapsed - name else collapsed + name }
+                val toggle: (String) -> Unit = { name -> scope.launch { model.settings.toggleFolderCollapsed(placeId, name) } }
                 val enter = { room: Room -> openRoom(room.id) }
                 if (group == Reorder.Pinned) reorderRows("Drag to reorder pinned", moving, state, reorder, saveOrder, stop)
                 val tiles = if (group == Reorder.Pinned) emptyList() else lists.pinned
                 val chats = if (group == Reorder.Chats) emptyList() else lists.chats
                 when (preset) {
-                    Preset.Tonal -> tonalHome(state, tiles, chats, collapsed.toSet(), toggle, open, enter)
-                    Preset.Amoled -> flatHome(FlatStyle.Pixel, state, tiles, chats, collapsed.toSet(), toggle, open, enter)
-                    Preset.Ink -> flatHome(FlatStyle.Ink, state, tiles, chats, collapsed.toSet(), toggle, open, enter)
+                    Preset.Tonal -> tonalHome(state, tiles, chats, collapsed, toggle, open, enter)
+                    Preset.Amoled -> flatHome(FlatStyle.Pixel, state, tiles, chats, collapsed, toggle, open, enter)
+                    Preset.Ink -> flatHome(FlatStyle.Ink, state, tiles, chats, collapsed, toggle, open, enter)
                 }
                 if (group == Reorder.Chats) reorderRows("Drag to reorder chats", moving, state, reorder, saveOrder, stop)
             }
         }
         if (home.selecting) SelectionBar(ws, state, home, Modifier.align(Alignment.BottomCenter))
         else SearchBar(preset, openSearch, Modifier.align(Alignment.BottomCenter))
+    }
+    home.movingBot?.let { bot ->
+        var newFolder by remember(bot.id) { mutableStateOf("") }
+        GlassDialog(
+            "Move ${bot.name} to folder",
+            onDismiss = { home.movingBot = null },
+            confirm = DialogAction("Create & move", "home.move.create") {
+                val target = newFolder.trim()
+                if (target.isNotEmpty()) {
+                    home.movingBot = null
+                    scope.launch {
+                        runCatching { ws.client?.moveBotsToSection(target, listOf(bot.id)) }
+                            .onSuccess { snackbar.showSnackbar("Moved ${bot.name} to $target") }
+                            .onFailure { snackbar.showSnackbar(it.message ?: "Couldn't move bot") }
+                    }
+                }
+            },
+            dismiss = DialogAction("Cancel") { home.movingBot = null },
+            tag = "home.move.dialog",
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (bot.section != null) {
+                    TextButton(onClick = {
+                        home.movingBot = null
+                        scope.launch { runCatching { ws.client?.moveBotsToSection("", listOf(bot.id)) } }
+                    }) { Text("Remove from folder") }
+                }
+                state.sections.forEach { sec ->
+                    TextButton(onClick = {
+                        home.movingBot = null
+                        scope.launch {
+                            runCatching { ws.client?.moveBotsToSection(sec, listOf(bot.id)) }
+                                .onSuccess { snackbar.showSnackbar("Moved ${bot.name} to $sec") }
+                        }
+                    }) { Text(if (bot.section == sec) "$sec (current)" else sec) }
+                }
+                DialogField(newFolder, { newFolder = it.take(60) }, "New folder name")
+            }
+        }
     }
     home.newRoom?.let { chosen ->
         NewRoomSheet(ws, state.bots.filter { !it.hidden }, chosen, onDismiss = { home.newRoom = null }) { room ->
@@ -237,6 +317,7 @@ fun BotMenu(bot: Bot, expanded: Boolean, onDismiss: () -> Unit) {
     val workspace by LocalModel.current.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return
     val home = LocalHome.current
+    val context = LocalContext.current
     GlassDropdown(expanded, onDismiss, tag = "home.bot.menu") {
         listOfNotNull(
             MenuAction(if (bot.pinned) "Unpin" else "Pin to the top", Icons.Rounded.PushPin, "home.bot.pin") {
@@ -248,6 +329,12 @@ fun BotMenu(bot: Bot, expanded: Boolean, onDismiss: () -> Unit) {
             },
             reorderAction(home, bot.pinned, "home.bot.reorder"),
             if (!bot.pinned) MenuAction("Select", Icons.Rounded.CheckCircle, "home.bot.select") { home.toggle(bot.id) } else null,
+            MenuAction("Move to folder", Icons.Rounded.Folder, "home.bot.folder") { home.movingBot = bot },
+            MenuAction("Open profile", Icons.Rounded.Person, "home.bot.profile") { home.openProfile(bot.id) },
+            MenuAction("Copy desktop link", Icons.Rounded.OpenInNew, "home.bot.desktop") {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("DuskBot link", "duskbot://bot/${bot.id}?thread=${bot.threadId}"))
+            },
             MenuDivider,
             MenuAction("New room with ${bot.name}", Icons.Rounded.GroupAdd, "home.bot.room") { home.newRoom = setOf(bot.id) },
         )

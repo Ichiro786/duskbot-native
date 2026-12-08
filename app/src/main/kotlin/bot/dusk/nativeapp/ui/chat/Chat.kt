@@ -120,7 +120,15 @@ import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.data.WorkspaceState
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.Message
+import bot.dusk.nativeapp.protocol.ChatSearch
+import bot.dusk.nativeapp.protocol.SlashCommands
 import bot.dusk.nativeapp.protocol.Task
+import bot.dusk.nativeapp.protocol.str
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import bot.dusk.nativeapp.ui.common.GlassSheet
@@ -159,6 +167,7 @@ fun ChatScreen(
     openBrowser: (thread: String?, url: String?) -> Unit = { _, _ -> },
     openPlugin: (String) -> Unit = {},
     openDesktop: () -> Unit = {},
+    openCall: (String?) -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -201,7 +210,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -222,6 +231,7 @@ private fun Conversation(
     openBrowser: (thread: String?, url: String?) -> Unit,
     openPlugin: (String) -> Unit,
     openDesktop: () -> Unit,
+    openCall: (String?) -> Unit,
 ) {
     val haze = LocalHaze.current
     val snackbar = LocalSnackbar.current
@@ -265,6 +275,11 @@ private fun Conversation(
     var roomOpen by remember { mutableStateOf(false) }
     val memberBots = remember(state.bots, members) { members.mapNotNull { id -> state.bots.firstOrNull { it.id == id } } }
     var computerOpen by remember { mutableStateOf(false) }
+    var findOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findIndex by remember { mutableIntStateOf(0) }
+    val findMatches = remember(messages, findQuery) { ChatSearch.findMatches(messages.orEmpty(), findQuery) }
+    val unreadDividerId = remember(messages, bot?.raw) { ChatSearch.unreadDividerId(messages.orEmpty(), bot?.raw?.str("lastReadMessageId")) }
     val cloudHome by produceState(false, ws.client) { value = runCatching { ws.client?.cloudHome() == true }.getOrDefault(false) }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
         { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
@@ -345,6 +360,13 @@ private fun Conversation(
                             .arrive(isNew && takesOver == 0, rise = if (message.isUser) 18.dp else 10.dp, origin = if (message.isUser) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)),
                     ) {
                     entry.opensAt?.let { SessionLabel(it) }
+                    if (unreadDividerId != null && message.id == unreadDividerId) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                            Text("  Unread messages  ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        }
+                    }
                     val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
                     val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap) }
                     when {
@@ -431,7 +453,70 @@ private fun Conversation(
         ) {
             GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { list.animateScrollToItem(0) } }, size = 40)
         }
+            AnimatedVisibility(findOpen, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("chat.findBar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = findQuery,
+                        onValueChange = { findQuery = it; findIndex = 0; ChatSearch.findMatches(messages.orEmpty(), it).firstOrNull()?.let { id -> focus = id to (focus?.second ?: 0) + 1 } },
+                        modifier = Modifier.weight(1f).testTag("chat.findField"),
+                        placeholder = { Text("Find in chat") },
+                        singleLine = true,
+                    )
+                    if (findMatches.isNotEmpty()) {
+                        Text("${findIndex + 1}/${findMatches.size}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                        IconButton(onClick = {
+                            findIndex = (findIndex - 1 + findMatches.size) % findMatches.size
+                            focus = findMatches[findIndex] to (focus?.second ?: 0) + 1
+                        }) { Icon(Icons.Rounded.KeyboardArrowUp, "Previous match") }
+                        IconButton(onClick = {
+                            findIndex = (findIndex + 1) % findMatches.size
+                            focus = findMatches[findIndex] to (focus?.second ?: 0) + 1
+                        }) { Icon(Icons.Rounded.KeyboardArrowDown, "Next match") }
+                    }
+                    IconButton(onClick = { findOpen = false; findQuery = "" }) { Icon(Icons.Rounded.Close, "Close find") }
+                }
+            }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
+            val slashMatches = remember(composer.text.text) { SlashCommands.match(composer.text.text) }
+            if (slashMatches.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)
+                        .testTag("chat.slashPopup"),
+                ) {
+                    slashMatches.forEach { cmd ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                composer.text = androidx.compose.ui.text.input.TextFieldValue("")
+                                when (cmd.name) {
+                                    "/new" -> bot?.let { ws.newTask(it.id) }
+                                    "/model" -> if (bot != null) modelOpen = true
+                                    "/find" -> findOpen = true
+                                    "/copy" -> {
+                                        val md = ChatSearch.toMarkdown(messages.orEmpty(), bot?.name)
+                                        clipboard.setText(AnnotatedString(md))
+                                        scope.launch { snackbar.showSnackbar("Copied chat as Markdown") }
+                                    }
+                                    "/call" -> if (bot != null) openCall(threadId)
+                                    "/profile" -> if (bot != null) openProfile()
+                                }
+                            }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(cmd.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
             Composer(
                 composer, ws, model.settings, bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
