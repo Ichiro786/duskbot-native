@@ -55,7 +55,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -341,7 +341,7 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).background(if (permission) scheme.tertiaryContainer else scheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(if (permission) Icons.Rounded.Lock else Icons.Rounded.HelpOutline, null, tint = if (permission) scheme.onTertiaryContainer else scheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
+                Icon(if (permission) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.HelpOutline, null, tint = if (permission) scheme.onTertiaryContainer else scheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

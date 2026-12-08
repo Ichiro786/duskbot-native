@@ -48,7 +48,7 @@ import androidx.compose.material.icons.rounded.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -197,23 +197,17 @@ fun HomeScreen(
             }
             item { ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake) }
             if (state.link is Link.Asleep || state.link is Link.Offline || state.link is Link.Limited || state.link is Link.Gone) item(key = "recovery") {
-                val (headline, detail, primaryLabel, primaryAction) = when (val l = state.link) {
-                    Link.Asleep -> arrayOf("Workspace is paused", "${ws.saved.shown} is asleep to save resources. Wake it now to resume chatting.", "Wake now", { ws.wake() })
-                    is Link.Offline -> arrayOf("Workspace unreachable", l.reason, "Retry connection", { ws.retry() })
-                    is Link.Limited -> arrayOf("Wake rate-limited", "This Cloud was woken too frequently recently. Try again shortly.", "Retry", { ws.retry() })
-                    Link.Gone -> arrayOf("Workspace unavailable", "${ws.saved.shown} was deleted or removed.", "Switch workspace", addPlace)
-                    else -> arrayOf("", "", "", {})
-                }
-                Column(
+                val spec = recoverySpecFor(state.link, ws.saved.shown, ws::wake, ws::retry, addPlace)
+                if (spec != null) Column(
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(16.dp)
                         .testTag("home.recovery"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(headline as String, style = MaterialTheme.typography.titleMedium)
-                    Text(detail as String, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(spec.headline, style = MaterialTheme.typography.titleMedium)
+                    Text(spec.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = primaryAction as () -> Unit) { Text(primaryLabel as String) }
+                        Button(onClick = spec.action) { Text(spec.actionLabel) }
                         if (placeList.size > 1) OutlinedButton(onClick = openSettings) { Text("Workspaces") }
                     }
                 }
@@ -331,7 +325,7 @@ fun BotMenu(bot: Bot, expanded: Boolean, onDismiss: () -> Unit) {
             if (!bot.pinned) MenuAction("Select", Icons.Rounded.CheckCircle, "home.bot.select") { home.toggle(bot.id) } else null,
             MenuAction("Move to folder", Icons.Rounded.Folder, "home.bot.folder") { home.movingBot = bot },
             MenuAction("Open profile", Icons.Rounded.Person, "home.bot.profile") { home.openProfile(bot.id) },
-            MenuAction("Copy desktop link", Icons.Rounded.OpenInNew, "home.bot.desktop") {
+            MenuAction("Copy desktop link", Icons.AutoMirrored.Rounded.OpenInNew, "home.bot.desktop") {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 cm?.setPrimaryClip(ClipData.newPlainText("DuskBot link", "duskbot://bot/${bot.id}?thread=${bot.threadId}"))
             },
@@ -397,4 +391,14 @@ private fun SearchBar(style: Preset, onClick: () -> Unit, modifier: Modifier) {
             )
         }
     }
+}
+
+private data class RecoverySpec(val headline: String, val detail: String, val actionLabel: String, val action: () -> Unit)
+
+private fun recoverySpecFor(link: Link, shown: String, wake: () -> Unit, retry: () -> Unit, addPlace: () -> Unit): RecoverySpec? = when (link) {
+    Link.Asleep -> RecoverySpec("Workspace is paused", "$shown is asleep to save resources. Wake it now to resume chatting.", "Wake now", wake)
+    is Link.Offline -> RecoverySpec("Workspace unreachable", link.reason, "Retry connection", retry)
+    is Link.Limited -> RecoverySpec("Wake rate-limited", "This Cloud was woken too frequently recently. Try again shortly.", "Retry", retry)
+    Link.Gone -> RecoverySpec("Workspace unavailable", "$shown was deleted or removed.", "Switch workspace", addPlace)
+    else -> null
 }

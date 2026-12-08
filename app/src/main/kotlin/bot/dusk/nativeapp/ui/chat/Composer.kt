@@ -70,7 +70,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -223,7 +223,7 @@ fun ComposerBar(
             }
         }
         val context = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
-            ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.Rounded.Reply }
+            ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.AutoMirrored.Rounded.Reply }
         if (context != null) Row(
             Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), elevated = false, style = LocalDusk.current.chat).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

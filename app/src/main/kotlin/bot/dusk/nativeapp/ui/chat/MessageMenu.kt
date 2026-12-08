@@ -43,7 +43,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
@@ -118,7 +118,7 @@ fun Act.icon(reading: Boolean): ImageVector = when (this) {
 }
 
 object MenuIcons {
-    val open = Icons.Rounded.OpenInNew
+    val open = Icons.AutoMirrored.Rounded.OpenInNew
     val link = Icons.Rounded.Link
     val code = Icons.Rounded.Code
     val save = Icons.Rounded.Download
