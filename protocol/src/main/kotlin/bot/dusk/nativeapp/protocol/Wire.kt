@@ -9,10 +9,13 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import java.net.URLEncoder
 
 fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
 fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
@@ -22,6 +25,178 @@ data class ModelSelection(val instanceId: String? = null, val model: String? = n
 
 @Serializable
 data class Attachment(val kind: String, val path: String, val mime: String = "", val name: String? = null, val bytes: Long? = null, val durationMs: Long? = null, val text: String? = null)
+
+/** SecretRequestCardData (shared/wire.ts). */
+data class SecretCard(
+    val target: String,
+    val label: String,
+    val description: String,
+    val placeholder: String,
+    val helpUrl: String,
+    val delivery: String?,
+    val site: String?,
+    val address: String?,
+    val reason: String?,
+    val requestKey: String,
+    val kept: String?,
+    val provided: Boolean,
+    val dismissed: Boolean,
+    val superseded: Boolean,
+    val resumed: Boolean,
+    val stopped: Boolean,
+    val error: String?,
+    val raw: JsonObject,
+) {
+    val isCustom get() = target == CUSTOM_TARGET
+
+    companion object {
+        const val CUSTOM_TARGET = "custom"
+        fun from(o: JsonObject): SecretCard? {
+            val target = o.str("target") ?: return null
+            return SecretCard(
+                target = target,
+                label = o.str("label").orEmpty(),
+                description = o.str("description").orEmpty(),
+                placeholder = o.str("placeholder").orEmpty(),
+                helpUrl = o.str("helpUrl").orEmpty(),
+                delivery = o.str("delivery"),
+                site = o.str("site"),
+                address = o.str("address"),
+                reason = o.str("reason"),
+                requestKey = o.str("requestKey").orEmpty(),
+                kept = o.str("kept"),
+                provided = o.bool("provided") == true,
+                dismissed = o.bool("dismissed") == true,
+                superseded = o.bool("superseded") == true,
+                resumed = o.bool("resumed") == true,
+                stopped = o.bool("stopped") == true,
+                error = o.str("error"),
+                raw = o,
+            )
+        }
+    }
+}
+
+/** SignInRequestCardData (shared/wire.ts). */
+data class SignInCard(
+    val url: String,
+    val site: String,
+    val reason: String?,
+    val place: String,
+    val done: Boolean,
+    val cancelled: Boolean,
+    val superseded: Boolean,
+    val savedLogin: String?,
+    val resumed: Boolean,
+    val stopped: Boolean,
+    val answeredInChat: Boolean,
+    val check: Boolean,
+    val error: String?,
+    val raw: JsonObject,
+) {
+    companion object {
+        fun from(o: JsonObject): SignInCard? {
+            val url = o.str("url") ?: return null
+            return SignInCard(
+                url = url,
+                site = o.str("site").orEmpty(),
+                reason = o.str("reason"),
+                place = o.str("place") ?: "browser",
+                done = o.bool("done") == true,
+                cancelled = o.bool("cancelled") == true,
+                superseded = o.bool("superseded") == true,
+                savedLogin = o.str("savedLogin"),
+                resumed = o.bool("resumed") == true,
+                stopped = o.bool("stopped") == true,
+                answeredInChat = o.bool("answeredInChat") == true,
+                check = o.bool("check") == true,
+                error = o.str("error"),
+                raw = o,
+            )
+        }
+    }
+}
+
+/** ConnectorCardData (shared/connector-card.ts). */
+data class ConnectorCard(
+    val source: String,
+    val slug: String,
+    val label: String,
+    val description: String,
+    val status: String,
+    val resumeKey: String,
+    val alias: String?,
+    val error: String?,
+    val dismissed: Boolean,
+    val superseded: Boolean,
+    val resumed: Boolean,
+    val stopped: Boolean,
+    val raw: JsonObject,
+) {
+    val isMcp get() = source == "mcp"
+
+    companion object {
+        fun from(o: JsonObject): ConnectorCard? {
+            val slug = o.str("slug") ?: return null
+            return ConnectorCard(
+                source = o.str("source") ?: "composio",
+                slug = slug,
+                label = o.str("label") ?: slug,
+                description = o.str("description").orEmpty(),
+                status = o.str("status") ?: "required",
+                resumeKey = o.str("resumeKey").orEmpty(),
+                alias = o.str("alias"),
+                error = o.str("error"),
+                dismissed = o.bool("dismissed") == true,
+                superseded = o.bool("superseded") == true,
+                resumed = o.bool("resumed") == true,
+                stopped = o.bool("stopped") == true,
+                raw = o,
+            )
+        }
+    }
+}
+
+/** WidgetSettled (shared/widget.ts). */
+data class WidgetSettled(val ref: String, val label: String, val tone: String, val at: Long) {
+    companion object {
+        fun from(o: JsonObject): WidgetSettled? {
+            val ref = o.str("ref") ?: return null
+            return WidgetSettled(ref, o.str("label").orEmpty(), o.str("tone") ?: "submit", o.long("at") ?: 0)
+        }
+    }
+}
+
+/** WidgetPayload (shared/widget.ts). */
+data class WidgetCard(
+    val rev: Int,
+    val root: JsonObject,
+    val settled: WidgetSettled?,
+    val raw: JsonObject,
+) {
+    companion object {
+        fun from(o: JsonObject): WidgetCard? {
+            val root = o.obj("root") ?: return null
+            return WidgetCard(
+                rev = o.int("rev") ?: 1,
+                root = root,
+                settled = o.obj("settled")?.let(WidgetSettled::from),
+                raw = o,
+            )
+        }
+    }
+}
+
+/** Structured error details for terminal failed-reply rows (shared/wire.ts tool error rows). */
+data class FailedReplyInfo(
+    val title: String,
+    val detail: String,
+    val errorRef: String?,
+    val signIn: Boolean,
+    val pickModel: Boolean,
+    val resetsAt: Long?,
+    val retryAt: Long?,
+)
 
 /** A transcript row (shared/wire.ts WireMessage). Card, tool and widget data stay as JSON: each kind reads its own. */
 data class Message(
@@ -39,6 +214,39 @@ data class Message(
     val raw: JsonObject,
 ) {
     val isUser get() = role == "user"
+    val replyToId: String? get() = raw.str("replyToId")?.takeIf { it.isNotEmpty() }
+    val mentions: List<String> get() = raw.arr("mentions")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+    val secret: SecretCard? get() = raw.obj("secret")?.let(SecretCard::from)
+    val signIn: SignInCard? get() = raw.obj("signIn")?.let(SignInCard::from)
+    val connector: ConnectorCard? get() = raw.obj("connector")?.let(ConnectorCard::from)
+    val widget: WidgetCard? get() = raw.obj("widget")?.let(WidgetCard::from)
+
+    val failedReply: FailedReplyInfo? get() {
+        val t = tool
+        val isTerminalError = kind == "error" || (t != null && t.bool("ok") == false && t.bool("terminal") == true)
+        if (!isTerminalError) return null
+        val hold = t?.obj("limitHold")
+        val summary = t?.str("summary")?.takeIf { it.isNotBlank() }
+        val detail = text.takeIf { it.isNotBlank() } ?: summary ?: "The reply couldn't finish."
+        val title = when {
+            hold != null -> "Usage limit reached"
+            t?.bool("signIn") == true -> "Sign in required"
+            t?.bool("pickModel") == true -> "Model unavailable"
+            else -> summary?.takeIf { it != detail } ?: "Reply failed"
+        }
+        return FailedReplyInfo(
+            title = title,
+            detail = detail,
+            errorRef = t?.str("errorRef"),
+            signIn = t?.bool("signIn") == true,
+            pickModel = t?.bool("pickModel") == true,
+            resetsAt = hold?.long("resetsAt"),
+            retryAt = hold?.long("retryAt"),
+        )
+    }
+
+    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || failedReply != null
+
     val reactions: List<Reaction> get() = raw.arr("reactions")?.mapNotNull { (it as? JsonObject)?.let(Reaction::from) }.orEmpty()
 
     /** The person's own reactions; a bot's reactor key starts with `bot:` (shared/reactions.ts). */
@@ -132,6 +340,8 @@ data class Bot(
     val waitingOnYou get() = task?.activity == "waiting-on-you"
     val updatedAt get() = tasks.maxOfOrNull { it.updatedAt } ?: (raw.long("createdAt") ?: 0)
     val pinnedMessageId get() = raw.str("pinnedMessageId")?.takeIf { it.isNotEmpty() }
+    val chiefOfStaff get() = raw.bool("chiefOfStaff") == true
+    val defaultBot get() = raw.bool("defaultBot") == true
 
     /** `computer`: auto, browser, vm, off and the like; `browser`: false when the bot has no browser at all. */
     val computer get() = raw.str("computer") ?: "auto"
@@ -292,6 +502,30 @@ data class SearchHit(val botId: String?, val groupId: String?, val threadId: Str
             o.str("name") ?: o.str("title").orEmpty(),
             o.str("snippet") ?: o.str("text").orEmpty(), o.long("at") ?: 0, o,
         )
+    }
+}
+
+/** Builds `duskbot://open` URIs for notification taps, routing rooms via `group` and 1:1 chats via `bot`. */
+object NotificationRoute {
+    private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    fun buildOpenUri(botId: String?, roomId: String?, threadId: String?): String {
+        val params = buildList {
+            if (!roomId.isNullOrBlank()) {
+                add("group=${enc(roomId)}")
+            } else if (!botId.isNullOrBlank()) {
+                add("bot=${enc(botId)}")
+            }
+            if (!threadId.isNullOrBlank()) add("thread=${enc(threadId)}")
+        }
+        return if (params.isEmpty()) "duskbot://open" else "duskbot://open?${params.joinToString("&")}"
+    }
+
+    /** Grouping key so room banners stack together under their room rather than under individual bots. */
+    fun stackKey(botId: String?, roomId: String?): String = when {
+        !roomId.isNullOrBlank() -> "group:$roomId"
+        !botId.isNullOrBlank() -> "bot:$botId"
+        else -> "dusk:general"
     }
 }
 

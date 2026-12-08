@@ -10,13 +10,22 @@ class DuskApp : Application() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_BOTS, "Bot activity", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "A bot finished, asked you something or needs approval"
-            })
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Replies, room mentions, approvals, and requests from your bots"
+                },
+            )
+            // Keep legacy channel registered for users who customized it in system settings.
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_BOTS, "Bot activity", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "A bot finished, asked you something or needs approval"
+                },
+            )
         }
     }
 
     companion object {
+        const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_BOTS = "bots"
     }
 }

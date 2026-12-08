@@ -1,6 +1,8 @@
 package bot.dusk.nativeapp.ui.chat
 
+import androidx.core.content.FileProvider
 import bot.dusk.nativeapp.ui.rooms.RoomSheet
+import java.io.File
 import bot.dusk.nativeapp.ui.common.DialogField
 import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.GlassDialog
@@ -16,6 +18,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -153,7 +156,7 @@ fun ChatScreen(
     focusMessage: String?,
     onBack: () -> Unit,
     openProfile: () -> Unit,
-    openBrowser: (String?) -> Unit = {},
+    openBrowser: (thread: String?, url: String?) -> Unit = { _, _ -> },
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -209,7 +212,7 @@ private fun Conversation(
     focusMessage: String?,
     onBack: () -> Unit,
     openProfile: () -> Unit,
-    openBrowser: (String?) -> Unit,
+    openBrowser: (thread: String?, url: String?) -> Unit,
 ) {
     val haze = LocalHaze.current
     val snackbar = LocalSnackbar.current
@@ -255,7 +258,7 @@ private fun Conversation(
     var computerOpen by remember { mutableStateOf(false) }
     val cloudHome by produceState(false, ws.client) { value = runCatching { ws.client?.cloudHome() == true }.getOrDefault(false) }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
-        { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId) else computerOpen = true }
+        { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
     }
     var highlighted by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pending?>(null) }
@@ -333,9 +336,29 @@ private fun Conversation(
                             .arrive(isNew && takesOver == 0, rise = if (message.isUser) 18.dp else 10.dp, origin = if (message.isUser) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)),
                     ) {
                     entry.opensAt?.let { SessionLabel(it) }
+                    val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
+                    val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap) }
                     when {
                         entry is Entry.Steps -> StepsChip(entry.steps, running = working && entry === entries.firstOrNull())
                         message.card != null -> CardView(message, ws, bot?.id, threadId)
+                        message.signIn != null -> SignInCardView(
+                            message = message,
+                            card = message.signIn!!,
+                            workspace = ws,
+                            botId = bot?.id,
+                            threadId = threadId,
+                            onOpenBrowser = if (bot != null) ({ url -> openBrowser(threadId, url) }) else null,
+                        )
+                        message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
+                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId)
+                        message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
+                        message.failedReply != null -> FailedReplyCardView(
+                            info = message.failedReply!!,
+                            onRetry = if (bot != null && !working) ({
+                                lastUserBefore(messages.orEmpty(), message)?.let { ws.regenerate(bot.id, threadId, it) }
+                            }) else null,
+                            onPickModel = if (bot != null) ({ modelOpen = true }) else null,
+                        )
                         else -> SwipeToReply(
                             enabled = online && !message.id.startsWith(Workspace.LOCAL),
                             mine = message.isUser,
@@ -347,13 +370,15 @@ private fun Conversation(
                             onLong = { m, at -> haptic(Haptic.LONG); held = m to at },
                             onOpenImage = { viewing = it },
                             onDownload = { m, file -> pending = Pending(m, file); save.launch(file.name) },
-                            onRetry = { m -> ws.send(bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId, m.text, sendId = m.sendId ?: java.util.UUID.randomUUID().toString()) },
+                            onRetry = { m -> ws.retryFailed(bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId, m) },
                             onDiscard = { m -> m.sendId?.let { ws.discardFailed(threadId, it) } },
                             highlighted = highlighted == message.id,
                             revealFrom = if (isNew && !message.isUser) takesOver else null,
                             held = held?.first?.id == message.id,
                             onReact = if (online && !message.id.startsWith(Workspace.LOCAL)) { emoji -> haptic(Haptic.CONFIRM); ws.react(threadId, message, emoji) } else null,
                             places = places,
+                            quoted = quoted,
+                            onJumpToQuote = { id -> focus = id to (focus?.second ?: 0) + 1 },
                         ) }
                     }
                     AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
@@ -410,7 +435,7 @@ private fun Conversation(
         }
 
         held?.let { (message, at) ->
-            val split = remember(message.text) { splitAttachments(message.text) }
+            val split = remember(message.id, message.text, message.attachments) { messageMedia(message) }
             val full = split.text + split.pastes.joinToString("") { "\n\n```\n$it\n```" }
             val local = message.id.startsWith(Workspace.LOCAL)
             val lastBotText = remember(messages) { messages?.lastOrNull { !it.isUser && it.kind == "text" && it.text.isNotBlank() }?.id }
@@ -467,7 +492,7 @@ private fun Conversation(
 
         viewing?.let { path -> ImageViewer(ws, path) { viewing = null } }
         selecting?.let { text -> SelectTextPage(text) { selecting = null } }
-        if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId) })
+        if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) })
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
         if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false })
         val room = if (bot == null) state.rooms.firstOrNull { it.threadId == threadId } else null
@@ -606,7 +631,30 @@ private fun ImageViewer(ws: Workspace, path: String, onClose: () -> Unit) {
             loaded, null, contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
         )
-        Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp)) {
+        val ctx = LocalContext.current
+        val scope = rememberCoroutineScope()
+        Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).clickable(role = Role.Button, onClickLabel = "Share image") {
+                    scope.launch {
+                        val bytes = runCatching { ws.client?.attachmentBytes(path) }.getOrNull() ?: return@launch
+                        val name = path.substringAfterLast('/').ifBlank { "image.png" }
+                        val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+                        val file = File(dir, name)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.writeBytes(bytes) }
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/*"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { ctx.startActivity(Intent.createChooser(intent, "Share image")) }
+                    }
+                }.testTag("image.viewer.share"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Share, "Share image", tint = Color.White)
+            }
             Box(Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).clickable(role = Role.Button, onClickLabel = "Close", onClick = onClose), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.Close, "Close", tint = Color.White)
             }

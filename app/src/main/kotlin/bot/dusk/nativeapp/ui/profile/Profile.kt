@@ -41,7 +41,14 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import bot.dusk.nativeapp.ui.common.DialogAction
+import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -134,7 +141,7 @@ fun BodyChoices(selected: String?, color: String?, onPick: (String) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutines: () -> Unit, openChat: (String?) -> Unit, openAgent: (String) -> Unit) {
+fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutines: () -> Unit, openChat: (String?) -> Unit, openAgent: (String) -> Unit, onDeleted: () -> Unit = onBack, onDuplicated: (String) -> Unit = {}) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val state by ws.state.collectAsStateWithLifecycle()
@@ -229,7 +236,134 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                 Text(whenText(task.updatedAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        val scope = rememberCoroutineScope()
+        val snackbar = LocalSnackbar.current
+        var busyAction by remember { mutableStateOf<String?>(null) }
+        var confirmClear by remember { mutableStateOf(false) }
+        var confirmDelete by remember { mutableStateOf(false) }
+        val openTasks = remember(bot.tasks) { bot.tasks.filter { !it.hidden && !it.archived } }
+
+        SectionLabel("Actions")
+        AgentRow(
+            title = if (bot.chiefOfStaff) "Remove Chief of Staff" else "Make Chief of Staff",
+            value = if (bot.chiefOfStaff) "Coordinates the team and watches for stalled work" else "Let this bot coordinate other bots",
+            icon = if (bot.chiefOfStaff) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+            tag = "profile.action.chief",
+        ) {
+            if (busyAction != null) return@AgentRow
+            busyAction = "chief"
+            haptic(Haptic.CONFIRM)
+            scope.launch {
+                try {
+                    ws.setChiefOfStaff(bot.id, !bot.chiefOfStaff)
+                    snackbar.showSnackbar(if (!bot.chiefOfStaff) "${bot.name} is now Chief of Staff" else "${bot.name} is no longer Chief of Staff")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    snackbar.showSnackbar(e.message ?: "Couldn't update Chief of Staff")
+                } finally {
+                    busyAction = null
+                }
+            }
+        }
+        AgentRow(
+            title = if (busyAction == "duplicate") "Duplicating…" else "Duplicate bot",
+            value = "Copy ${bot.name}'s look, instructions, and model",
+            icon = Icons.Rounded.ContentCopy,
+            tag = "profile.action.duplicate",
+        ) {
+            if (busyAction != null) return@AgentRow
+            busyAction = "duplicate"
+            haptic(Haptic.CONFIRM)
+            scope.launch {
+                try {
+                    val copy = ws.duplicateBot(bot)
+                    if (copy != null) {
+                        snackbar.showSnackbar("Created ${copy.name}")
+                        onDuplicated(copy.id)
+                    } else {
+                        snackbar.showSnackbar("Couldn't duplicate ${bot.name}")
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    snackbar.showSnackbar(e.message ?: "Couldn't duplicate ${bot.name}")
+                } finally {
+                    busyAction = null
+                }
+            }
+        }
+        AgentRow(
+            title = "Delete all conversations",
+            value = if (openTasks.isEmpty()) "Start fresh" else "Remove ${openTasks.size} conversation${if (openTasks.size == 1) "" else "s"} and start fresh",
+            icon = Icons.Rounded.DeleteSweep,
+            tag = "profile.action.clear",
+        ) {
+            if (busyAction == null) confirmClear = true
+        }
+        if (!bot.defaultBot) {
+            AgentRow(
+                title = "Delete ${bot.name}",
+                value = "Permanently remove this bot and its conversations",
+                icon = Icons.Rounded.Delete,
+                tag = "profile.action.delete",
+            ) {
+                if (busyAction == null) confirmDelete = true
+            }
+        }
         Spacer(Modifier.height(32.dp))
+
+        if (confirmClear) GlassDialog(
+            title = "Delete all conversations?",
+            message = "Every conversation with ${bot.name} will be deleted so you can start fresh. Its instructions and memory stay.",
+            onDismiss = { confirmClear = false },
+            confirm = DialogAction("Delete all", "profile.clear.confirm", destructive = true) {
+                confirmClear = false
+                busyAction = "clear"
+                haptic(Haptic.CONFIRM)
+                scope.launch {
+                    try {
+                        val ids = openTasks.map { it.threadId }.ifEmpty { listOf(bot.threadId).filter { it.isNotBlank() } }
+                        ws.deleteAllConversations(bot.id, ids)
+                        snackbar.showSnackbar("Deleted all conversations with ${bot.name}")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        snackbar.showSnackbar(e.message ?: "Couldn't delete conversations")
+                    } finally {
+                        busyAction = null
+                    }
+                }
+            },
+            dismiss = DialogAction("Cancel") { confirmClear = false },
+            tag = "profile.clear",
+        )
+
+        if (confirmDelete) GlassDialog(
+            title = "Delete ${bot.name}?",
+            message = "This removes ${bot.name}, its conversations, and its memory from the workspace. This can't be undone.",
+            onDismiss = { confirmDelete = false },
+            confirm = DialogAction("Delete", "profile.delete.confirm", destructive = true) {
+                confirmDelete = false
+                busyAction = "delete"
+                haptic(Haptic.CONFIRM)
+                scope.launch {
+                    try {
+                        ws.deleteBot(bot.id)
+                        snackbar.showSnackbar("Deleted ${bot.name}")
+                        onDeleted()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        snackbar.showSnackbar(e.message ?: "Couldn't delete ${bot.name}")
+                    } finally {
+                        busyAction = null
+                    }
+                }
+            },
+            dismiss = DialogAction("Cancel") { confirmDelete = false },
+            tag = "profile.delete",
+        )
     }
 }
 

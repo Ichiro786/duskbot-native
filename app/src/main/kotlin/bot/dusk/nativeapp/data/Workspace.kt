@@ -2,6 +2,8 @@ package bot.dusk.nativeapp.data
 
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.CardReply
+import bot.dusk.nativeapp.protocol.CardSeal
+import bot.dusk.nativeapp.protocol.CardSealKey
 import bot.dusk.nativeapp.protocol.Connected
 import bot.dusk.nativeapp.protocol.Connector
 import bot.dusk.nativeapp.protocol.Frame
@@ -31,6 +33,7 @@ import bot.dusk.nativeapp.protocol.reordered
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.arr
+import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,7 +107,17 @@ data class WorkspaceState(
     val noOlder: Set<String> = emptySet(),
 )
 
-data class Notice(val title: String, val body: String, val botId: String?, val threadId: String?)
+data class Notice(
+    val title: String,
+    val body: String,
+    val botId: String?,
+    val roomId: String? = null,
+    val threadId: String? = null,
+    val kind: String? = null,
+    val botColor: String? = null,
+    val botBody: String? = null,
+    val avatarUrl: String? = null,
+)
 
 /**
  * One paired place, live: its bots and rooms from the snapshot, kept current by `/api/events`, reconnecting with backoff.
@@ -548,7 +561,20 @@ class Workspace(
             is Frame.Runtime -> runtime(frame)
             is Frame.Notify -> {
                 val n = frame.notification
-                _notices.tryEmit(Notice(n.str("title") ?: saved.shown, n.str("body") ?: n.str("text").orEmpty(), n.str("botId"), n.str("threadId")))
+                val botId = n.str("botId")
+                val roomId = n.str("groupId")
+                val bot = botId?.let { id -> _state.value.bots.firstOrNull { it.id == id } }
+                _notices.tryEmit(Notice(
+                    title = n.str("title") ?: saved.shown,
+                    body = n.str("body") ?: n.str("text").orEmpty(),
+                    botId = botId,
+                    roomId = roomId,
+                    threadId = n.str("threadId"),
+                    kind = n.str("kind"),
+                    botColor = bot?.color,
+                    botBody = bot?.body,
+                    avatarUrl = n.str("avatarUrl") ?: bot?.avatarUrl,
+                ))
             }
             is Frame.PowerOff -> poweredOff = true
             is Frame.Other -> Unit
@@ -611,7 +637,11 @@ class Workspace(
     private fun local(item: Outgoing) = Message(
         id = "$LOCAL${item.sendId}", role = "user", kind = "text", at = item.at, text = item.text,
         parentId = null, sendId = item.sendId, from = null, tool = null, card = null, attachments = emptyList(),
-        raw = JsonObject(mapOf("pending" to JsonPrimitive(true))),
+        raw = buildJsonObject {
+            put("pending", true)
+            item.replyToId?.let { put("replyToId", it) }
+            if (item.mentions.isNotEmpty()) put("mentions", JsonArray(item.mentions.map(::JsonPrimitive)))
+        },
     )
 
     /**
@@ -799,6 +829,90 @@ class Workspace(
 
     /** Asks for the bot's last reply again: the person's last message, resent unchanged as an edit (src/components/ChatView.tsx). */
     fun regenerate(botId: String, threadId: String, lastUser: Message) = act { it.edit(botId, threadId, lastUser.id, lastUser.text) }
+
+    /** Re-queues a failed optimistic send while preserving its original `replyToId`, `mentions`, and `sendId`. */
+    fun retryFailed(botId: String?, roomId: String?, threadId: String, message: Message) {
+        val sendId = message.sendId ?: UUID.randomUUID().toString()
+        val prior = queued.firstOrNull { it.sendId == sendId }
+        val replyToId = prior?.replyToId ?: message.replyToId
+        val mentions = prior?.mentions?.takeIf { it.isNotEmpty() } ?: message.mentions
+        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions)
+    }
+
+    suspend fun deleteBot(botId: String) {
+        need().deleteBot(botId)
+        _state.update { s -> s.copy(bots = s.bots.filterNot { it.id == botId }) }
+    }
+
+    suspend fun duplicateBot(source: Bot): Bot? {
+        val copy = need().duplicateBot(source) ?: return null
+        _state.update { s -> if (s.bots.any { it.id == copy.id }) s else s.copy(bots = s.bots + copy) }
+        return copy
+    }
+
+    suspend fun setChiefOfStaff(botId: String, on: Boolean) {
+        val updated = need().setChiefOfStaff(botId, on) ?: return
+        _state.update { s ->
+            s.copy(bots = s.bots.map { b ->
+                when {
+                    b.id == botId -> Bot.from(updated.raw, b) ?: updated
+                    on && b.chiefOfStaff -> Bot.from(JsonObject(b.raw + ("chiefOfStaff" to JsonPrimitive(false))), b) ?: b
+                    else -> b
+                }
+            })
+        }
+    }
+
+    suspend fun deleteAllConversations(botId: String, threadIds: List<String>) {
+        val updated = need().deleteAllTasks(botId, threadIds) ?: return
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) Bot.from(updated.raw, it) ?: updated else it }) }
+    }
+
+    fun answerSignIn(botId: String, messageId: String, threadId: String, outcome: String) =
+        act { it.answerSignInCard(botId, messageId, threadId, outcome) }
+
+    suspend fun saveSecret(
+        botId: String,
+        messageId: String,
+        threadId: String,
+        requestKey: String,
+        value: String,
+        remember: Boolean,
+        username: String? = null,
+        address: String? = null,
+    ) {
+        val client = need()
+        val key = client.prepareSecretCard(botId, messageId, threadId)
+            ?: throw IllegalStateException("The workspace did not return a sealing key")
+        suspend fun sendSealed(sealKey: CardSealKey) {
+            val sealed = CardSeal.sealCardSecret(value, sealKey, botId, threadId, messageId, requestKey, remember)
+            client.saveSecretCard(botId, messageId, threadId, sealed, remember, username = username, address = address)
+        }
+        try {
+            sendSealed(key)
+        } catch (e: HttpError) {
+            val fresh = (e.answer as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
+            if (fresh != null && fresh.keyId != key.keyId) sendSealed(fresh) else throw e
+        }
+    }
+
+    fun dismissSecret(botId: String, messageId: String, threadId: String) =
+        act { it.dismissSecretCard(botId, messageId, threadId) }
+
+    fun resumeSecret(botId: String, messageId: String, threadId: String) =
+        act { it.resumeSecretCard(botId, messageId, threadId) }
+
+    suspend fun authorizeConnector(botId: String, messageId: String, threadId: String, alias: String? = null): String? =
+        need().authorizeConnectorCard(botId, messageId, threadId, alias)
+
+    fun resumeConnector(botId: String, messageId: String, threadId: String) =
+        act { it.resumeConnectorCard(botId, messageId, threadId) }
+
+    fun dismissConnector(botId: String, messageId: String, threadId: String) =
+        act { it.dismissConnectorCard(botId, messageId, threadId) }
+
+    fun sendWidgetAction(botId: String, threadId: String, messageId: String, ref: String, rev: Int, values: JsonObject? = null) =
+        act { it.sendWidgetAction(botId, threadId, messageId, ref, rev, values) }
 
     companion object {
         const val LOCAL = "local-"
