@@ -34,7 +34,7 @@ class Phase3ParityTest {
         val voices = client.ttsVoices(query = "aria", current = "v1")
         assertEquals(1, voices.size)
         assertEquals("Aria", voices[0].name)
-        assertEquals("/api/tts/voices?q=aria¤t=v1", server.takeRequest().path)
+        assertEquals("/api/tts/voices?q=aria&current=v1", server.takeRequest().path)
 
         server.enqueue(MockResponse().setBody("""{"ready":true,"utterances":["Hello there."]}"""))
         val prep = client.ttsPrepare("Hello there.", "v1")
