@@ -84,7 +84,13 @@ import bot.dusk.nativeapp.ui.common.SectionLabel
 import bot.dusk.nativeapp.ui.common.rememberHaptic
 import bot.dusk.nativeapp.ui.chat.MarkdownText
 import kotlinx.coroutines.launch
+import bot.dusk.nativeapp.protocol.connectedApps
+import bot.dusk.nativeapp.protocol.connectorCatalog
+import bot.dusk.nativeapp.protocol.connectorGrants
+import bot.dusk.nativeapp.protocol.setBotConnectorTools
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** The agent's settings pages, by [page]: model, instructions, memory or skills. */
 @Composable
@@ -102,6 +108,7 @@ fun AgentPage(model: AppModel, botId: String, page: String, onBack: () -> Unit) 
         "instructions" -> InstructionsPage(ws, bot, onBack)
         "memory" -> MemoryPage(ws, bot, onBack)
         "skills" -> SkillsPage(ws, bot, onBack)
+        "apps" -> BotAppsPage(ws, bot, onBack)
         else -> Box(Modifier.fillMaxSize()) { GlassTopBar("", onBack) }
     }
 }
@@ -432,5 +439,134 @@ fun AgentRow(title: String, value: String?, icon: androidx.compose.ui.graphics.v
             if (value != null) Text(value, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = scheme.onSurfaceVariant)
+    }
+}
+
+
+/** Builds the `connectorTools` JSON payload for `PATCH /api/bots/:id`, returning `null` when all apps are allowed. */
+fun buildConnectorGrantsPayload(allConnectedSlugs: List<String>, enabledSlugs: Set<String>): JsonObject? {
+    if (allConnectedSlugs.isNotEmpty() && allConnectedSlugs.all { it in enabledSlugs }) return null
+    return buildJsonObject {
+        allConnectedSlugs.forEach { slug ->
+            if (slug in enabledSlugs) {
+                put(slug, buildJsonObject { put("tools", "*") })
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotAppsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
+    val (load, retry) = rememberLoad(ws, bot.id) { client ->
+        val connected = client.connectedApps()
+        val catalog = runCatching { client.connectorCatalog().cards }.getOrDefault(emptyList())
+        val labels = catalog.associate { it.slug to it.label }
+        val activeSlugs = (connected.services.filterValues { it.hasActive }.keys + connected.composioConnect).distinct().sorted()
+        activeSlugs.map { slug -> slug to (labels[slug] ?: slug.replaceFirstChar { it.uppercase() }) }
+    }
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+
+    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("agent.apps")) {
+        GlassTopBar("Connected apps", onBack, subtitle = bot.name)
+        Loaded(load, retry) { apps: List<Pair<String, String>> ->
+            val allSlugs = remember(apps) { apps.map { it.first } }
+            val currentGrants = remember(bot.raw) { bot.connectorGrants() }
+            var unrestricted by remember(bot.raw, apps) { mutableStateOf(currentGrants == null) }
+            var enabled by remember(bot.raw, apps) {
+                mutableStateOf(
+                    if (currentGrants == null) allSlugs.toSet()
+                    else allSlugs.filter { currentGrants[it] == true }.toSet()
+                )
+            }
+            var saving by remember { mutableStateOf(false) }
+
+            fun persist(nextUnrestricted: Boolean, nextEnabled: Set<String>) {
+                val prevUnrestricted = unrestricted
+                val prevEnabled = enabled
+                unrestricted = nextUnrestricted
+                enabled = nextEnabled
+                saving = true
+                haptic(Haptic.TAP)
+                scope.launch {
+                    try {
+                        val payload = if (nextUnrestricted) null else buildConnectorGrantsPayload(allSlugs, nextEnabled)
+                        val updated = ws.client?.setBotConnectorTools(bot.id, payload)
+                        if (updated != null) ws.adoptImported(emptyList()) // state updates via SSE; refresh handled by patch
+                        snackbar.showSnackbar("Updated ${bot.name}'s app access")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        unrestricted = prevUnrestricted
+                        enabled = prevEnabled
+                        snackbar.showSnackbar(reason(e))
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+
+            if (apps.isEmpty()) {
+                Empty(
+                    "No connected apps yet",
+                    "Connect apps in Settings → Apps & plugins, then control which ones ${bot.name} can use here.",
+                    Modifier.fillMaxWidth(),
+                )
+            } else {
+                LazyColumn(Modifier.fillMaxSize().testTag("agent.apps.list")) {
+                    item(key = "all_toggle") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Allow all connected apps", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (unrestricted) "${bot.name} can use every app connected to this workspace." else "Only the apps toggled on below are available to ${bot.name}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = unrestricted,
+                                enabled = !saving,
+                                onCheckedChange = { all ->
+                                    persist(all, if (all) allSlugs.toSet() else enabled)
+                                },
+                                modifier = Modifier.testTag("agent.apps.all"),
+                            )
+                        }
+                    }
+                    item(key = "hdr_apps") { SectionLabel("Workspace apps") }
+                    items(apps, key = { it.first }) { (slug, label) ->
+                        val isOn = unrestricted || slug in enabled
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.bodyLarge)
+                                Text(slug, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = isOn,
+                                enabled = !saving,
+                                onCheckedChange = { next ->
+                                    val base = if (unrestricted) allSlugs.toSet() else enabled
+                                    val updated = if (next) base + slug else base - slug
+                                    val nowAll = allSlugs.all { it in updated }
+                                    persist(nowAll, updated)
+                                },
+                                modifier = Modifier.testTag("agent.app.$slug"),
+                            )
+                        }
+                    }
+                    item { Spacer(Modifier.height(28.dp)) }
+                }
+            }
+        }
     }
 }

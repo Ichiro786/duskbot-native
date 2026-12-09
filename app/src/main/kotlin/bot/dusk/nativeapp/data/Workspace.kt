@@ -754,6 +754,18 @@ class Workspace(
         return bot
     }
 
+    /** Adds newly created ready bots or imported team bots/rooms immediately into workspace state. */
+    fun adoptImported(bots: List<Bot>, rooms: List<Room> = emptyList()) {
+        if (bots.isEmpty() && rooms.isEmpty()) return
+        _state.update { s ->
+            val nextBots = s.bots.toMutableList()
+            bots.forEach { b -> if (nextBots.none { it.id == b.id }) nextBots += b }
+            val nextRooms = s.rooms.toMutableList()
+            rooms.forEach { r -> if (nextRooms.none { it.id == r.id }) nextRooms += r }
+            s.copy(bots = nextBots, rooms = nextRooms)
+        }
+    }
+
     /** Shows [botIds] in this order at once and saves it for every client; a refusal puts the old order back. */
     fun reorder(botIds: List<String>) {
         val before = _state.value.bots

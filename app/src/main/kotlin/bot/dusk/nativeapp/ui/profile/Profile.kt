@@ -46,7 +46,17 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.ui.platform.LocalContext
+import bot.dusk.nativeapp.protocol.connectorGrants
+import bot.dusk.nativeapp.protocol.exportBotPreset
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.material3.Button
@@ -201,6 +211,13 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
         AgentRow("Instructions", "Personality and standing rules", Icons.Rounded.Psychology, "agent.row.instructions") { openAgent("instructions") }
         AgentRow("Memory", "What it keeps between conversations", Icons.AutoMirrored.Rounded.MenuBook, "agent.row.memory") { openAgent("memory") }
         AgentRow("Skills", "Playbooks it can follow", Icons.Rounded.Extension, "agent.row.skills") { openAgent("skills") }
+        val grants = remember(bot.raw) { bot.connectorGrants() }
+        AgentRow(
+            "Connected apps",
+            if (grants == null) "All connected workspace apps" else "${grants.values.count { it }} app${if (grants.values.count { it } == 1) "" else "s"} allowed",
+            Icons.Rounded.Apps,
+            "agent.row.apps",
+        ) { openAgent("apps") }
         AgentRow("Routines", "Scheduled and repeating work", Icons.Rounded.Schedule, "agent.row.routines", openRoutines)
 
         SectionLabel("Colour")
@@ -238,6 +255,7 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
         }
         val scope = rememberCoroutineScope()
         val snackbar = LocalSnackbar.current
+        val context = LocalContext.current
         var busyAction by remember { mutableStateOf<String?>(null) }
         var confirmClear by remember { mutableStateOf(false) }
         var confirmDelete by remember { mutableStateOf(false) }
@@ -288,6 +306,41 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                     throw e
                 } catch (e: Exception) {
                     snackbar.showSnackbar(e.message ?: "Couldn't duplicate ${bot.name}")
+                } finally {
+                    busyAction = null
+                }
+            }
+        }
+        AgentRow(
+            title = if (busyAction == "export") "Exporting…" else "Share / export preset",
+            value = "Save or share ${bot.name} as a .dusk.json package",
+            icon = Icons.Rounded.Share,
+            tag = "profile.action.export",
+        ) {
+            if (busyAction != null) return@AgentRow
+            busyAction = "export"
+            haptic(Haptic.CONFIRM)
+            scope.launch {
+                try {
+                    val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
+                    val exported = client.exportBotPreset(listOf(bot.id), bot.name, bot.description)
+                    val uri = withContext(Dispatchers.IO) {
+                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val file = File(dir, exported.filename)
+                        file.writeText(exported.jsonText)
+                        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                    }
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "${bot.name} DuskBot preset")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share ${bot.name} preset"))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    snackbar.showSnackbar(e.message ?: "Couldn't export ${bot.name}")
                 } finally {
                     busyAction = null
                 }
