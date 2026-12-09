@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
@@ -51,6 +52,18 @@
                 <data android:scheme="duskbot" android:host="open" />
                 <data android:scheme="duskbot" android:host="auth" />
                 <data android:scheme="duskbot" android:host="signin" />
+                <data android:scheme="duskbot" android:host="thread" />
+                <data android:scheme="duskbot" android:host="bot" />
+                <data android:scheme="duskbot" android:host="apps" />
+                <data android:scheme="duskbot" android:host="install" />
+                <data android:scheme="duskbot" android:host="cloud" />
+                <data android:scheme="duskbot" android:host="slack" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="dusk.bot" android:pathPrefix="/m/" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
