@@ -1,11 +1,29 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.protocol.Attachment
 import bot.dusk.nativeapp.protocol.Message
 import bot.dusk.nativeapp.protocol.str
 
 data class FileRef(val path: String, val name: String)
 
 data class Split(val text: String, val images: List<FileRef>, val files: List<FileRef>, val pastes: List<String>)
+
+/** Unified view of inline `<attached-*>` tags and structured `message.attachments` (deduplicated by path). */
+data class MessageMedia(
+    val text: String,
+    val images: List<FileRef>,
+    val files: List<FileRef>,
+    val audio: List<Attachment>,
+    val pastes: List<String>,
+)
+
+/** Resolved quoted reply target shown above a bubble (missing/deleted targets set [found] = false). */
+data class QuotedReply(
+    val targetId: String,
+    val author: String?,
+    val snippet: String,
+    val found: Boolean,
+)
 
 private val ATTACHED = Regex("""^\s*<attached-(image|file)\s+path="([^"]*)"(?:\s+name="([^"]*)")?\s*/>\s*$""")
 private val PASTE_OPEN = Regex("""^\s*<pasted-text(?:\s+index="\d+")?>\s*$""")
@@ -68,15 +86,59 @@ fun splitAttachments(text: String): Split {
     return Split(shown.toString().trim(), images, files, pastes)
 }
 
-fun preview(message: Message): String {
+/** Merges inline `<attached-*>` tags with structured `message.attachments` without duplicating paths. */
+fun messageMedia(message: Message): MessageMedia {
     val split = splitAttachments(message.text)
-    val text = split.text.replace(Regex("[#>*_`~]+"), "").replace(Regex("\\s+"), " ").trim()
+    val images = split.images.toMutableList()
+    val files = split.files.toMutableList()
+    val audio = mutableListOf<Attachment>()
+    val seenImages = images.mapTo(HashSet()) { it.path }
+    val seenFiles = files.mapTo(HashSet()) { it.path }
+    val seenAudio = HashSet<String>()
+    for (att in message.attachments) {
+        if (att.path.isBlank()) continue
+        when (att.kind) {
+            "image" -> if (seenImages.add(att.path)) images += FileRef(att.path, cleanName(att.path, att.name))
+            "file" -> if (seenFiles.add(att.path)) files += FileRef(att.path, cleanName(att.path, att.name))
+            "audio" -> if (seenAudio.add(att.path)) audio += att
+        }
+    }
+    return MessageMedia(split.text, images, files, audio, split.pastes)
+}
+
+/** Resolves `message.replyToId` against the loaded transcript, returning a graceful fallback when missing/deleted. */
+fun quotedReply(
+    message: Message,
+    messages: List<Message>?,
+    botName: String? = null,
+    memberNames: Map<String, String> = emptyMap(),
+): QuotedReply? {
+    val targetId = message.replyToId ?: return null
+    val target = messages?.firstOrNull { it.id == targetId }
+        ?: return QuotedReply(targetId = targetId, author = null, snippet = "Original message unavailable", found = false)
+    val author = when {
+        target.isUser -> "You"
+        target.from != null -> memberNames[target.from] ?: botName ?: "Bot"
+        else -> botName ?: "Bot"
+    }
+    val snippet = preview(target).removePrefix("You: ").ifBlank { "Message" }
+    return QuotedReply(targetId = targetId, author = author, snippet = snippet, found = true)
+}
+
+fun preview(message: Message): String {
+    val media = messageMedia(message)
+    val text = media.text.replace(Regex("[#>*_`~]+"), "").replace(Regex("\\s+"), " ").trim()
     return when {
         message.card != null -> message.card?.str("title") ?: "Asked a question"
+        message.secret != null -> "Requested ${message.secret!!.label.ifBlank { "a credential" }}"
+        message.signIn != null -> "Sign in to ${message.signIn!!.site.ifBlank { "a site" }}"
+        message.connector != null -> "Connect ${message.connector!!.label}"
+        message.failedReply != null -> message.failedReply!!.title
         message.kind == "activity" -> message.tool?.str("spoken") ?: message.tool?.str("summary") ?: "Used a tool"
         text.isNotEmpty() -> (if (message.isUser) "You: " else "") + text
-        split.images.isNotEmpty() -> if (message.isUser) "You sent a photo" else "Photo"
-        split.files.isNotEmpty() -> split.files.first().name
+        media.audio.isNotEmpty() -> if (message.isUser) "You sent a voice note" else "Voice note"
+        media.images.isNotEmpty() -> if (message.isUser) "You sent a photo" else "Photo"
+        media.files.isNotEmpty() -> media.files.first().name
         else -> ""
     }
 }
@@ -116,9 +178,9 @@ fun timeline(messages: List<Message>, zone: java.time.ZoneId = java.time.ZoneId.
     val groups = mutableListOf<MutableList<Message>>()
     for (message in messages) {
         if (message.hidden) continue
-        val step = message.kind == "activity" && message.card == null
+        val step = message.kind == "activity" && !message.isRichCard
         val last = groups.lastOrNull()
-        if (step && last != null && last.last().let { it.kind == "activity" && it.card == null }) last.add(message)
+        if (step && last != null && last.last().let { it.kind == "activity" && !it.isRichCard }) last.add(message)
         else groups.add(mutableListOf(message))
     }
     var previous = 0L
@@ -127,7 +189,7 @@ fun timeline(messages: List<Message>, zone: java.time.ZoneId = java.time.ZoneId.
         val opens = at > 0 && (previous <= 0 || at - previous >= SESSION_GAP || !sameDay(previous, at, zone))
         if (group.last().at > 0) previous = group.last().at
         val label = if (opens) at else null
-        if (group.size == 1 && group.first().let { it.kind != "activity" || it.card != null }) Entry.One(group.first(), label) else Entry.Steps(group, label)
+        if (group.size == 1 && group.first().let { it.kind != "activity" || it.isRichCard }) Entry.One(group.first(), label) else Entry.Steps(group, label)
     }
 }
 
@@ -136,7 +198,7 @@ fun latestReply(newestFirst: List<Entry>): Message? {
     for (entry in newestFirst) {
         if (entry is Entry.Steps) continue
         val message = entry.first
-        return message.takeIf { !it.isUser && it.card == null && splitAttachments(it.text).text.isNotBlank() }
+        return message.takeIf { !it.isUser && !it.isRichCard && messageMedia(it).text.isNotBlank() }
     }
     return null
 }

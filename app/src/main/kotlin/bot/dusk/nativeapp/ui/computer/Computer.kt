@@ -178,13 +178,13 @@ fun opensBrowserDirectly(bot: Bot, cloudHome: Boolean): Boolean {
  * when it opens and hands it back on leaving, as the phone app does.
  */
 @Composable
-fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () -> Unit) {
+fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () -> Unit, startUrl: String? = null) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val state by ws.state.collectAsStateWithLifecycle()
     val bot = state.bots.firstOrNull { it.id == botId }
     val scope = rememberCoroutineScope()
-    val session = remember(ws, botId) { BrowserSession(scope, ws, botId, threadId) }
+    val session = remember(ws, botId, startUrl) { BrowserSession(scope, ws, botId, threadId, startUrl) }
     val view by session.view.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     val clipboard = LocalClipboardManager.current

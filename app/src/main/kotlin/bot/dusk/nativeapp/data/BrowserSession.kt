@@ -85,7 +85,7 @@ data class LiveView(
  * The page takes the shape of the panel it is shown in ([fit]), and a browser with only blank tabs opens [START_PAGE] once
  * this phone drives it, as the phone app does.
  */
-class BrowserSession(private val scope: CoroutineScope, private val workspace: Workspace, val botId: String, private val threadId: String?) {
+class BrowserSession(private val scope: CoroutineScope, private val workspace: Workspace, val botId: String, private val threadId: String?, private val initialUrl: String? = null) {
     private val _view = MutableStateFlow(LiveView())
     val view: StateFlow<LiveView> = _view
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -139,6 +139,15 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
     private fun openStartPage() {
         val view = _view.value
         if (opened || view.controller != Controller.You || viewerId == null) return
+        val target = initialUrl?.takeIf { it.isNotBlank() }
+        if (target != null) {
+            opened = true
+            val current = view.tabs.firstOrNull { it.active }?.url ?: view.url
+            if (current != target) {
+                input(if (view.tabs.isEmpty()) BrowserInput.newTab(target) else BrowserInput.navigate(target))
+            }
+            return
+        }
         if (view.tabs.any { !blankPage(it.url) }) { opened = true; return }
         if (view.tabs.isEmpty() && view.url.isNotEmpty() && !blankPage(view.url)) { opened = true; return }
         opened = true

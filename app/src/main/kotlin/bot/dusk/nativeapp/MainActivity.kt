@@ -18,7 +18,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import bot.dusk.nativeapp.protocol.NotificationRoute
 import bot.dusk.nativeapp.ui.AppRoot
+import bot.dusk.nativeapp.ui.avatar.Avatars
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -58,20 +60,24 @@ class MainActivity : ComponentActivity() {
                 model.workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
                     if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
                     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
-                    val target = Uri.Builder().scheme("duskbot").authority("open").apply {
-                        notice.botId?.let { appendQueryParameter("bot", it) }
-                        notice.threadId?.let { appendQueryParameter("thread", it) }
-                    }.build()
+                    val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId))
                     val open = PendingIntent.getActivity(
                         this@MainActivity, notice.hashCode(),
                         Intent(Intent.ACTION_VIEW, target, this@MainActivity, MainActivity::class.java),
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
-                    val built = NotificationCompat.Builder(this@MainActivity, DuskApp.CHANNEL_BOTS)
+                    val avatar = if (notice.botBody != null || notice.botColor != null) {
+                        runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
+                    } else null
+                    val built = NotificationCompat.Builder(this@MainActivity, DuskApp.CHANNEL_MESSAGES)
                         .setSmallIcon(R.drawable.ic_notification)
                         .setContentTitle(notice.title)
                         .setContentText(notice.body)
                         .setStyle(NotificationCompat.BigTextStyle().bigText(notice.body))
+                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                        .setGroup(NotificationRoute.stackKey(notice.botId, notice.roomId))
+                        .apply { if (avatar != null) setLargeIcon(avatar) }
                         .setContentIntent(open)
                         .setAutoCancel(true)
                         .build()

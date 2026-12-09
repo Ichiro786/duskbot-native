@@ -7,6 +7,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.toSize
 import bot.dusk.nativeapp.protocol.tally
@@ -109,7 +110,21 @@ import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.CardReply
+import android.media.MediaPlayer
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import bot.dusk.nativeapp.protocol.Attachment
 import bot.dusk.nativeapp.protocol.Message
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import bot.dusk.nativeapp.protocol.bool
 import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.ui.avatar.Mood
@@ -408,10 +423,12 @@ fun Bubble(
     held: Boolean = false,
     onReact: ((String) -> Unit)? = null,
     places: MutableMap<String, LayoutCoordinates>? = null,
+    quoted: QuotedReply? = null,
+    onJumpToQuote: ((String) -> Unit)? = null,
 ) {
     val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
-    val split = remember(message.text) { splitAttachments(message.text) }
+    val split = remember(message.id, message.text, message.attachments) { messageMedia(message) }
     val mine = message.isUser
     val pending = message.raw.bool("pending") == true
     Column(
@@ -423,10 +440,16 @@ fun Bubble(
             Spacer(Modifier.width(6.dp))
             Text(speaker.first, style = MaterialTheme.typography.labelMedium, color = BotColors.of(speaker.third))
         }
+        if (quoted != null) QuotedReplyPill(
+            quoted = quoted,
+            onClick = if (quoted.found && onJumpToQuote != null) ({ onJumpToQuote(quoted.targetId) }) else null,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
         split.images.forEach { AttachmentImage(workspace, it.path, it.name, Modifier.padding(bottom = 4.dp), onOpenImage) }
         if (split.files.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
             split.files.forEach { file -> FileChip(file.name) { onDownload(message, file) } }
         }
+        split.audio.forEach { note -> VoiceNoteRow(workspace, note, Modifier.padding(bottom = 4.dp)) }
         val full = split.text + split.pastes.joinToString("") { "\n\n```\n$it\n```" }
         val text = if (revealFrom != null) rememberReveal(full, revealFrom) else full
         if (full.isNotBlank()) {
@@ -518,3 +541,189 @@ fun LiveBubble(text: String?, body: String?, color: String?, onShown: (Int) -> U
 /** Where a placed bubble is on screen now; worked out only when asked, not on every scroll frame. */
 internal fun boundsOf(coordinates: LayoutCoordinates?): Rect =
     coordinates?.takeIf { it.isAttached }?.let { Rect(it.positionInRoot(), it.size.toSize()) } ?: Rect.Zero
+
+@Composable
+fun QuotedReplyPill(quoted: QuotedReply, onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier
+            .widthIn(max = 280.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.85f))
+            .let { if (onClick != null) it.clickable(role = Role.Button, onClickLabel = "Go to quoted message", onClick = onClick) else it }
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .testTag("bubble.quote"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(if (quoted.found) scheme.primary else scheme.outline),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f, fill = false)) {
+            if (!quoted.author.isNullOrBlank()) {
+                Text(quoted.author, style = MaterialTheme.typography.labelSmall, color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(
+                quoted.snippet,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (quoted.found) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun formatVoiceClock(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
+}
+
+@Composable
+fun VoiceNoteRow(workspace: Workspace, attachment: Attachment, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var playing by remember(attachment.path) { mutableStateOf(false) }
+    var loading by remember(attachment.path) { mutableStateOf(false) }
+    var failed by remember(attachment.path) { mutableStateOf(false) }
+    var speed by remember(attachment.path) { mutableFloatStateOf(1f) }
+    var positionMs by remember(attachment.path) { mutableLongStateOf(0L) }
+    var durationMs by remember(attachment.path) { mutableLongStateOf(attachment.durationMs ?: 0L) }
+    var transcriptOpen by remember(attachment.path) { mutableStateOf(false) }
+    var player by remember(attachment.path) { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(attachment.path) {
+        onDispose {
+            runCatching { player?.stop(); player?.release() }
+            player = null
+        }
+    }
+
+    LaunchedEffect(playing, player) {
+        while (playing) {
+            val mp = player ?: break
+            positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(positionMs)
+            if (durationMs <= 0L) durationMs = runCatching { mp.duration.toLong() }.getOrDefault(0L)
+            delay(200)
+        }
+    }
+
+    fun togglePlay() {
+        val existing = player
+        if (existing != null) {
+            if (playing) {
+                runCatching { existing.pause() }
+                playing = false
+            } else {
+                runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= 23) existing.playbackParams = existing.playbackParams.setSpeed(speed)
+                    existing.start()
+                    playing = true
+                }.onFailure { failed = true }
+            }
+            return
+        }
+        if (loading) return
+        loading = true; failed = false
+        scope.launch {
+            try {
+                val bytes = workspace.client?.audioAttachmentBytes(attachment.path) ?: throw IllegalStateException("Audio unavailable")
+                val dir = File(context.cacheDir, "voice").apply { mkdirs() }
+                val safeName = attachment.path.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val file = File(dir, safeName.ifEmpty { "note.audio" })
+                withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+                val mp = MediaPlayer().apply {
+                    setDataSource(file.absolutePath)
+                    prepare()
+                    if (android.os.Build.VERSION.SDK_INT >= 23) playbackParams = playbackParams.setSpeed(speed)
+                    setOnCompletionListener {
+                        playing = false
+                        positionMs = 0L
+                    }
+                    start()
+                }
+                player = mp
+                if (mp.duration > 0) durationMs = mp.duration.toLong()
+                playing = true
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    Column(
+        modifier
+            .widthIn(min = 220.dp, max = 300.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(scheme.surfaceContainerHigh)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("bubble.audio"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(scheme.primary)
+                    .clickable(role = Role.Button, onClickLabel = if (playing) "Pause voice note" else "Play voice note", onClick = ::togglePlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    null,
+                    tint = scheme.onPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (failed) "Audio unavailable" else if (loading) "Loading…" else formatVoiceClock(if (playing || positionMs > 0L) positionMs else durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (failed) scheme.error else scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (speed == 1f) "1×" else if (speed == 1.5f) "1.5×" else "2×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.primary,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Change playback speed") {
+                                speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                                if (android.os.Build.VERSION.SDK_INT >= 23) runCatching { player?.let { it.playbackParams = it.playbackParams.setSpeed(speed) } }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Icon(Icons.Rounded.GraphicEq, null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+        val transcript = attachment.text?.trim().orEmpty()
+        if (transcript.isNotEmpty()) {
+            Text(
+                if (transcriptOpen) "Hide transcript" else "Show transcript",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.primary,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { transcriptOpen = !transcriptOpen }
+                    .testTag("bubble.audio.transcript"),
+            )
+            if (transcriptOpen) {
+                Text(transcript, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+        }
+    }
+}

@@ -80,6 +80,40 @@ sealed interface CardReply {
     data object Dismiss : CardReply
 }
 
+/** Builds duplicate-bot request payloads matching `src/lib/bot-duplicate.ts`. */
+object BotDuplicate {
+    private val PROFILE_KEYS = listOf(
+        "color", "mascotBody", "mascotFaceColor", "voice", "fallback", "title", "description", "soul",
+        "notifications", "modelSelection", "computer", "cloudBackend", "autoStartVps", "vpsAlias",
+        "avatarUrl", "avatarCrop", "avatarZoom", "avatarFocusX", "avatarFocusY",
+    )
+
+    fun createRequest(source: Bot): JsonObject = buildJsonObject {
+        put("name", "${source.name} copy")
+        if (source.color.isNotBlank()) put("color", source.color)
+        source.body?.let { put("mascotBody", it) }
+        val visibility = source.raw["visibility"]
+        if (visibility != null && (visibility as? JsonPrimitive)?.contentOrNull != "everyone") {
+            put("visibility", visibility)
+        }
+        val hasToolScope = source.raw.containsKey("toolScope")
+        val helperDisallowed = source.raw.bool("helperModel") == false
+        if (hasToolScope || helperDisallowed) {
+            put("settings", buildJsonObject {
+                if (hasToolScope) source.raw["toolScope"]?.let { put("toolScope", it) }
+                if (helperDisallowed) put("helperModel", false)
+            })
+        }
+    }
+
+    fun profilePatch(source: Bot): JsonObject = buildJsonObject {
+        put("name", "${source.name} copy")
+        for (key in PROFILE_KEYS) {
+            source.raw[key]?.let { put(key, it) }
+        }
+    }
+}
+
 /** The workspace's HTTP API (server/routes) over whichever route the phone reached it by. */
 class WorkspaceClient(val transport: Transport) {
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -152,7 +186,6 @@ class WorkspaceClient(val transport: Transport) {
         request("POST", "/api/bots/$botId/messages/${enc(messageId)}/truncate", buildJsonObject { put("threadId", threadId) })
     }
 
-    /** src/lib/card-answer.ts: a card holding a request answers the engine; one without is marked answered and its reply sent as a message. */
     /** `on`: true adds, false removes; the server answers how it reached the bot (shared/reactions.ts ReactionDelivery). */
     suspend fun react(threadId: String, messageId: String, emoji: String, on: Boolean): String? =
         (request("POST", "/api/threads/${enc(threadId)}/messages/${enc(messageId)}/reactions", buildJsonObject { put("emoji", emoji); put("on", on) }) as? JsonObject)?.str("delivery")
@@ -284,8 +317,8 @@ class WorkspaceClient(val transport: Transport) {
                     is CardReply.Choose -> when {
                         !tool -> { put("behavior", "answer"); put("message", reply.option) }
                         reply.option == "Allow for this task" -> { put("behavior", "allow"); put("always", true) }
-                        reply.option == "Deny" -> put("behavior", "deny")
-                        else -> put("behavior", "allow")
+                        reply.option == "Deny" -> { put("behavior", "deny") }
+                        else -> { put("behavior", "allow") }
                     }
                 }
             }
@@ -299,6 +332,87 @@ class WorkspaceClient(val transport: Transport) {
         if (answer != null) send(botId, null, threadId, answer)
     }
 
+    /** `POST /api/bots/:bot/sign-in-cards/:message/(done|cancel)` (server/routes/sign-in-cards.ts). */
+    suspend fun answerSignInCard(botId: String, messageId: String, threadId: String, outcome: String) {
+        require(outcome == "done" || outcome == "cancel") { "invalid sign-in outcome: $outcome" }
+        request("POST", "/api/bots/${enc(botId)}/sign-in-cards/${enc(messageId)}/$outcome", buildJsonObject { put("threadId", threadId) })
+    }
+
+    /** `POST /api/bots/:bot/secret-cards/:message/save` with `prepare: true` to fetch the server's ephemeral seal key. */
+    suspend fun prepareSecretCard(botId: String, messageId: String, threadId: String): CardSealKey? =
+        obj("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/save", buildJsonObject {
+            put("threadId", threadId); put("prepare", true)
+        }).obj("sealKey")?.let(CardSealKey::from)
+
+    /** `POST /api/bots/:bot/secret-cards/:message/save` with a sealed secret value (server/routes/secret-cards.ts). */
+    suspend fun saveSecretCard(
+        botId: String,
+        messageId: String,
+        threadId: String,
+        sealed: SealedCardSecret,
+        remember: Boolean,
+        username: String? = null,
+        address: String? = null,
+    ) {
+        request("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/save", buildJsonObject {
+            put("threadId", threadId)
+            put("sealed", sealed.toJson())
+            if (address != null) put("address", address)
+            else {
+                put("remember", remember)
+                if (username != null) put("username", username)
+            }
+        })
+    }
+
+    suspend fun dismissSecretCard(botId: String, messageId: String, threadId: String) {
+        request("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/dismiss", buildJsonObject { put("threadId", threadId) })
+    }
+
+    suspend fun resumeSecretCard(botId: String, messageId: String, threadId: String) {
+        request("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/resume", buildJsonObject { put("threadId", threadId) })
+    }
+
+    /** `POST /api/bots/:bot/connector-cards/:message/authorize` (src/components/ConnectorCard.tsx). */
+    suspend fun authorizeConnectorCard(botId: String, messageId: String, threadId: String, alias: String? = null): String? =
+        obj("POST", "/api/bots/${enc(botId)}/connector-cards/${enc(messageId)}/authorize", buildJsonObject {
+            put("threadId", threadId)
+            if (!alias.isNullOrBlank()) put("alias", alias.trim())
+        }).str("url")
+
+    suspend fun connectorCardStatus(botId: String, messageId: String, threadId: String): Boolean =
+        obj("GET", "/api/bots/${enc(botId)}/connector-cards/${enc(messageId)}/status?threadId=${enc(threadId)}").bool("connected") == true
+
+    suspend fun resumeConnectorCard(botId: String, messageId: String, threadId: String) {
+        request("POST", "/api/bots/${enc(botId)}/connector-cards/${enc(messageId)}/resume", buildJsonObject { put("threadId", threadId) })
+    }
+
+    suspend fun dismissConnectorCard(botId: String, messageId: String, threadId: String) {
+        request("POST", "/api/bots/${enc(botId)}/connector-cards/${enc(messageId)}/dismiss", buildJsonObject { put("threadId", threadId) })
+    }
+
+    /** `POST /api/bots/:bot/messages` with `widgetAction` (src/components/widget/widget-send.ts). */
+    suspend fun sendWidgetAction(
+        botId: String,
+        threadId: String,
+        messageId: String,
+        ref: String,
+        rev: Int,
+        values: JsonObject? = null,
+        sendId: String = UUID.randomUUID().toString(),
+    ) {
+        request("POST", "/api/bots/${enc(botId)}/messages", buildJsonObject {
+            put("threadId", threadId)
+            put("sendId", sendId)
+            put("widgetAction", buildJsonObject {
+                put("messageId", messageId)
+                put("ref", ref)
+                put("rev", rev)
+                if (values != null && values.isNotEmpty()) put("values", values)
+            })
+        })
+    }
+
     suspend fun search(query: String, limit: Int = 40): List<SearchHit> =
         obj("GET", "/api/search?q=${enc(query)}&limit=$limit").arr("hits")?.mapNotNull { (it as? JsonObject)?.let(SearchHit::from) }.orEmpty()
 
@@ -310,6 +424,34 @@ class WorkspaceClient(val transport: Transport) {
         }).obj("bot")?.let { Bot.from(it) }
 
     suspend fun patchBot(botId: String, patch: JsonObject): Bot? = obj("PATCH", "/api/bots/$botId", patch).obj("bot")?.let { Bot.from(it) }
+
+    /** `DELETE /api/bots/:id` (server/routes/bot-lifecycle.ts). */
+    suspend fun deleteBot(botId: String) {
+        request("DELETE", "/api/bots/${enc(botId)}")
+    }
+
+    /** Creates a duplicate bot and copies its profile/settings in two requests (src/lib/bot-duplicate.ts, store.tsx:2646). */
+    suspend fun duplicateBot(source: Bot): Bot? {
+        val created = obj("POST", "/api/bots", BotDuplicate.createRequest(source)).obj("bot")?.let { Bot.from(it) } ?: return null
+        return patchBot(created.id, BotDuplicate.profilePatch(source)) ?: created
+    }
+
+    /** `PATCH /api/bots/:id` with `{ chiefOfStaff }` (server/routes/bot-patch.ts). */
+    suspend fun setChiefOfStaff(botId: String, on: Boolean): Bot? =
+        patchBot(botId, buildJsonObject { put("chiefOfStaff", on) })
+
+    /** `POST /api/bots/:id/tasks/delete` in chunks of up to 500 thread ids (server/routes/tasks.ts, bulk-delete.ts). */
+    suspend fun deleteAllTasks(botId: String, threadIds: List<String>): Bot? {
+        if (threadIds.isEmpty()) return null
+        var latest: Bot? = null
+        for (chunk in threadIds.distinct().chunked(500)) {
+            val answer = obj("POST", "/api/bots/${enc(botId)}/tasks/delete", buildJsonObject {
+                put("threadIds", buildJsonArray { chunk.forEach { add(JsonPrimitive(it)) } })
+            })
+            answer.obj("bot")?.let { Bot.from(it) }?.let { latest = it }
+        }
+        return latest
+    }
 
     suspend fun newTask(botId: String): Bot? =
         obj("POST", "/api/bots/$botId/tasks", buildJsonObject { put("greet", true) }).obj("bot")?.let { Bot.from(it) }
@@ -347,7 +489,14 @@ class WorkspaceClient(val transport: Transport) {
     /** The bytes of a server-named attachment image, or null for any path the server did not name. */
     suspend fun attachmentBytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
         val name = path.substringAfterLast('/')
-        if (!Regex("^[A-Za-z0-9-]+\\.(png|jpg|gif|webp)$").matches(name)) return@withContext null
+        if (!Regex("^[A-Za-z0-9-]+\\.(png|jpg|jpeg|gif|webp)$").matches(name)) return@withContext null
+        transport.call("GET", "/api/attachments/${enc(name)}", timeoutMs = 60_000).use { if (it.ok) it.body.readBytes() else null }
+    }
+
+    /** The bytes of a server-named audio attachment (`/api/attachments/<basename>`), or null if the path is not allowlisted. */
+    suspend fun audioAttachmentBytes(path: String): ByteArray? = withContext(Dispatchers.IO) {
+        val name = path.substringAfterLast('/')
+        if (!Regex("^[A-Za-z0-9-]+\\.(mp3|wav|ogg|m4a|webm|opus|aac|flac)$", RegexOption.IGNORE_CASE).matches(name)) return@withContext null
         transport.call("GET", "/api/attachments/${enc(name)}", timeoutMs = 60_000).use { if (it.ok) it.body.readBytes() else null }
     }
 

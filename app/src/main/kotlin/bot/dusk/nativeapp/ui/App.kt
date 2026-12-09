@@ -80,14 +80,20 @@ object Routes {
     const val CONNECTION_LOG = "settings/connection-log"
     const val PROVIDERS = "settings/providers"
     const val PROVIDER = "settings/providers/{id}"
-    const val BROWSER = "browser/{botId}?thread={thread}"
+    const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
 
     fun chat(botId: String, thread: String? = null, message: String? = null) =
         "chat/$botId" + listOfNotNull(thread?.let { "thread=$it" }, message?.let { "message=$it" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
     fun room(roomId: String) = "room/$roomId"
     fun profile(botId: String) = "profile/$botId"
-    fun browser(botId: String, thread: String?) = "browser/$botId" + (thread?.let { "?thread=$it" } ?: "")
+    fun browser(botId: String, thread: String?, url: String? = null): String {
+        val params = listOfNotNull(
+            thread?.let { "thread=${android.net.Uri.encode(it)}" },
+            url?.takeIf { it.isNotBlank() }?.let { "url=${android.net.Uri.encode(it)}" },
+        )
+        return "browser/$botId" + if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+    }
     fun agent(botId: String, page: String) = "agent/$botId/$page"
     fun instabox(placeId: String) = "settings/instabox/$placeId"
     fun provider(id: String) = "settings/providers/$id"
@@ -199,7 +205,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 model, botId = botId, roomId = null,
                 thread = entry.arguments?.getString("thread"), focusMessage = entry.arguments?.getString("message"),
                 onBack = { nav.popBackStack() }, openProfile = { nav.navigate(Routes.profile(botId)) },
-                openBrowser = { thread -> nav.navigate(Routes.browser(botId, thread)) },
+                openBrowser = { thread, url -> nav.navigate(Routes.browser(botId, thread, url)) },
             )
         }
         composable(Routes.ROOM) { entry ->
@@ -208,7 +214,15 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         }
         composable(Routes.PROFILE) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
-            ProfileScreen(model, botId, onBack = { nav.popBackStack() }, openRoutines = { nav.navigate(Routes.routines(botId)) }, openChat = { thread -> nav.navigate(Routes.chat(botId, thread)) { popUpTo(Routes.HOME) } }, openAgent = { page -> nav.navigate(Routes.agent(botId, page)) })
+            ProfileScreen(
+                model, botId,
+                onBack = { nav.popBackStack() },
+                openRoutines = { nav.navigate(Routes.routines(botId)) },
+                openChat = { thread -> nav.navigate(Routes.chat(botId, thread)) { popUpTo(Routes.HOME) } },
+                openAgent = { page -> nav.navigate(Routes.agent(botId, page)) },
+                onDeleted = { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = false } } },
+                onDuplicated = { newId -> nav.navigate(Routes.chat(newId)) { popUpTo(Routes.HOME) } },
+            )
         }
         composable(Routes.CREATE) { CreateBotScreen(model, onBack = { nav.popBackStack() }, created = { nav.navigate(Routes.chat(it)) { popUpTo(Routes.HOME) } }) }
         composable(Routes.SETTINGS) {
@@ -235,9 +249,19 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         composable(Routes.PHONES) { PhonesScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.ABOUT) { AboutScreen(onBack = { nav.popBackStack() }) }
         composable(Routes.ACCOUNT) { AccountScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.BROWSER, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+        composable(
+            Routes.BROWSER,
+            arguments = listOf(
+                navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("url") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
-            BrowserScreen(model, botId, entry.arguments?.getString("thread"), onBack = { nav.popBackStack() })
+            BrowserScreen(
+                model, botId, entry.arguments?.getString("thread"),
+                onBack = { nav.popBackStack() },
+                startUrl = entry.arguments?.getString("url"),
+            )
         }
         composable(Routes.AGENT) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable

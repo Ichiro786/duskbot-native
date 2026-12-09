@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp.ui.avatar
 
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,8 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -39,6 +44,30 @@ object Avatars {
     internal fun still(body: String, mood: Mood): Still {
         val set = when (mood) { Mood.Idle -> AvatarData.idle; Mood.Working -> AvatarData.working; Mood.Waiting -> AvatarData.waiting; Mood.Sleeping -> AvatarData.sleeping }
         return set[body(body)] ?: AvatarData.idle.getValue(AvatarData.DEFAULT_BODY)
+    }
+
+    /** Renders a bot's pixel mascot onto a circular bitmap suitable for Android notification large icons. */
+    fun renderBitmap(body: String?, color: String?, sizePx: Int = 128): Bitmap {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bitmap)
+        val tint = BotColors.of(color)
+        val ground = mix(tint, Color(0xFF0B0B0C), 0.28f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        paint.color = ground.toArgb()
+        canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, paint)
+        val still = still(body ?: AvatarData.DEFAULT_BODY, Mood.Idle)
+        val spriteSize = sizePx * 0.66f
+        val unit = spriteSize / still.grid
+        val offset = (sizePx - spriteSize) / 2f
+        canvas.save()
+        canvas.translate(offset, offset)
+        canvas.scale(unit, unit)
+        paint.color = tint.toArgb()
+        canvas.drawPath(PathParser().parsePathString(still.body).toPath().asAndroidPath(), paint)
+        paint.color = android.graphics.Color.WHITE
+        canvas.drawPath(PathParser().parsePathString(still.eyes).toPath().asAndroidPath(), paint)
+        canvas.restore()
+        return bitmap
     }
 }
 
