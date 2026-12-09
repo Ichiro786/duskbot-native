@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -403,9 +403,9 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
         }
 
         SectionLabel("Legal & support")
-        SettingRow("Privacy policy", "https://dusk.bot/privacy", Icons.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/privacy") })
-        SettingRow("Terms of service", "https://dusk.bot/terms", Icons.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/terms") })
-        SettingRow("Support & docs", "https://dusk.bot/support", Icons.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/support") })
+        SettingRow("Privacy policy", "https://dusk.bot/privacy", Icons.AutoMirrored.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/privacy") })
+        SettingRow("Terms of service", "https://dusk.bot/terms", Icons.AutoMirrored.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/terms") })
+        SettingRow("Support & docs", "https://dusk.bot/support", Icons.AutoMirrored.Rounded.OpenInNew, onClick = { openUrl("https://dusk.bot/support") })
         Spacer(Modifier.height(28.dp))
     }
 }

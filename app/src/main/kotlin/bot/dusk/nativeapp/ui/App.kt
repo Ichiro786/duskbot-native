@@ -215,6 +215,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 createBot = { nav.navigate(Routes.CREATE) },
                 addPlace = { nav.navigate(Routes.PAIR) },
+                openProfile = { nav.navigate(Routes.profile(it)) },
             )
         }
         composable(Routes.SEARCH) {
@@ -242,6 +243,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openBrowser = { thread, url -> nav.navigate(Routes.browser(botId, thread, url)) },
                 openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
                 openDesktop = { nav.navigate(Routes.desktopViewer(botId)) },
+                openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
             )
         }
         composable(Routes.ROOM) { entry ->

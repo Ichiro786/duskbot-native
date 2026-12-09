@@ -58,6 +58,8 @@ class HomeControl {
         private set
     var reordering by mutableStateOf<Reorder?>(null)
     var newRoom by mutableStateOf<Set<String>?>(null)
+    var movingBot by mutableStateOf<bot.dusk.nativeapp.protocol.Bot?>(null)
+    var openProfile: (String) -> Unit = {}
     var pinnedRooms by mutableStateOf(setOf<String>())
     var pinnedCount by mutableStateOf(0)
     var chatCount by mutableStateOf(0)
