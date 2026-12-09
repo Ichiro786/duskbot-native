@@ -262,6 +262,7 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
         }
         val scope = rememberCoroutineScope()
         val snackbar = LocalSnackbar.current
+        fun toast(msg: String) { scope.launch { toast(msg) } }
         val context = LocalContext.current
         var busyAction by remember { mutableStateOf<String?>(null) }
         var confirmClear by remember { mutableStateOf(false) }
@@ -281,11 +282,11 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
             scope.launch {
                 try {
                     ws.setChiefOfStaff(bot.id, !bot.chiefOfStaff)
-                    snackbar.showSnackbar(if (!bot.chiefOfStaff) "${bot.name} is now Chief of Staff" else "${bot.name} is no longer Chief of Staff")
+                    toast(if (!bot.chiefOfStaff) "${bot.name} is now Chief of Staff" else "${bot.name} is no longer Chief of Staff")
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    snackbar.showSnackbar(e.message ?: "Couldn't update Chief of Staff")
+                    toast(e.message ?: "Couldn't update Chief of Staff")
                 } finally {
                     busyAction = null
                 }
@@ -304,15 +305,15 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                 try {
                     val copy = ws.duplicateBot(bot)
                     if (copy != null) {
-                        snackbar.showSnackbar("Created ${copy.name}")
+                        toast("Created ${copy.name}")
                         onDuplicated(copy.id)
                     } else {
-                        snackbar.showSnackbar("Couldn't duplicate ${bot.name}")
+                        toast("Couldn't duplicate ${bot.name}")
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    snackbar.showSnackbar(e.message ?: "Couldn't duplicate ${bot.name}")
+                    toast(e.message ?: "Couldn't duplicate ${bot.name}")
                 } finally {
                     busyAction = null
                 }
@@ -347,7 +348,7 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    snackbar.showSnackbar(e.message ?: "Couldn't export ${bot.name}")
+                    toast(e.message ?: "Couldn't export ${bot.name}")
                 } finally {
                     busyAction = null
                 }
@@ -385,11 +386,11 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                     try {
                         val ids = openTasks.map { it.threadId }.ifEmpty { listOf(bot.threadId).filter { it.isNotBlank() } }
                         ws.deleteAllConversations(bot.id, ids)
-                        snackbar.showSnackbar("Deleted all conversations with ${bot.name}")
+                        toast("Deleted all conversations with ${bot.name}")
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        snackbar.showSnackbar(e.message ?: "Couldn't delete conversations")
+                        toast(e.message ?: "Couldn't delete conversations")
                     } finally {
                         busyAction = null
                     }
@@ -410,12 +411,12 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                 scope.launch {
                     try {
                         ws.deleteBot(bot.id)
-                        snackbar.showSnackbar("Deleted ${bot.name}")
+                        toast("Deleted ${bot.name}")
                         onDeleted()
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        snackbar.showSnackbar(e.message ?: "Couldn't delete ${bot.name}")
+                        toast(e.message ?: "Couldn't delete ${bot.name}")
                     } finally {
                         busyAction = null
                     }
@@ -447,6 +448,7 @@ fun CreateBotScreen(model: AppModel, onBack: () -> Unit, created: (String) -> Un
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
+    fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
     var name by rememberSaveable { mutableStateOf("") }
     var color by rememberSaveable { mutableStateOf(BotColors.choices.random()) }
     var body by rememberSaveable { mutableStateOf(Avatars.bodies.random()) }
@@ -471,11 +473,11 @@ fun CreateBotScreen(model: AppModel, onBack: () -> Unit, created: (String) -> Un
                 scope.launch {
                     try {
                         val bot = ws.createBot(name.trim(), color, body)
-                        if (bot != null) created(bot.id) else snackbar.showSnackbar("The workspace didn't create the bot")
+                        if (bot != null) created(bot.id) else toast("The workspace didn't create the bot")
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        snackbar.showSnackbar(e.message ?: "Couldn't create the bot")
+                        toast(e.message ?: "Couldn't create the bot")
                     } finally {
                         busy = false
                     }

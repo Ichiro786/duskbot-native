@@ -60,6 +60,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.ConnectorCard
+import bot.dusk.nativeapp.protocol.PluginKind
+import bot.dusk.nativeapp.ui.settings.PluginIcon
 import bot.dusk.nativeapp.protocol.FailedReplyInfo
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Message
@@ -346,14 +348,32 @@ fun ConnectorCardView(
 
     val connected = connector.status == "connected"
     val authorizing = connector.status == "authorizing"
-    CardShell(
-        icon = Icons.Rounded.Extension,
-        iconBg = scheme.secondaryContainer,
-        iconTint = scheme.onSecondaryContainer,
-        title = if (connector.isMcp) "Sign in to ${connector.label}" else connector.label,
-        subtitle = if (authorizing) "Waiting for sign-in…" else if (connected) "Connected" else null,
-        tag = "card.connector",
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(scheme.surfaceContainerHigh)
+            .padding(18.dp)
+            .testTag("card.connector"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PluginIcon(
+                client = workspace.client,
+                slug = connector.slug,
+                label = connector.label,
+                kind = if (connector.isMcp) PluginKind.RemoteMcp else PluginKind.Composio,
+                connected = connected,
+                size = 38.dp,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(if (connector.isMcp) "Sign in to ${connector.label}" else connector.label, style = MaterialTheme.typography.titleMedium)
+                val sub = if (authorizing) "Waiting for sign-in…" else if (connected) "Connected" else null
+                if (!sub.isNullOrBlank()) Text(sub, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+            }
+        }
         if (connector.description.isNotBlank()) Text(connector.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         val err = localError ?: connector.error
         if (!err.isNullOrBlank()) Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)

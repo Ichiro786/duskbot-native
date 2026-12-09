@@ -75,7 +75,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import bot.dusk.nativeapp.protocol.ConnectorConnectOutcome
+import bot.dusk.nativeapp.protocol.composioConnectAppStatus
+import bot.dusk.nativeapp.protocol.connectComposioApp
+import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.protocol.ConnectedAppsAnswer
 import bot.dusk.nativeapp.protocol.ConnectorAccount
@@ -313,6 +325,7 @@ fun PluginsScreen(
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     var reload by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<PluginLoad<MarketplaceSnapshot>>(PluginLoad.Loading) }
+    val reducedMotion = LocalDusk.current.reducedMotion
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("all") }
 
@@ -404,12 +417,12 @@ fun PluginsScreen(
                             item(key = "hdr_connected") { SectionLabel("Your plugins") }
                         }
                         items(if (category == "connected") filtered else connectedItems, key = { "c.${it.id}" }) { entry ->
-                            MarketplaceRow(entry, onClick = { if (entry.kind == PluginKind.CustomMcp) openMcp() else openApp(entry.id) })
+                            MarketplaceRow(ws.client, entry, modifier = if (reducedMotion) Modifier else Modifier.animateItem(), onClick = { if (entry.kind == PluginKind.CustomMcp) openMcp() else openApp(entry.id) })
                         }
                         if (availableItems.isNotEmpty() && category != "connected") {
                             item(key = "hdr_available") { SectionLabel("Directory") }
                             items(availableItems, key = { "a.${it.id}" }) { entry ->
-                                MarketplaceRow(entry, onClick = { openApp(entry.id) })
+                                MarketplaceRow(ws.client, entry, modifier = if (reducedMotion) Modifier else Modifier.animateItem(), onClick = { openApp(entry.id) })
                             }
                         }
                     }
@@ -421,23 +434,22 @@ fun PluginsScreen(
 }
 
 @Composable
-private fun MarketplaceRow(entry: MarketplaceEntry, onClick: () -> Unit) {
+private fun MarketplaceRow(client: WorkspaceClient?, entry: MarketplaceEntry, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp).testTag("plugin.row.${entry.id}"),
+        modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp).testTag("plugin.row.${entry.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(42.dp).clip(CircleShape).background(if (entry.connected) scheme.primaryContainer else scheme.secondaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                iconForKind(entry.kind),
-                null,
-                tint = if (entry.connected) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        PluginIcon(
+            client = client,
+            slug = entry.id,
+            label = entry.label,
+            kind = entry.kind,
+            domain = entry.domain,
+            remoteUrl = entry.remoteUrl,
+            connected = entry.connected,
+            size = 44.dp,
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(entry.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -484,6 +496,31 @@ fun PluginDetailScreen(
     var showEmailDialog by remember { mutableStateOf(false) }
     var confirmDisconnectOp by remember { mutableStateOf(false) }
     var showOpConnectDialog by remember { mutableStateOf(false) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var awaitingOAuth by remember { mutableStateOf<Pair<Boolean, String?>?>(null) } // viaComposioConnect to mcpServerName
+    fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ws.client) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingOAuth != null) {
+                val (viaCc, srvName) = awaitingOAuth!!
+                awaitingOAuth = null
+                scope.launch {
+                    if (viaCc) {
+                        val res = runCatching { ws.client?.composioConnectAppStatus(appId) }.getOrNull()
+                        if (res?.status == "connected" && !srvName.isNullOrBlank()) {
+                            runCatching { ws.client?.setMcpServerEnabled(srvName, true) }
+                            toast("Connected $appId")
+                        }
+                    }
+                    reload++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(reload, ws.client) {
         state = try {
@@ -496,13 +533,57 @@ fun PluginDetailScreen(
         }
     }
 
-    fun openExternalUrl(url: String?) {
+    fun openExternalUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) {
-            scope.launch { snackbar.showSnackbar("The workspace did not return an authorization link.") }
-            return
+            toast("The workspace did not return an authorization link.")
+            return false
         }
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { scope.launch { snackbar.showSnackbar("No browser could open the authorization link.") } }
+        return runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); true }
+            .onFailure { toast("No browser could open the authorization link.") }
+            .getOrDefault(false)
+    }
+
+    fun startComposioConnect(slug: String, label: String, catalogMode: String?, alias: String? = null, replacingAccountId: String? = null) {
+        if (busy) return
+        busy = true
+        statusNotice = null
+        haptic(Haptic.CONFIRM)
+        scope.launch {
+            try {
+                val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
+                when (val outcome = client.connectComposioApp(slug, alias = alias, replacingAccountId = replacingAccountId, catalogMode = catalogMode)) {
+                    is ConnectorConnectOutcome.OpenAuthUrl -> {
+                        if (openExternalUrl(outcome.url)) {
+                            awaitingOAuth = outcome.viaComposioConnect to outcome.mcpServerName
+                            statusNotice = "Finish signing in to $label in your browser, then return here."
+                        }
+                    }
+                    is ConnectorConnectOutcome.NeedsComposioSignIn -> {
+                        if (!outcome.authUrl.isNullOrBlank() && openExternalUrl(outcome.authUrl)) {
+                            awaitingOAuth = true to outcome.serverName
+                            statusNotice = "Sign in to Composio Connect in your browser first, then return here and tap Connect $label again."
+                        } else {
+                            statusNotice = outcome.message ?: "Sign in to Composio Connect on ${ws.saved.shown} once, then tap Connect $label again."
+                        }
+                    }
+                    ConnectorConnectOutcome.AlreadyConnected -> {
+                        toast("Connected $label")
+                        reload++
+                    }
+                    is ConnectorConnectOutcome.HostOnly -> {
+                        statusNotice = outcome.reason
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = pluginError(e, label)
+                statusNotice = msg
+                toast(msg)
+            } finally {
+                busy = false
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("plugin.detail")) {
@@ -524,17 +605,44 @@ fun PluginDetailScreen(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (item.description.isNotBlank()) {
-                        Text(item.description, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            if (item.needsReconnect) Icons.Rounded.Warning else if (item.connected) Icons.Rounded.CheckCircle else Icons.Rounded.Extension,
-                            null,
-                            tint = if (item.needsReconnect) MaterialTheme.colorScheme.error else if (item.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        PluginIcon(
+                            client = ws.client,
+                            slug = item.id,
+                            label = item.label,
+                            kind = item.kind,
+                            domain = item.domain,
+                            remoteUrl = item.remoteUrl,
+                            connected = item.connected,
+                            size = 56.dp,
                         )
-                        Text(pluginStatusLabel(item), style = MaterialTheme.typography.labelLarge)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (item.description.isNotBlank()) {
+                                Text(item.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(
+                                    if (item.needsReconnect) Icons.Rounded.Warning else if (item.connected) Icons.Rounded.CheckCircle else Icons.Rounded.Extension,
+                                    null,
+                                    tint = if (item.needsReconnect) MaterialTheme.colorScheme.error else if (item.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(pluginStatusLabel(item), style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                    statusNotice?.let { notice ->
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                                .padding(14.dp).testTag("plugin.notice"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            TextButton(onClick = { statusNotice = null; reload++ }, modifier = Modifier.align(Alignment.End)) {
+                                Text("Refresh status")
+                            }
+                        }
                     }
 
                     when (item.kind) {
@@ -556,16 +664,7 @@ fun PluginDetailScreen(
                                             TextButton(
                                                 enabled = !busy,
                                                 onClick = {
-                                                    busy = true
-                                                    scope.launch {
-                                                        try {
-                                                            val url = ws.client?.authorizeConnector(item.id, acc.alias, replacingAccountId = acc.id)
-                                                            openExternalUrl(url)
-                                                            reload++
-                                                        } catch (e: CancellationException) { throw e }
-                                                        catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
-                                                        finally { busy = false }
-                                                    }
+                                                    startComposioConnect(item.id, item.label, snap.catalogMode, alias = acc.alias, replacingAccountId = acc.id)
                                                 },
                                             ) { Text("Reconnect") }
                                         }
@@ -580,16 +679,7 @@ fun PluginDetailScreen(
                                         if (item.accounts.isNotEmpty()) {
                                             showAliasDialog = true
                                         } else {
-                                            busy = true
-                                            haptic(Haptic.CONFIRM)
-                                            scope.launch {
-                                                try {
-                                                    val url = ws.client?.authorizeConnector(item.id)
-                                                    openExternalUrl(url)
-                                                } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
-                                                finally { busy = false }
-                                            }
+                                            startComposioConnect(item.id, item.label, snap.catalogMode)
                                         }
                                     },
                                     modifier = Modifier.weight(1f).height(50.dp).testTag("plugin.connect"),
@@ -616,10 +706,10 @@ fun PluginDetailScreen(
                                                 client.addMcpServer(name = item.id, type = "http", url = item.remoteUrl, enabled = true)
                                                 val signIn = runCatching { client.startMcpSignIn(item.id) }.getOrNull()
                                                 if (!signIn?.url.isNullOrBlank()) openExternalUrl(signIn?.url)
-                                                else snackbar.showSnackbar("Added ${item.label}")
+                                                else toast("Added ${item.label}")
                                                 reload++
                                             } catch (e: CancellationException) { throw e }
-                                            catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
+                                            catch (e: Exception) { toast(pluginError(e, item.label)) }
                                             finally { busy = false }
                                         }
                                     },
@@ -634,7 +724,7 @@ fun PluginDetailScreen(
                                             scope.launch {
                                                 try { ws.client?.setMcpServerEnabled(server.name, next); reload++ }
                                                 catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
+                                                catch (e: Exception) { toast(pluginError(e, item.label)) }
                                             }
                                         },
                                     )
@@ -649,7 +739,7 @@ fun PluginDetailScreen(
                                                     val signIn = ws.client?.startMcpSignIn(server.name)
                                                     openExternalUrl(signIn?.url)
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
+                                                catch (e: Exception) { toast(pluginError(e, item.label)) }
                                                 finally { busy = false }
                                             }
                                         },
@@ -662,10 +752,10 @@ fun PluginDetailScreen(
                                             scope.launch {
                                                 try {
                                                     ws.client?.deleteMcpServer(server.name)
-                                                    snackbar.showSnackbar("Disconnected ${item.label}")
+                                                    toast("Disconnected ${item.label}")
                                                     reload++
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, item.label)) }
+                                                catch (e: Exception) { toast(pluginError(e, item.label)) }
                                                 finally { busy = false }
                                             }
                                         },
@@ -697,7 +787,7 @@ fun PluginDetailScreen(
                                                 scope.launch {
                                                     try { ws.client?.disconnectEmailAccount(acc.address); reload++ }
                                                     catch (e: CancellationException) { throw e }
-                                                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "Email")) }
+                                                    catch (e: Exception) { toast(pluginError(e, "Email")) }
                                                     finally { busy = false }
                                                 }
                                             },
@@ -720,9 +810,9 @@ fun PluginDetailScreen(
                                         onClick = {
                                             busy = true
                                             scope.launch {
-                                                try { ws.client?.refreshOnePassword(); snackbar.showSnackbar("Refreshed 1Password vaults"); reload++ }
+                                                try { ws.client?.refreshOnePassword(); toast("Refreshed 1Password vaults"); reload++ }
                                                 catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "1Password")) }
+                                                catch (e: Exception) { toast(pluginError(e, "1Password")) }
                                                 finally { busy = false }
                                             }
                                         },
@@ -770,15 +860,9 @@ fun PluginDetailScreen(
             onDismiss = { showAliasDialog = false },
             confirm = DialogAction("Authorize", "plugin.alias.confirm") {
                 showAliasDialog = false
-                busy = true
-                scope.launch {
-                    try {
-                        val url = ws.client?.authorizeConnector(appId, alias.takeIf { it.isNotBlank() })
-                        openExternalUrl(url)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, appId)) }
-                    finally { busy = false }
-                }
+                val snapMode = (state as? PluginLoad.Ready)?.value?.catalogMode
+                val lbl = (state as? PluginLoad.Ready)?.value?.entries?.firstOrNull { it.id == appId }?.label ?: appId
+                startComposioConnect(appId, lbl, snapMode, alias = alias.takeIf { it.isNotBlank() })
             },
             dismiss = DialogAction("Cancel") { showAliasDialog = false },
             tag = "plugin.alias",
@@ -799,10 +883,10 @@ fun PluginDetailScreen(
                 scope.launch {
                     try {
                         ws.client?.disconnectConnectorAccount(appId, acc.id)
-                        snackbar.showSnackbar("Disconnected")
+                        toast("Disconnected")
                         reload++
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, appId)) }
+                    catch (e: Exception) { toast(pluginError(e, appId)) }
                     finally { busy = false }
                 }
             },
@@ -831,10 +915,10 @@ fun PluginDetailScreen(
                             imapHost = imapHost.takeIf { it.isNotBlank() },
                             smtpHost = smtpHost.takeIf { it.isNotBlank() },
                         )
-                        snackbar.showSnackbar("Connected $address")
+                        toast("Connected $address")
                         reload++
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "Email")) }
+                    catch (e: Exception) { toast(pluginError(e, "Email")) }
                     finally { busy = false }
                 }
             },
@@ -867,10 +951,10 @@ fun PluginDetailScreen(
                 scope.launch {
                     try {
                         ws.client?.connectOnePassword(clean)
-                        snackbar.showSnackbar("Connected 1Password")
+                        toast("Connected 1Password")
                         reload++
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "1Password")) }
+                    catch (e: Exception) { toast(pluginError(e, "1Password")) }
                     finally { busy = false }
                 }
             },
@@ -901,7 +985,7 @@ fun PluginDetailScreen(
                 scope.launch {
                     try { ws.client?.disconnectOnePassword(); reload++ }
                     catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, "1Password")) }
+                    catch (e: Exception) { toast(pluginError(e, "1Password")) }
                     finally { busy = false }
                 }
             },
@@ -925,6 +1009,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<Pair<Boolean, McpServerDraft>?>(null) } // isNew to draft
     var deleting by remember { mutableStateOf<McpServer?>(null) }
     var busyServer by remember { mutableStateOf<String?>(null) }
+    fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 
     LaunchedEffect(reload, ws.client) {
         state = try {
@@ -987,7 +1072,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                     val updated = ws.client?.setMcpServerEnabled(srv.name, next)
                                                     if (updated != null) state = PluginLoad.Ready(updated)
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, srv.name)) }
+                                                catch (e: Exception) { toast(pluginError(e, srv.name)) }
                                             }
                                         },
                                         modifier = Modifier.testTag("mcp.toggle.${srv.name}"),
@@ -1009,7 +1094,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                     val err = res?.str("error")
                                                     snackbar.showSnackbar(err ?: "Connected to ${srv.name}")
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(pluginError(e, srv.name)) }
+                                                catch (e: Exception) { toast(pluginError(e, srv.name)) }
                                                 finally { busyServer = null }
                                             }
                                         },
@@ -1041,7 +1126,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                             snackbar.showSnackbar(flow.message ?: "No OAuth link returned")
                                                         }
                                                     } catch (e: CancellationException) { throw e }
-                                                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, srv.name)) }
+                                                    catch (e: Exception) { toast(pluginError(e, srv.name)) }
                                                     finally { busyServer = null }
                                                 }
                                             },
@@ -1057,7 +1142,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                             if (updated != null) state = PluginLoad.Ready(updated)
                                                             snackbar.showSnackbar("Signed out of ${srv.name}")
                                                         } catch (e: CancellationException) { throw e }
-                                                        catch (e: Exception) { snackbar.showSnackbar(pluginError(e, srv.name)) }
+                                                        catch (e: Exception) { toast(pluginError(e, srv.name)) }
                                                         finally { busyServer = null }
                                                     }
                                                 },
@@ -1115,7 +1200,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                         state = PluginLoad.Ready(updated)
                         snackbar.showSnackbar(if (isNew) "Added ${savedDraft.name}" else "Saved ${savedDraft.name}")
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, savedDraft.name)) }
+                    catch (e: Exception) { toast(pluginError(e, savedDraft.name)) }
                 }
             },
             dismiss = DialogAction("Cancel") { editing = null },
@@ -1158,7 +1243,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                         if (updated != null) state = PluginLoad.Ready(updated)
                         snackbar.showSnackbar("Deleted ${srv.name}")
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { snackbar.showSnackbar(pluginError(e, srv.name)) }
+                    catch (e: Exception) { toast(pluginError(e, srv.name)) }
                 }
             },
             dismiss = DialogAction("Cancel") { deleting = null },

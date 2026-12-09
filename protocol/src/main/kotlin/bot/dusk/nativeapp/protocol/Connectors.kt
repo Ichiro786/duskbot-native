@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.protocol
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -139,12 +141,12 @@ data class RemoteMcpApp(
 }
 
 /** Hosted MCP apps matching `duskbot/src/lib/hosted-mcp-apps.ts`. */
-data class HostedMcpApp(val id: String, val label: String, val url: String, val description: String, val category: String = "finance") {
+data class HostedMcpApp(val id: String, val label: String, val url: String, val description: String, val category: String = "finance", val domain: String? = null) {
     companion object {
         val ALL = listOf(
-            HostedMcpApp("whop", "Whop", "https://mcp.whop.com/mcp", "Connect your Whop business, products, and payouts"),
-            HostedMcpApp("agentcard", "Agentcard", "https://mcp.agentcard.sh/mcp", "Virtual spending cards for your bots"),
-            HostedMcpApp("joinbot", "JoinBot", "https://usejoinbot.com/api/mcp", "Join meetings and capture notes with JoinBot", category = "productivity"),
+            HostedMcpApp("whop", "Whop", "https://mcp.whop.com/mcp", "Connect your Whop business, products, and payouts", domain = "whop.com"),
+            HostedMcpApp("agentcard", "Agentcard", "https://mcp.agentcard.sh/mcp", "Virtual spending cards for your bots", domain = "agentcard.sh"),
+            HostedMcpApp("joinbot", "JoinBot", "https://usejoinbot.com/api/mcp", "Join meetings and capture notes with JoinBot", category = "productivity", domain = "usejoinbot.com"),
         )
     }
 }
@@ -264,6 +266,8 @@ data class MarketplaceEntry(
     val accounts: List<ConnectorAccount> = emptyList(),
     val remoteUrl: String? = null,
     val mcpServerName: String? = null,
+    val domain: String? = null,
+    val logo: String? = null,
 )
 
 /** Merges catalog, connected status, remote MCP directory, hosted MCP, native connectors, and custom MCP servers. */
@@ -307,16 +311,19 @@ object Marketplace {
             id = "1password", kind = PluginKind.NativeOnePassword, label = "1Password",
             description = "Use logins from your 1Password vaults", category = "credentials",
             connected = logins?.onePassword?.connected == true,
+            domain = "1password.com",
         )
         entries += MarketplaceEntry(
             id = "email", kind = PluginKind.NativeEmail, label = "Email",
             description = "Connect Gmail or IMAP/SMTP email accounts", category = "communication",
             connected = email?.connected == true,
+            domain = "mail.google.com",
         )
         entries += MarketplaceEntry(
             id = "x", kind = PluginKind.NativeX, label = "X",
             description = "Read and post on X", category = "marketing",
             connected = x?.connected == true,
+            domain = "x.com",
         )
         seenIds += listOf("1password", "email", "x")
 
@@ -329,6 +336,7 @@ object Marketplace {
                 category = app.category, connected = match?.enabled == true && !match.needsSignIn,
                 needsReconnect = match?.enabled == true && match.needsSignIn,
                 remoteUrl = app.url, mcpServerName = match?.name,
+                domain = app.domain,
             )
             seenIds += app.id
         }
@@ -345,6 +353,8 @@ object Marketplace {
                 category = normalizeCategory(card.categories.firstOrNull()),
                 connected = isConn, needsReconnect = needsRec,
                 accounts = st?.accounts.orEmpty(),
+                domain = card.domain,
+                logo = card.logo,
             )
         }
 
@@ -359,6 +369,7 @@ object Marketplace {
                 connected = match?.enabled == true && !match.needsSignIn,
                 needsReconnect = match?.enabled == true && match.needsSignIn,
                 remoteUrl = app.url, mcpServerName = match?.name,
+                domain = app.domain,
             )
         }
 
@@ -537,4 +548,144 @@ fun Bot.connectorGrants(): Map<String, Boolean>? {
         result[slug] = enabled
     }
     return result
+}
+
+
+const val COMPOSIO_CONNECT_MCP_URL = "https://connect.composio.dev/mcp"
+const val COMPOSIO_CONNECT_DEFAULT_NAME = "composio-connect"
+
+/** Status of the host's Composio Connect MCP server (`GET /api/connectors/composio-connect`). */
+data class ComposioConnectStatus(
+    val added: Boolean,
+    val name: String?,
+    val signedIn: Boolean,
+    val enabled: Boolean,
+) {
+    companion object {
+        fun from(o: JsonObject) = ComposioConnectStatus(
+            added = o.bool("added") == true,
+            name = o.str("name"),
+            signedIn = o.bool("signedIn") == true,
+            enabled = o.bool("enabled") == true,
+        )
+    }
+}
+
+/** Result of `GET` or `POST /api/connectors/composio-connect/apps/:slug`. */
+data class ComposioConnectAppResult(
+    val status: String,
+    val url: String? = null,
+    val message: String? = null,
+) {
+    companion object {
+        fun from(o: JsonObject) = ComposioConnectAppResult(
+            status = o.str("status") ?: "failed",
+            url = o.str("url"),
+            message = o.str("message") ?: o.str("error"),
+        )
+    }
+}
+
+/** Outcome of initiating a Composio app connection from mobile, supporting both direct/managed authorize and Composio Connect. */
+sealed interface ConnectorConnectOutcome {
+    data class OpenAuthUrl(val url: String, val viaComposioConnect: Boolean = false, val mcpServerName: String? = null) : ConnectorConnectOutcome
+    data class NeedsComposioSignIn(val serverName: String, val authUrl: String?, val flowId: String?, val message: String? = null) : ConnectorConnectOutcome
+    data object AlreadyConnected : ConnectorConnectOutcome
+    data class HostOnly(val reason: String) : ConnectorConnectOutcome
+}
+
+fun isNoAppsServiceError(error: Throwable): Boolean {
+    if (error !is HttpError || error.status != 409) return false
+    val msg = (error.answer as? JsonObject)?.str("error").orEmpty()
+    return msg.contains("from the dusk bot app on this computer", ignoreCase = true) ||
+        msg.contains("signs in to your own Composio", ignoreCase = true)
+}
+
+suspend fun WorkspaceClient.composioConnectStatus(): ComposioConnectStatus =
+    ComposioConnectStatus.from(request("GET", "/api/connectors/composio-connect") as? JsonObject ?: JsonObject(emptyMap()))
+
+suspend fun WorkspaceClient.composioConnectAppStatus(slug: String): ComposioConnectAppResult =
+    ComposioConnectAppResult.from(request("GET", "/api/connectors/composio-connect/apps/${encSeg(slug)}", timeoutMs = 35_000) as? JsonObject ?: JsonObject(emptyMap()))
+
+suspend fun WorkspaceClient.composioConnectAppStart(slug: String): ComposioConnectAppResult =
+    ComposioConnectAppResult.from(request("POST", "/api/connectors/composio-connect/apps/${encSeg(slug)}", JsonObject(emptyMap()), timeoutMs = 35_000) as? JsonObject ?: JsonObject(emptyMap()))
+
+/**
+ * Unified phone-initiated Composio connection flow matching DuskBot v0.2.44:
+ * 1. If the workspace has a Composio project key or managed Cloud broker, uses `POST /api/connectors/:slug/authorize`.
+ * 2. Otherwise (or on HTTP 409 `NO_APPS_SERVICE`), uses the Composio Connect MCP bridge (`/api/connectors/composio-connect`
+ *    -> `/api/mcp/servers` -> `/api/mcp/servers/:name/sign-in` -> `/api/connectors/composio-connect/apps/:slug`).
+ */
+suspend fun WorkspaceClient.connectComposioApp(
+    slug: String,
+    alias: String? = null,
+    replacingAccountId: String? = null,
+    catalogMode: String? = null,
+): ConnectorConnectOutcome {
+    val tryDirect = catalogMode == null || catalogMode == "composio" || catalogMode == "managed" || catalogMode == "project"
+    if (tryDirect) {
+        try {
+            val url = authorizeConnector(slug, alias, replacingAccountId)
+            if (!url.isNullOrBlank()) return ConnectorConnectOutcome.OpenAuthUrl(url, viaComposioConnect = false)
+        } catch (e: HttpError) {
+            if (!isNoAppsServiceError(e)) throw e
+        }
+    }
+    // Fall through to Composio Connect flow (matching ConnectAppsWindow.tsx)
+    val cc = try {
+        composioConnectStatus()
+    } catch (e: HttpError) {
+        if (e.status == 404 || e.status == 403) {
+            return ConnectorConnectOutcome.HostOnly("Connect this app from the dusk bot app on this computer, under Apps.")
+        }
+        throw e
+    }
+    val serverName = if (cc.added && !cc.name.isNullOrBlank()) {
+        cc.name
+    } else {
+        addMcpServer(name = COMPOSIO_CONNECT_DEFAULT_NAME, type = "http", url = COMPOSIO_CONNECT_MCP_URL, enabled = false)
+        COMPOSIO_CONNECT_DEFAULT_NAME
+    }
+    if (!cc.signedIn) {
+        val signIn = startMcpSignIn(serverName)
+        if (signIn.phase != "succeeded" && signIn.phase != "connected") {
+            return ConnectorConnectOutcome.NeedsComposioSignIn(
+                serverName = serverName,
+                authUrl = signIn.url,
+                flowId = signIn.flowId,
+                message = signIn.message,
+            )
+        }
+    }
+    val appRes = composioConnectAppStart(slug)
+    return when (appRes.status) {
+        "connected" -> {
+            if (!cc.enabled) runCatching { setMcpServerEnabled(serverName, true) }
+            ConnectorConnectOutcome.AlreadyConnected
+        }
+        "started" -> {
+            val link = appRes.url
+            if (!link.isNullOrBlank()) ConnectorConnectOutcome.OpenAuthUrl(link, viaComposioConnect = true, mcpServerName = serverName)
+            else ConnectorConnectOutcome.HostOnly(appRes.message ?: "Composio did not return a sign-in link.")
+        }
+        "waiting" -> ConnectorConnectOutcome.HostOnly("Finish signing in to $slug in your browser, then tap Refresh.")
+        else -> throw IllegalStateException(appRes.message ?: "Could not connect $slug via Composio Connect.")
+    }
+}
+
+/**
+ * Fetches a 96x96 PNG app or site icon proxied & cached by the DuskBot server (`GET /api/site-icon?app=...` or `?domain=...`).
+ * Works transparently over direct HTTP and the Dusk Relay. Returns null on 404 or non-200.
+ */
+suspend fun WorkspaceClient.siteIconBytes(appSlug: String? = null, domain: String? = null): ByteArray? = withContext(Dispatchers.IO) {
+    val query = when {
+        !appSlug.isNullOrBlank() -> "app=${encSeg(appSlug.trim().lowercase())}"
+        !domain.isNullOrBlank() -> "domain=${encSeg(domain.trim().lowercase())}"
+        else -> return@withContext null
+    }
+    transport.call("GET", "/api/site-icon?$query", emptyMap(), timeoutMs = 10_000).use { reply ->
+        if (!reply.ok) return@withContext null
+        val bytes = reply.body.readBytes()
+        if (bytes.isEmpty()) null else bytes
+    }
 }

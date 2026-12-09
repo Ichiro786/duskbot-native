@@ -109,6 +109,7 @@ fun TemplatesScreen(
     val snackbar = LocalSnackbar.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
+    fun toast(msg: String) { scope.launch { toast(msg) } }
 
     var tab by remember { mutableIntStateOf(0) } // 0=Explore, 1=Organization, 2=Import
     var query by remember { mutableStateOf("") }
@@ -248,13 +249,13 @@ fun TemplatesScreen(
                                             val created = client.addReadyBot(spec)
                                             if (created != null) {
                                                 ws.adoptImported(listOf(created))
-                                                snackbar.showSnackbar("Added ${created.name}")
+                                                toast("Added ${created.name}")
                                                 openBot(created.id)
                                             } else {
-                                                snackbar.showSnackbar("Couldn't create ${spec.name}")
+                                                toast("Couldn't create ${spec.name}")
                                             }
                                         } catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { snackbar.showSnackbar(templateError(e, spec.name)) }
+                                        catch (e: Exception) { toast(templateError(e, spec.name)) }
                                         finally { busyId = null }
                                     }
                                 },
@@ -300,10 +301,10 @@ fun TemplatesScreen(
                                                     val manifest = client.teamLibraryTeam(team.id)
                                                     val res = client.importTeam(manifest)
                                                     ws.adoptImported(res.bots, res.groups)
-                                                    snackbar.showSnackbar("Added ${team.name} (${res.bots.size} bots)")
+                                                    toast("Added ${team.name} (${res.bots.size} bots)")
                                                     res.bots.firstOrNull()?.let { openBot(it.id) }
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(templateError(e, team.name)) }
+                                                catch (e: Exception) { toast(templateError(e, team.name)) }
                                                 finally { busyId = null }
                                             }
                                         },
@@ -355,11 +356,11 @@ fun TemplatesScreen(
                                                     val client = ws.client ?: throw IllegalStateException("Not connected")
                                                     val res = client.addOrgLibraryPackage(pkg.packageId)
                                                     ws.adoptImported(res.bots, res.groups)
-                                                    snackbar.showSnackbar("Added ${pkg.name}")
+                                                    toast("Added ${pkg.name}")
                                                     orgReload++
                                                     res.bots.firstOrNull()?.let { openBot(it.id) }
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { snackbar.showSnackbar(templateError(e, pkg.name)) }
+                                                catch (e: Exception) { toast(templateError(e, pkg.name)) }
                                                 finally { busyId = null }
                                             }
                                         },
@@ -448,7 +449,7 @@ fun TemplatesScreen(
                                                 ws.adoptImported(res.bots, res.groups)
                                                 pendingManifest = null
                                                 pendingSource = null
-                                                snackbar.showSnackbar("Imported ${res.bots.size} bot${if (res.bots.size == 1) "" else "s"}")
+                                                toast("Imported ${res.bots.size} bot${if (res.bots.size == 1) "" else "s"}")
                                                 res.bots.firstOrNull()?.let { openBot(it.id) }
                                             } catch (e: CancellationException) { throw e }
                                             catch (e: Exception) { importError = templateError(e, "team backup") }

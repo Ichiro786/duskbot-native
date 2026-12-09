@@ -78,7 +78,9 @@ import bot.dusk.nativeapp.protocol.outboundEnabled
 import bot.dusk.nativeapp.protocol.readsOtherChats
 import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.protocol.toolScope
+import bot.dusk.nativeapp.protocol.PluginKind
 import bot.dusk.nativeapp.ui.settings.BotVoicePage
+import bot.dusk.nativeapp.ui.settings.PluginIcon
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -557,6 +559,8 @@ private fun BotAppsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
                             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            PluginIcon(ws.client, slug = slug, label = label, kind = PluginKind.Composio, connected = isOn, size = 38.dp)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(label, style = MaterialTheme.typography.bodyLarge)
                                 Text(slug, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
