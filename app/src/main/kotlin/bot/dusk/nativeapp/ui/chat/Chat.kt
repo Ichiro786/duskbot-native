@@ -465,6 +465,10 @@ private fun Conversation(
                             onMore = { held = message to boundsOf(places[message.id]) },
                         )
                     }
+                    if (message == latestReply && !message.isUser && message.card == null && message.widget == null && online) {
+                        val chips = remember(message.id, message.text) { GenUi.chips(Markdown.blocks(splitAttachments(message.text).text)) }
+                        ReplyChips(chips, onSend = { reply -> haptic(Haptic.CONFIRM); ws.send(bot?.id, roomId, threadId, reply) })
+                    }
                     }
                 }
                 if (loadingOlder) item(key = "older") { Box(Modifier.listMotion(this, still).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(32.dp)) } }

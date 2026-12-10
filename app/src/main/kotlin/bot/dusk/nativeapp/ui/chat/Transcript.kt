@@ -229,19 +229,21 @@ fun inline(text: String, base: Color): AnnotatedString {
 
 @Composable
 fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, cursor: Boolean = false) {
-    val blocks = if (!cursor) {
-        remember(text) { Markdown.blocks(text) }
+    // While a reply streams, only its settled head is promoted to generative components; the open tail stays plain
+    // markdown, so a component whose payload is still partial never flickers between shapes.
+    val gens = if (!cursor) {
+        remember(text) { GenUi.shape(Markdown.blocks(text)) }
     } else {
         val cut = Markdown.settled(text)
         val settledText = text.substring(0, cut)
-        val head = remember(settledText) { Markdown.blocks(settledText) }
-        remember(head, text) { head + Markdown.blocks(text.substring(cut)) }
+        val head = remember(settledText) { GenUi.shape(Markdown.blocks(settledText)) }
+        remember(head, text) { head + Markdown.blocks(text.substring(cut)).map { Gen.Plain(it) } }
     }
     val type = MaterialTheme.typography
-    val endsInText = blocks.lastOrNull() is Block.Paragraph
+    val endsInText = (gens.lastOrNull() as? Gen.Plain)?.block is Block.Paragraph
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((index, block) in blocks.withIndex()) key(index) { when (block) {
-            is Block.Paragraph -> if (cursor && index == blocks.lastIndex) {
+        for ((index, gen) in gens.withIndex()) key(index, gen::class) { GenView(gen, color) { block -> when (block) {
+            is Block.Paragraph -> if (cursor && index == gens.lastIndex) {
                 Text(
                     buildAnnotatedString { append(inline(block.text, color)); append(" "); appendInlineContent(CURSOR, "●") },
                     style = type.bodyLarge, color = color, inlineContent = mapOf(CURSOR to cursorContent(color)),
@@ -266,7 +268,7 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, curs
             is Block.Code -> CodeBlock(block.language, block.code)
             is Block.Table -> TableBlock(block, color)
             Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-        } }
+        } } }
         if (cursor && !endsInText) PulseDot(color)
     }
 }
@@ -290,7 +292,7 @@ private fun PulseDot(color: Color, modifier: Modifier = Modifier.size(10.dp)) {
 }
 
 @Composable
-private fun CodeBlock(language: String, code: String) {
+internal fun CodeBlock(language: String, code: String, copyText: String = code) {
     val clipboard = LocalClipboardManager.current
     val scheme = MaterialTheme.colorScheme
     val highlighted = remember(code, scheme) {
@@ -310,7 +312,7 @@ private fun CodeBlock(language: String, code: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerLowest).border(1.dp, scheme.outlineVariant, RoundedCornerShape(18.dp))) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(language.ifEmpty { "code" }, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }, colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant)) {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(copyText)) }, colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant)) {
                 Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Copy", style = MaterialTheme.typography.labelLarge)
