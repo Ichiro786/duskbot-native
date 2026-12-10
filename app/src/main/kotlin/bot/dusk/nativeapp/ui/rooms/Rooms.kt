@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.rooms
 
+import bot.dusk.nativeapp.ui.home.mood
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -298,9 +300,10 @@ fun RoomSheet(
                     }
                 }
             } else {
+                val live by ws.state.collectAsStateWithLifecycle()
                 members.forEach { bot ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BotAvatar(bot.name, bot.body, bot.color, 40.dp)
+                        BotAvatar(bot.name, bot.body, bot.color, 40.dp, mood = bot.mood(live))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(bot.name, style = MaterialTheme.typography.titleMedium)

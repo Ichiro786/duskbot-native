@@ -191,10 +191,10 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val mood = bot.mood(state)
-                Box(Modifier.size(9.dp).background(when (mood) { Mood.Waiting -> scheme.tertiary; Mood.Working -> scheme.primary; else -> Color(0xFF1E9E5A) }, CircleShape))
+                Box(Modifier.size(9.dp).background(when (mood) { Mood.Waiting -> scheme.tertiary; Mood.Working -> scheme.primary; Mood.Error -> scheme.error; Mood.Sleeping -> scheme.outline; else -> Color(0xFF1E9E5A) }, CircleShape))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    when (mood) { Mood.Waiting -> "Needs you on $place"; Mood.Working -> "Working on $place"; else -> "Idle on $place" },
+                    when (mood) { Mood.Waiting -> "Needs you on $place"; Mood.Working -> "Working on $place"; Mood.Error -> "Not answering on $place"; Mood.Sleeping -> "Asleep on $place"; else -> "Idle on $place" },
                     style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }

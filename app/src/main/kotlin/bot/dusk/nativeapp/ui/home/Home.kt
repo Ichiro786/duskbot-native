@@ -123,10 +123,15 @@ import bot.dusk.nativeapp.ui.theme.mix
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
-fun Bot.mood(state: WorkspaceState): Mood = when {
-    waitingOnYou -> Mood.Waiting
-    busy || threadId in state.working -> Mood.Working
-    else -> Mood.Idle
+fun Bot.mood(state: WorkspaceState): Mood {
+    val activity = task?.activity
+    return when {
+        state.link is Link.Asleep || activity == "parked.computer" -> Mood.Sleeping
+        activity == "dead" || activity == "no-signal" -> Mood.Error
+        waitingOnYou -> Mood.Waiting
+        busy || threadId in state.working -> Mood.Working
+        else -> Mood.Idle
+    }
 }
 
 fun Bot.status(state: WorkspaceState): String = when {

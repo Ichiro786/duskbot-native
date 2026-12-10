@@ -540,7 +540,7 @@ fun LiveBubble(text: String?, body: String?, color: String?, onShown: (Int) -> U
                 .padding(horizontal = 16.dp, vertical = 11.dp),
         ) {
             if (shown.isBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                PixelSprite(body, BotColors.of(color), Modifier.size(20.dp), Mood.Working)
+                PixelSprite(body, BotColors.of(color), Modifier.size(20.dp), Mood.Thinking)
                 Spacer(Modifier.width(10.dp))
                 TypingDots(dusk.onBotBubble)
             } else MarkdownText(shown, dusk.onBotBubble, cursor = true)
