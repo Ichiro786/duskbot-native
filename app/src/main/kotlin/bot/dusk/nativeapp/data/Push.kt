@@ -104,6 +104,7 @@ object Push {
 
     /** The in-app notice's slot for a conversation, shared with pushes. */
     fun notify(context: Context, threadId: String?, fallbackId: Int, notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = NotificationManagerCompat.from(context)
         runCatching { if (threadId != null) manager.notify(threadId, ID, notification) else manager.notify(fallbackId, notification) }
     }
