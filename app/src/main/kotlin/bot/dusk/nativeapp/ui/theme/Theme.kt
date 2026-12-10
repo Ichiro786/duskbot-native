@@ -55,6 +55,7 @@ data class DuskTokens(
     val glassShadow: Color,
     val haptics: Boolean,
     val reducedMotion: Boolean,
+    val hideTools: Boolean = false,
 )
 
 val LocalDusk = staticCompositionLocalOf {
@@ -155,7 +156,7 @@ fun DuskTheme(appearance: Appearance, content: @Composable () -> Unit) {
         theme, appearance.home, appearance.chat, dark, black, user, onUser, bot, scheme.onSurface,
         glassTint, scheme.onSurface.copy(alpha = if (dark) (if (theme == AppTheme.Ink) 0.12f else 0.10f) else (if (theme == AppTheme.Ink) 0.08f else 0.07f)),
         Color.Black.copy(alpha = if (dark) 0.8f else if (theme == AppTheme.Ink) 0.18f else 0.28f),
-        appearance.haptics, appearance.reducedMotion,
+        appearance.haptics, appearance.reducedMotion, appearance.hideTools,
     )
 
     val view = LocalView.current

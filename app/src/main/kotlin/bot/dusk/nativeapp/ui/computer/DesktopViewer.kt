@@ -200,7 +200,15 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                 Box(
                     Modifier.weight(1f).fillMaxWidth().padding(12.dp)
                         .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                        .transformable(transform),
+                        .transformable(transform)
+                        // A tap on the screen itself clicks exactly there: undo the zoom and pan, then the letterboxing.
+                        .pointerInput(frameBitmap, scale, offset) {
+                            detectTapGestures(
+                                onTap = { pos -> screenPoint(pos, size.width.toFloat(), size.height.toFloat(), frameBitmap, scale, offset)?.let { cursorNorm = it; rfbSession?.click(remoteX(), remoteY(), right = false) } },
+                                onLongPress = { pos -> screenPoint(pos, size.width.toFloat(), size.height.toFloat(), frameBitmap, scale, offset)?.let { cursorNorm = it; rfbSession?.click(remoteX(), remoteY(), right = true) } },
+                            )
+                        }
+                        .testTag("desktop.screen"),
                     contentAlignment = Alignment.Center,
                 ) {
                     val bmp = frameBitmap
@@ -298,4 +306,25 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
             }
         }
     }
+}
+
+
+/**
+ * Where a tap at [at] in a box of [boxW] x [boxH] lands on the remote screen, as a fraction of its width and height:
+ * the view's zoom ([scale] about the centre) and pan ([offset]) are undone, then the Fit letterboxing. Null outside
+ * the picture.
+ */
+internal fun screenPoint(at: Offset, boxW: Float, boxH: Float, frame: ImageBitmap?, scale: Float, offset: Offset): Offset? =
+    frame?.let { screenPoint(at, boxW, boxH, it.width, it.height, scale, offset) }
+
+internal fun screenPoint(at: Offset, boxW: Float, boxH: Float, frameW: Int, frameH: Int, scale: Float, offset: Offset): Offset? {
+    if (boxW <= 0f || boxH <= 0f || frameW <= 0 || frameH <= 0) return null
+    val center = Offset(boxW / 2f, boxH / 2f)
+    val p = (at - center - offset) / scale + center
+    val fit = minOf(boxW / frameW, boxH / frameH)
+    val left = (boxW - frameW * fit) / 2f
+    val top = (boxH - frameH * fit) / 2f
+    val x = (p.x - left) / (frameW * fit)
+    val y = (p.y - top) / (frameH * fit)
+    return if (x in 0f..1f && y in 0f..1f) Offset(x, y) else null
 }

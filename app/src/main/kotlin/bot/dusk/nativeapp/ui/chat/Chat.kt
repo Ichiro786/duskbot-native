@@ -276,7 +276,9 @@ private fun Conversation(
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
-    val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
+    val clean = LocalDusk.current.hideTools
+    // Clean mode drops the tool steps between messages; a running turn still shows its live bubble and thinking.
+    val entries = remember(messages, clean) { timeline(messages.orEmpty()).let { all -> if (clean) all.filterNot { it is Entry.Steps } else all }.asReversed() }
     // Each turn's digest shows under the last reply of that turn.
     val digestAt = remember(messages) {
         val all = messages.orEmpty()
@@ -410,6 +412,10 @@ private fun Conversation(
                     thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
                 }
                 val latestReply = if (showLive) null else latestReply(entries)
+                // The bot that asked for help on its computer here, and the message its pill sits under.
+                val helpEntry = state.control.entries.firstOrNull { it.value.help?.threadId == threadId && (it.value.needsYou || it.value.held) }?.toPair()
+                    ?: bot?.let { b -> state.control[b.id]?.takeIf { it.needsYou || it.held }?.let { b.id to it } }
+                val helpAnchor = helpEntry?.second?.help?.messageId?.takeIf { id -> messages?.any { it.id == id } == true } ?: latestReply?.id
                 items(entries, key = { it.key }) { entry ->
                     val message = entry.first
                     val isNew = remember(entry.key) { message.id in arrived && played.add(entry.key) }
@@ -472,6 +478,22 @@ private fun Conversation(
                         ) }
                     }
                     digestAt[message.id]?.let { DigestLine(it) }
+                    if (helpEntry != null && message.id == helpAnchor) {
+                        val (helpBotId, control) = helpEntry
+                        val helpBot = state.bots.firstOrNull { it.id == helpBotId }
+                        ControlPill(
+                            helpBot?.name ?: "The bot", control, enabled = online,
+                            onTake = {
+                                haptic(Haptic.CONFIRM)
+                                when {
+                                    bot == null -> openBotChat(helpBotId)
+                                    control.help?.inBrowser != false && bot.hasBrowser -> openBrowser(threadId, null)
+                                    else -> openDesktop()
+                                }
+                            },
+                            onHandBack = { haptic(Haptic.CONFIRM); ws.handBackComputer(helpBotId) },
+                        )
+                    }
                     AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
                         ReplyActions(
                             message, reader,

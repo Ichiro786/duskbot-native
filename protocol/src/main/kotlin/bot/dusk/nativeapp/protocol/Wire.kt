@@ -530,7 +530,10 @@ data class Skill(val name: String, val description: String, val enabled: Boolean
 /** The bot's standing instructions, its soul (GET /api/bots/:id/soul). */
 data class Soul(val text: String, val limit: Long?)
 
-data class Snapshot(val bots: List<Bot>, val rooms: List<Room>, val sections: List<String>, val cursor: String?, val queued: Map<String, List<QueuedItem>> = emptyMap()) {
+data class Snapshot(
+    val bots: List<Bot>, val rooms: List<Room>, val sections: List<String>, val cursor: String?,
+    val queued: Map<String, List<QueuedItem>> = emptyMap(), val control: Map<String, ComputerControlState> = emptyMap(),
+) {
     /** As `GET /api/bots` answers, each conversation cut to its last [messages], for keeping on the phone. */
     fun toJson(messages: Int = 60): JsonObject = buildJsonObject {
         fun withMessages(raw: JsonObject, list: List<Message>?) = JsonObject(raw - "messages" + (list?.let { mapOf("messages" to JsonArray(it.takeLast(messages).map { m -> m.raw })) } ?: emptyMap()))
@@ -544,7 +547,7 @@ data class Snapshot(val bots: List<Bot>, val rooms: List<Room>, val sections: Li
             val bots = o.arr("bots")?.mapNotNull { (it as? JsonObject)?.let { b -> Bot.from(b) } }.orEmpty()
             val rooms = o.arr("groups")?.mapNotNull { (it as? JsonObject)?.let { g -> Room.from(g) } }.orEmpty()
             val sections = o.arr("sections")?.mapNotNull { s -> (s as? JsonPrimitive)?.contentOrNull ?: (s as? JsonObject)?.str("name") }.orEmpty()
-            return Snapshot(bots, rooms, sections, o.str("cursor"), QueuedItem.parse(o.obj("botQueuedMessages")))
+            return Snapshot(bots, rooms, sections, o.str("cursor"), QueuedItem.parse(o.obj("botQueuedMessages")), ComputerControlState.parseAll(o.obj("computerControl")))
         }
     }
 }
@@ -574,6 +577,7 @@ sealed interface Frame {
     data class PowerOff(val byOwner: Boolean) : Frame
     /** Every thread's pending steer-queue items, whole (`bot.queued`). */
     data class Queued(val queues: Map<String, List<QueuedItem>>) : Frame
+    data class ComputerControl(val botId: String, val state: ComputerControlState) : Frame
     data class Other(val kind: String, val raw: JsonObject) : Frame
 
     companion object {
@@ -594,6 +598,7 @@ sealed interface Frame {
             "notify" -> o.obj("notification")?.let(::Notify)
             "power" -> if (o.str("state") == "sleeping") PowerOff(o.str("by") == "owner") else Other(kind, o)
             "bot.queued" -> Queued(QueuedItem.parse(o.obj("queues")))
+            "computer-control" -> o.str("botId")?.let { ComputerControl(it, ComputerControlState.from(o)) } ?: Other(kind, o)
             "sections" -> Sections(o.arr("sections")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
             else -> Other(kind, o)
         }
