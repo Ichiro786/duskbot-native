@@ -220,6 +220,8 @@ data class Message(
     val signIn: SignInCard? get() = raw.obj("signIn")?.let(SignInCard::from)
     val connector: ConnectorCard? get() = raw.obj("connector")?.let(ConnectorCard::from)
     val widget: WidgetCard? get() = raw.obj("widget")?.let(WidgetCard::from)
+    /** An app row (kind "app"): bot HTML or an MCP server's UI, drawn in a sandboxed frame; [text] is its fallback. */
+    val app: AppPayload? get() = if (kind == "app") raw.obj("app")?.let(AppPayload::from) else null
 
     val failedReply: FailedReplyInfo? get() {
         val t = tool
@@ -245,7 +247,7 @@ data class Message(
         )
     }
 
-    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || failedReply != null
+    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || app != null || failedReply != null
 
     val reactions: List<Reaction> get() = raw.arr("reactions")?.mapNotNull { (it as? JsonObject)?.let(Reaction::from) }.orEmpty()
 

@@ -415,6 +415,7 @@ private fun Conversation(
                         message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
                         message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
+                        message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.failedReply != null -> FailedReplyCardView(
                             info = message.failedReply!!,
                             onRetry = if (bot != null && !working) ({

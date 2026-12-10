@@ -109,6 +109,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     // Installs src/main/baseline-prof.txt (plus Compose's own library profiles) on sideloaded APKs, which Play would otherwise do.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("androidx.webkit:webkit:1.14.0")
 
     implementation("androidx.compose.ui:ui:$compose")
     implementation("androidx.compose.ui:ui-graphics:$compose")

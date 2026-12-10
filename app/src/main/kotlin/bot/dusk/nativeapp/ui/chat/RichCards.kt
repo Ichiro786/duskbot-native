@@ -82,7 +82,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 
 @Composable
-private fun CardShell(
+internal fun CardShell(
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
