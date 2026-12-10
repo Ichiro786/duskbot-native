@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp
 
+import bot.dusk.nativeapp.protocol.registerPush
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -202,6 +203,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             setting.collect { _wakeOnOpen.value = it }
         }
         viewModelScope.launch { save { it.copy(active = saved.place.id) } }
+        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration?.cancel()
+        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
+    }
+
+    private var pushRegistration: kotlinx.coroutines.Job? = null
+
+    /**
+     * Each time the workspace comes online, and whenever Firebase refreshes the token, tells it where this phone's
+     * pushes go. Only in a build with a Firebase app (Push.configured); a refusal is left for the next time.
+     */
+    private suspend fun registerPush(workspace: Workspace) {
+        val app = getApplication<Application>()
+        kotlinx.coroutines.flow.combine(
+            workspace.state.map { it.link is bot.dusk.nativeapp.data.Link.Online }.distinctUntilChanged(),
+            bot.dusk.nativeapp.data.Push.token,
+        ) { online, token -> online to token }.collect { (online, token) ->
+            if (!online) return@collect
+            val current = token ?: bot.dusk.nativeapp.data.Push.fetchToken(app) ?: return@collect
+            if (token == null) return@collect // fetchToken set it; the next emission registers
+            runCatching { workspace.client?.registerPush(current) }
+        }
     }
 
     /** A vault change; one that cannot be written is said instead of crashing the app, and the pairings stay as they were. */
