@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.settings
 
+import bot.dusk.nativeapp.ui.theme.tint
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.GenericShape
@@ -319,7 +320,7 @@ fun RoutinesScreen(
                     val runs = r.value.runs.filter { it.routineId == routine.id }.sortedByDescending { it.startedAt }.take(5)
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (owner != null) BotAvatar(owner.name, owner.body, owner.color, 40.dp)
+                            if (owner != null) BotAvatar(owner.name, owner.body, owner.tint, 40.dp)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(routine.name.ifBlank { "Routine" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

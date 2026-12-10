@@ -72,7 +72,23 @@ object BotColors {
         "red" to Color(0xFFEF3A3F), "brown" to Color(0xFFA8672F), "silver" to Color(0xFFA3AAB3),
         "chrome" to Color(0xFFB3BAC4),
     )
-    val choices = listOf("blue", "purple", "pink", "coral", "orange", "yellow", "green", "teal", "cyan", "red", "brown", "silver")
+    /** The 13 colours the workspace stores for a bot (MAUS_COLOR_NAMES); every other colour is a phone-local tint. */
+    val choices = listOf("blue", "purple", "pink", "coral", "orange", "yellow", "green", "teal", "cyan", "red", "brown", "silver", "chrome")
+
+    /** The workspace colour nearest [color] by hue, saturation and value: what other devices show for a local tint. */
+    fun nearest(color: Color): String {
+        val target = FloatArray(3).also { android.graphics.Color.colorToHSV(color.toArgbInt(), it) }
+        return choices.minBy { name ->
+            val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(of(name).toArgbInt(), it) }
+            val dh = kotlin.math.abs(hsv[0] - target[0]).let { minOf(it, 360f - it) } / 180f
+            val grey = target[1] < 0.15f
+            if (grey) kotlin.math.abs(hsv[1] - target[1]) * 2f + kotlin.math.abs(hsv[2] - target[2]) else dh * 2f + kotlin.math.abs(hsv[1] - target[1]) + kotlin.math.abs(hsv[2] - target[2]) * 0.5f
+        }
+    }
+
+    private fun Color.toArgbInt(): Int = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
+
+    fun hex(color: Color): String = "#%06X".format(color.toArgbInt() and 0xFFFFFF)
 
     fun of(name: String?): Color {
         val key = name?.lowercase() ?: return palette.getValue("blue")
@@ -235,3 +251,30 @@ object DuskType {
         labelSmall = style(11, 16, 600, tracking = 0.4f),
     )
 }
+
+
+/**
+ * Phone-local bot tints: a colour picked beyond the workspace's 13 names is kept on this phone only (the workspace
+ * stores the nearest name), and drawn wherever this phone shows the bot.
+ */
+object BotTints {
+    private const val PREFS = "bot_tints"
+    private val tints = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun load(context: android.content.Context) {
+        val store = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        prefs = store
+        store.all.forEach { (id, value) -> (value as? String)?.let { tints[id] = it } }
+    }
+
+    operator fun get(botId: String): String? = tints[botId]
+
+    fun set(botId: String, hex: String?) {
+        if (hex == null) tints.remove(botId) else tints[botId] = hex
+        prefs?.edit()?.apply { if (hex == null) remove(botId) else putString(botId, hex) }?.apply()
+    }
+}
+
+/** The colour this phone draws [Bot] in: its local tint when one is set, else the workspace colour. */
+val bot.dusk.nativeapp.protocol.Bot.tint: String get() = BotTints[id] ?: color

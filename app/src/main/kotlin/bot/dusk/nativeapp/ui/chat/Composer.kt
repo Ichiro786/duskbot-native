@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.tint
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -905,7 +906,7 @@ private fun MentionChips(bots: List<Bot>, onPick: (Bot) -> Unit) {
                     .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp).testTag("mention.${bot.name}"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BotAvatar(bot.name, bot.body, bot.color, 30.dp)
+                BotAvatar(bot.name, bot.body, bot.tint, 30.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("@${bot.name}", style = MaterialTheme.typography.labelLarge)
             }

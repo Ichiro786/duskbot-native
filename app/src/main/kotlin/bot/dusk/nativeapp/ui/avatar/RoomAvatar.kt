@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.avatar
 
+import bot.dusk.nativeapp.ui.theme.tint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +45,7 @@ fun RoomAvatar(members: List<Bot>, size: Dp, modifier: Modifier = Modifier, name
         val extra = members.size - 3
         @Composable
         fun Cell(bot: Bot?, cell: Modifier, more: Int = 0) {
-            val tint = bot?.let { BotColors.of(it.color) } ?: MaterialTheme.colorScheme.outline
+            val tint = bot?.let { BotColors.of(it.tint) } ?: MaterialTheme.colorScheme.outline
             val ground = if (dusk.dark) mix(tint, Color(0xFF0B0B0C), 0.26f) else mix(tint, Color.White, 0.18f)
             Box(cell.background(ground), contentAlignment = Alignment.Center) {
                 if (more > 0) Text("+$more", color = tint, fontWeight = FontWeight.Bold, fontSize = (size.value / 5f).sp)

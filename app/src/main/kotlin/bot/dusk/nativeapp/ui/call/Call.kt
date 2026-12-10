@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.call
 
+import bot.dusk.nativeapp.ui.theme.tint
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -140,7 +141,7 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             while (true) withFrameMillis { pulse.floatValue += (maxOf(active.outLevel, active.micLevel * 0.5f) - pulse.floatValue) * 0.25f }
         }
         BotAvatar(
-            bot.name, bot.body, bot.color, 168.dp, mood = mood,
+            bot.name, bot.body, bot.tint, 168.dp, mood = mood,
             modifier = Modifier.graphicsLayer { val s = 1f + 0.08f * pulse.floatValue; scaleX = s; scaleY = s }.testTag("call.avatar"),
         )
         Spacer(Modifier.height(20.dp))
@@ -167,7 +168,7 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
             Spacer(Modifier.height(24.dp))
-            Waveform(active, BotColors.of(bot.color), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
+            Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
             Spacer(Modifier.height(16.dp))
             val line = ui.asking?.let { "“$it”" } ?: ui.said.ifBlank { ui.heard }
             Text(

@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.recede
 import bot.dusk.nativeapp.ui.common.chatBounds
@@ -276,7 +277,7 @@ private fun Conversation(
     val loadingOlder = threadId in state.olderLoading
     val showLive = hasLiveText || working
     val speakers = remember(state.bots, members) {
-        state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.color) }
+        state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.tint) }
     }
 
     var composerHeight by remember { mutableIntStateOf(0) }
@@ -388,7 +389,7 @@ private fun Conversation(
             ) {
                 if (showLive) item(key = "live") {
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
-                    LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
+                    LiveBubble(live, bot?.body, bot?.tint, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
                 if (bot != null && working) item(key = "thinking") {
                     val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })

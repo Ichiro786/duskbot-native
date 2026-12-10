@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.data
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.CardReply
 import bot.dusk.nativeapp.protocol.CardSeal
@@ -615,7 +616,7 @@ class Workspace(
                     roomId = roomId,
                     threadId = n.str("threadId"),
                     kind = n.str("kind"),
-                    botColor = bot?.color,
+                    botColor = bot?.tint,
                     botBody = bot?.body,
                     avatarUrl = n.str("avatarUrl") ?: bot?.avatarUrl,
                 ))

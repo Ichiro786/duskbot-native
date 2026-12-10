@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.rooms
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.home.mood
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
@@ -156,7 +157,7 @@ private fun MemberChips(bots: List<Bot>, chosen: Set<String>, enabled: Boolean, 
                     .testTag(tagPrefix + bot.name),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BotAvatar(bot.name, bot.body, bot.color, 32.dp)
+                BotAvatar(bot.name, bot.body, bot.tint, 32.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(bot.name, style = MaterialTheme.typography.labelLarge, color = if (on) scheme.onPrimaryContainer else scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -303,7 +304,7 @@ fun RoomSheet(
                 val live by ws.state.collectAsStateWithLifecycle()
                 members.forEach { bot ->
                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BotAvatar(bot.name, bot.body, bot.color, 40.dp, mood = bot.mood(live))
+                        BotAvatar(bot.name, bot.body, bot.tint, 40.dp, mood = bot.mood(live))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(bot.name, style = MaterialTheme.typography.titleMedium)

@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.computer
 
+import bot.dusk.nativeapp.ui.theme.tint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
@@ -763,7 +764,7 @@ fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrow
     GlassSheet(onDismiss, tag = "computer.sheet") { sheet ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PixelSprite(bot.body, BotColors.of(bot.color), Modifier.size(36.dp))
+                PixelSprite(bot.body, BotColors.of(bot.tint), Modifier.size(36.dp))
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("${bot.name}'s computer", style = MaterialTheme.typography.titleLarge)

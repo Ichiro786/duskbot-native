@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.home
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
@@ -269,7 +270,7 @@ private fun PixelCarousel(pinned: List<ChatEntry>, state: WorkspaceState, open: 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PixelTile(bot: Bot, state: WorkspaceState, modifier: Modifier, avatarModifier: Modifier, shape: RoundedCornerShape, onClick: () -> Unit) {
-    val tint = BotColors.of(bot.color)
+    val tint = BotColors.of(bot.tint)
     val dusk = LocalDusk.current
     val ground = if (dusk.dark) mix(tint, Color(0xFF0B0B0C), 0.30f) else mix(tint, Color.White, 0.22f)
     val borderColor = if (dusk.dark) tint.copy(alpha = 0.28f) else tint.copy(alpha = 0.18f)
@@ -372,7 +373,7 @@ private fun BareTile(bot: Bot, state: WorkspaceState, onClick: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-            PixelSprite(bot.body, BotColors.of(bot.color), Modifier.size(52.dp), bot.mood(state))
+            PixelSprite(bot.body, BotColors.of(bot.tint), Modifier.size(52.dp), bot.mood(state))
             when {
                 bot.mood(state) == Mood.Working -> CircularProgressIndicator(Modifier.align(Alignment.TopEnd).size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
                 unread -> Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp).size(11.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape))
@@ -434,8 +435,8 @@ private fun FlatRow(entry: ChatEntry, state: WorkspaceState, style: FlatStyle, o
 
 @Composable
 private fun Face(bot: Bot, state: WorkspaceState, style: FlatStyle) {
-    if (style == FlatStyle.Pixel) BotAvatar(bot.name, bot.body, bot.color, 56.dp, mood = bot.mood(state))
-    else Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) { PixelSprite(bot.body, BotColors.of(bot.color), Modifier.size(44.dp), bot.mood(state)) }
+    if (style == FlatStyle.Pixel) BotAvatar(bot.name, bot.body, bot.tint, 56.dp, mood = bot.mood(state))
+    else Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) { PixelSprite(bot.body, BotColors.of(bot.tint), Modifier.size(44.dp), bot.mood(state)) }
 }
 
 @Composable
