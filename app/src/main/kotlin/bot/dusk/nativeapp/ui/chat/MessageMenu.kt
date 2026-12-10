@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Autorenew
@@ -119,6 +120,7 @@ fun Act.icon(reading: Boolean): ImageVector = when (this) {
     Act.DeleteDown -> Icons.Rounded.Delete
     Act.Pin, Act.Unpin -> Icons.Rounded.PushPin
     Act.Report -> Icons.Rounded.Flag
+    Act.Branch -> Icons.AutoMirrored.Rounded.CallSplit
 }
 
 object MenuIcons {

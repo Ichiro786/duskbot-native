@@ -160,6 +160,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.CompositionLocalProvider
+import bot.dusk.nativeapp.ui.rooms.BulletinBar
+import bot.dusk.nativeapp.ui.rooms.PinsDrawer
+import bot.dusk.nativeapp.ui.rooms.RoomLiveStrip
+import bot.dusk.nativeapp.ui.rooms.pinAuthor
+import bot.dusk.nativeapp.protocol.bulletin
+import bot.dusk.nativeapp.protocol.speakers
+import bot.dusk.nativeapp.protocol.waits
+import bot.dusk.nativeapp.protocol.held
+import bot.dusk.nativeapp.protocol.responder
+import bot.dusk.nativeapp.protocol.direct
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -183,6 +193,7 @@ fun ChatScreen(
     openDesktop: () -> Unit = {},
     openCall: (String?) -> Unit = {},
     openProviders: () -> Unit = {},
+    openBotChat: (String) -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -226,7 +237,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders, openBotChat)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -249,6 +260,7 @@ private fun Conversation(
     openDesktop: () -> Unit,
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
+    openBotChat: (String) -> Unit,
 ) {
     val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
     val haze = remember { HazeState() }
@@ -308,6 +320,8 @@ private fun Conversation(
     val roomId = if (bot == null) roomIdOf(state, threadId) else null
     val pinnedId = bot?.pinnedMessageId ?: state.rooms.firstOrNull { it.id == roomId }?.pinnedMessageId
     val pinned = pinnedId?.let { id -> messages?.firstOrNull { it.id == id } }
+    val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
+    var pinsOpen by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var tasksOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
@@ -495,6 +509,7 @@ private fun Conversation(
                     onUnpin = if (online) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
                 )
             }
+            room?.let { BulletinBar(it.id, it.bulletin) }
         }
 
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
@@ -535,6 +550,12 @@ private fun Conversation(
                 }
             }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
+            room?.let { r ->
+                RoomLiveStrip(
+                    speakers = r.speakers, waits = r.waits, members = memberBots, responder = r.responder, held = r.held,
+                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); ws.act { it.patchRoom(r.id, responder = next) } } else null,
+                )
+            }
             SlashCommandPopup(
                 composer = composer,
                 onCommand = { name ->
@@ -584,6 +605,15 @@ private fun Conversation(
                     Act.DeleteDown -> deleting = message
                     Act.Pin -> { ws.pin(bot?.id, roomId, threadId, message.id); scope.launch { snackbar.showSnackbar("Pinned") } }
                     Act.Unpin -> ws.pin(bot?.id, roomId, threadId, null)
+                    Act.Branch -> {
+                        val target = bot?.id ?: message.from ?: composer.replyTo?.from
+                        if (target != null) scope.launch {
+                            val thread = ws.branch(target)
+                            if (thread == null) { snackbar.showSnackbar("Couldn't start a new chat"); return@launch }
+                            model.settings.saveDraft(thread, branchQuote(split.text))
+                            if (bot == null) openBotChat(target) else snackbar.showSnackbar("New chat started with the quote ready to send")
+                        }
+                    }
                     Act.Report -> {
                         val (to, subject, body) = reportMail(message, split.text)
                         val uri = Uri.parse("mailto:$to?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}")
@@ -626,7 +656,12 @@ private fun Conversation(
         if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) })
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
         if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false }, settings = model.settings, onManageProviders = openProviders)
-        val room = if (bot == null) state.rooms.firstOrNull { it.threadId == threadId } else null
+        PinsDrawer(
+            open = pinsOpen, onOpen = { haptic(Haptic.TAP); pinsOpen = true }, onClose = { pinsOpen = false },
+            pinned = pinned, pinnedAuthor = pinAuthor(pinned, memberNameMap, bot?.name), bulletin = room?.bulletin.orEmpty(),
+            onJump = { id -> focus = id to (focus?.second ?: 0) + 1 },
+            onUnpin = if (online && pinnedId != null) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
+        )
         if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
     }
     }

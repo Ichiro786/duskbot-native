@@ -34,7 +34,12 @@ import bot.dusk.nativeapp.ui.theme.mix
  * when there are more.
  */
 @Composable
-fun RoomAvatar(members: List<Bot>, size: Dp, modifier: Modifier = Modifier, name: String = members.joinToString { it.name }) {
+fun RoomAvatar(members: List<Bot>, size: Dp, modifier: Modifier = Modifier, name: String = members.joinToString { it.name }, working: Boolean = false) {
+    if (working) {
+        val lead = members.firstOrNull()?.let { BotColors.of(it.tint) } ?: MaterialTheme.colorScheme.primary
+        bot.dusk.nativeapp.ui.rooms.WorkingHalo(true, lead, size) { RoomAvatar(members, size, modifier, name, working = false) }
+        return
+    }
     val dusk = LocalDusk.current
     val gap = (size.value / 28f).coerceAtLeast(1f).dp
     val divider = if (dusk.dark) Color(0xFF0B0B0C) else Color.White

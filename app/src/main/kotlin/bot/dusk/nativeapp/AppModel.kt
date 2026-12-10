@@ -203,11 +203,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             setting.collect { _wakeOnOpen.value = it }
         }
         viewModelScope.launch { save { it.copy(active = saved.place.id) } }
+        roomNames?.cancel()
+        roomNames = viewModelScope.launch {
+            workspace.state.collect { s -> bot.dusk.nativeapp.data.NoticeRules.rememberRooms(s.rooms.associate { it.id to it.name }) }
+        }
         if (bot.dusk.nativeapp.data.Push.configured) pushRegistration?.cancel()
         if (bot.dusk.nativeapp.data.Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
     }
 
     private var pushRegistration: kotlinx.coroutines.Job? = null
+    private var roomNames: kotlinx.coroutines.Job? = null
 
     /**
      * Each time the workspace comes online, and whenever Firebase refreshes the token, tells it where this phone's

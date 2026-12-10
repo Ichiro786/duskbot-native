@@ -3,6 +3,8 @@ package bot.dusk.nativeapp.data
 import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
+import bot.dusk.nativeapp.protocol.NoticeLayout
+import bot.dusk.nativeapp.protocol.NoticeText
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -88,18 +90,40 @@ object Push {
             Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val built = NotificationCompat.Builder(context, DuskApp.CHANNEL_MESSAGES)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(push.botName)
-            .setContentText(push.line)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        val roomName = NoticeRules.roomName(push.groupId)
+        val layout = NoticeText.layout(push.kind, push.botName, roomName, null, "")
+        if (!NoticeRules.allows(push.botId.ifBlank { null }, push.kind, layout.mentionsYou)) return
+        // The preview itself is sealed to the phone's key and not read here, so the line says what happened.
+        val line = if (layout.mentionsYou) "Mentioned you" else push.line
+        val built = messaging(context, layout.copy(text = line), null)
             .setGroup(NotificationRoute.stackKey(push.botId.ifBlank { null }, push.groupId))
             .apply { push.badge?.let { setNumber(it) } }
             .setContentIntent(open)
-            .setAutoCancel(true)
             .build()
         runCatching { manager.notify(push.threadId, ID, built) }
+    }
+
+    /**
+     * A notification in Android's conversation style: the bot as the sender (with its avatar), the room as the
+     * conversation title in a group, and the clean preview as the message, so names never run into the text.
+     */
+    fun messaging(context: Context, layout: NoticeLayout, avatar: android.graphics.Bitmap?): NotificationCompat.Builder {
+        val me = androidx.core.app.Person.Builder().setName("You").build()
+        val sender = androidx.core.app.Person.Builder().setName(layout.sender)
+            .apply { if (avatar != null) setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(avatar)) }.build()
+        val style = NotificationCompat.MessagingStyle(me)
+        style.setGroupConversation(layout.conversation != null)
+        if (layout.conversation != null) style.setConversationTitle(layout.conversation)
+        style.addMessage(NotificationCompat.MessagingStyle.Message(layout.text, System.currentTimeMillis(), sender))
+        return NotificationCompat.Builder(context, DuskApp.CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(layout.conversation?.let { "${layout.sender} · $it" } ?: layout.sender)
+            .setContentText(layout.text)
+            .setStyle(style)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .apply { if (avatar != null) setLargeIcon(avatar) }
+            .setAutoCancel(true)
     }
 
     /** The in-app notice's slot for a conversation, shared with pushes. */

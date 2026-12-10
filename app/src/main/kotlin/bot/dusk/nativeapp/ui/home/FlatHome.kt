@@ -318,7 +318,7 @@ private fun PixelRoomTile(room: Room, state: WorkspaceState, modifier: Modifier,
             .combinedClickable(press, LocalIndication.current, onClick = { haptic(Haptic.TAP); onClick() }, onLongClick = { haptic(Haptic.LONG); menu = true })
             .padding(horizontal = 20.dp, vertical = 18.dp).testTag("tile.room.${room.name}"),
     ) {
-        RoomAvatar(members, 64.dp, avatarModifier.align(Alignment.TopStart))
+        RoomAvatar(members, 64.dp, avatarModifier.align(Alignment.TopStart), working = room.working)
         if (working) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).size(18.dp), color = scheme.onSurface, strokeWidth = 2.dp)
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
             Text(room.title(members), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -347,7 +347,7 @@ private fun BareRoomTile(room: Room, state: WorkspaceState, onClick: () -> Unit)
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-            RoomAvatar(members, 52.dp)
+            RoomAvatar(members, 52.dp, working = room.working)
             if (room.unread) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp).size(11.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape))
         }
         Spacer(Modifier.height(8.dp))
@@ -479,7 +479,7 @@ private fun RowScope.BotLine(bot: Bot, state: WorkspaceState, style: FlatStyle) 
 private fun RowScope.RoomLine(room: Room, state: WorkspaceState, style: FlatStyle) {
     val scheme = MaterialTheme.colorScheme
     val members = room.memberIds.mapNotNull { id -> state.bots.firstOrNull { it.id == id } }
-    RoomAvatar(members, 56.dp)
+    RoomAvatar(members, 56.dp, working = room.working)
     Spacer(Modifier.width(16.dp))
     Column(Modifier.weight(1f)) {
         val at = room.messages?.lastOrNull { !it.hidden }?.at ?: room.createdAt

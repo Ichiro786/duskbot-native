@@ -15,6 +15,7 @@ enum class Act(val label: String) {
     DeleteDown("Delete from here down"),
     Pin("Pin message"),
     Unpin("Unpin message"),
+    Branch("Branch into new chat"),
     Report("Report this reply"),
 }
 
@@ -36,6 +37,7 @@ fun actsFor(message: Message, text: String, botChat: Boolean, lastBotText: Strin
         acts += Act.DeleteDown
     }
     if (online) acts += if (pinnedId == message.id) Act.Unpin else Act.Pin
+    if (online && hasText && (botChat || !message.isUser && message.from != null)) acts += Act.Branch
     if (!message.isUser && hasText) acts += Act.Report
     return acts
 }
@@ -64,3 +66,9 @@ fun reportMail(message: Message, text: String): Triple<String, String, String> =
     "Report a bot reply",
     "This reply from one of my bots seemed harmful or wrong:\n\n${text.take(1_500)}\n\n(Message ${message.id})\n\nWhat was wrong with it:\n",
 )
+
+/** The quote a branched conversation starts with: the message as a markdown quote, cut to [max] characters. */
+fun branchQuote(text: String, max: Int = 600): String {
+    val cut = if (text.length > max) text.take(max).trimEnd() + "…" else text
+    return cut.lines().joinToString("\n") { "> $it" } + "\n\n"
+}

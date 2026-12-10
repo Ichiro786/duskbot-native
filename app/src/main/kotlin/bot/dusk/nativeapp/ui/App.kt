@@ -265,7 +265,10 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         composable(Routes.ROOM) { entry ->
             val roomId = entry.arguments?.getString("roomId") ?: return@composable
             CompositionLocalProvider(LocalScreenScope provides this) {
-                ChatScreen(model, botId = null, roomId = roomId, thread = null, focusMessage = null, onBack = { nav.popBackStack() }, openProfile = {})
+                ChatScreen(
+                    model, botId = null, roomId = roomId, thread = null, focusMessage = null, onBack = { nav.popBackStack() }, openProfile = {},
+                    openBotChat = { id -> nav.navigate(Routes.chat(id)) },
+                )
             }
         }
         composable(Routes.PROFILE) { entry ->

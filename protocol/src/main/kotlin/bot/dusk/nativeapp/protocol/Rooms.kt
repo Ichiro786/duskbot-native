@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.protocol
 
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -65,3 +66,33 @@ fun mentioned(text: String, members: List<Bot>): List<String> {
     }
     return found.sortedBy { it.first }.map { it.second }
 }
+
+/** Every member answering in the active conversation now, earliest first (WireGroup.speakers, else busyBotIds). */
+val Room.speakers: List<String> get() =
+    raw.arr("speakers")?.mapNotNull { (it as? JsonObject)?.str("botId") }?.takeIf { it.isNotEmpty() }
+        ?: raw.arr("busyBotIds")?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }?.takeIf { it.isNotEmpty() }
+        ?: listOfNotNull(raw.str("busyBotId")?.takeIf { it.isNotEmpty() })
+
+/** A member waiting its turn in this room's active conversation, and on whom (WireGroup.queue). */
+data class RoomWait(val botId: String, val running: Boolean, val position: Int?, val waitingFor: String?)
+
+val Room.waits: List<RoomWait> get() = raw.arr("queue")?.mapNotNull { item ->
+    val o = item as? JsonObject ?: return@mapNotNull null
+    if (o.str("threadId")?.let { it != threadId } == true) return@mapNotNull null
+    RoomWait(o.str("botId") ?: return@mapNotNull null, o.str("state") == "running", o.int("position"), o.str("waitingForBotId"))
+}.orEmpty()
+
+/** Members the person stopped in this room ("stop @Bot"), by bot id. */
+val Room.held: Set<String> get() = raw.obj("holds")?.keys.orEmpty()
+
+/** Composer sugar: a leading "/everyone" becomes the "@everyone" mention the workspace routes to every member. */
+fun everyoneCommand(text: String): String {
+    val trimmed = text.trimStart()
+    if (!trimmed.startsWith("/everyone", ignoreCase = true)) return text
+    val rest = trimmed.substring("/everyone".length)
+    if (rest.isNotEmpty() && !rest.first().isWhitespace()) return text
+    return "@everyone" + rest
+}
+
+/** Whether [text] addresses every member with @everyone (shared/person-mention.ts reserves the name). */
+fun mentionsEveryone(text: String): Boolean = Regex("(^|\\s)@everyone(?=$|[\\s.,!?;:])", RegexOption.IGNORE_CASE).containsMatchIn(text)

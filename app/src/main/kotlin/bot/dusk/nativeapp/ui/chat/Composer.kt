@@ -81,6 +81,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.rounded.Groups
+import bot.dusk.nativeapp.protocol.everyoneCommand
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -834,7 +836,7 @@ fun Composer(
             val full = composeMessage(text, kept.images, kept.files)
             workspace.act { it.edit(botId, threadId, editing.id, full) }
         } else {
-            val outgoing = state.outgoing()
+            val outgoing = if (roomId != null) everyoneCommand(state.outgoing()) else state.outgoing()
             workspace.send(
                 botId, roomId, threadId, outgoing, state.replyTo?.id,
                 mentions = if (roomId != null) mentioned(outgoing, members) else emptyList(),
@@ -848,10 +850,11 @@ fun Composer(
 
     val query = if (roomId != null) state.mentionQuery() else null
     val matches = query?.let { q -> members.filter { it.name.startsWith(q, ignoreCase = true) || it.name.contains(" $q", ignoreCase = true) } }.orEmpty()
+    val everyone = query != null && members.size > 1 && "everyone".startsWith(query, ignoreCase = true)
     Column(modifier) {
         if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
-        AnimatedVisibility(matches.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            MentionChips(matches) { state.completeMention(it.name); focus.requestFocus() }
+        AnimatedVisibility(matches.isNotEmpty() || everyone, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            MentionChips(matches, everyone, onEveryone = { state.completeMention("everyone"); focus.requestFocus() }) { state.completeMention(it.name); focus.requestFocus() }
         }
         ComposerBar(
             state = state,
@@ -893,13 +896,24 @@ fun Composer(
 }
 
 @Composable
-private fun MentionChips(bots: List<Bot>, onPick: (Bot) -> Unit) {
+private fun MentionChips(bots: List<Bot>, everyone: Boolean, onEveryone: () -> Unit, onPick: (Bot) -> Unit) {
     val haptic = rememberHaptic()
     LazyRow(
         contentPadding = PaddingValues(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("mention.list"),
     ) {
+        if (everyone) item(key = "@everyone") {
+            Row(
+                Modifier.clip(CircleShape).glass(CircleShape, style = LocalDusk.current.chat).clickable(role = Role.Button) { haptic(Haptic.TAP); onEveryone() }
+                    .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp).testTag("mention.everyone"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Groups, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("@everyone", style = MaterialTheme.typography.labelLarge)
+            }
+        }
         items(bots, key = { it.id }) { bot ->
             Row(
                 Modifier.clip(CircleShape).glass(CircleShape, style = LocalDusk.current.chat).clickable(role = Role.Button) { haptic(Haptic.TAP); onPick(bot) }

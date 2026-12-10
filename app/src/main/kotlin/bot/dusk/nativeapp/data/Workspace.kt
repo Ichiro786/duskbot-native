@@ -133,6 +133,8 @@ data class Notice(
     val botColor: String? = null,
     val botBody: String? = null,
     val avatarUrl: String? = null,
+    val botName: String? = null,
+    val roomName: String? = null,
 )
 
 /**
@@ -619,6 +621,8 @@ class Workspace(
                     botColor = bot?.tint,
                     botBody = bot?.body,
                     avatarUrl = n.str("avatarUrl") ?: bot?.avatarUrl,
+                    botName = n.str("botName") ?: bot?.name,
+                    roomName = roomId?.let { id -> _state.value.rooms.firstOrNull { it.id == id }?.name },
                 ))
             }
             is Frame.PowerOff -> poweredOff = true
@@ -835,6 +839,14 @@ class Workspace(
         streamGuard.onThreadLoaded(threadId, page.messages, isWorking = threadId in _state.value.working)
         _streaming.value = streamGuard.liveSnapshot()
         _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }) }
+    }
+
+    /** Branches into a fresh conversation with [botId]; answers its thread, or null when the workspace refused. */
+    suspend fun branch(botId: String): String? {
+        val client = client ?: return null
+        val bot = runCatching { client.newTask(botId) }.getOrNull() ?: return null
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) bot else it }) }
+        return bot.threadId
     }
 
     fun newTask(botId: String) = act { client ->

@@ -217,6 +217,9 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
         SectionLabel("Look")
         BodyChoices(bot.body, bot.tint) { patch { put("mascotBody", it) } }
 
+        SectionLabel("Notifications on this phone")
+        NotifyRuleChoices(bot.id)
+
         SectionLabel("Approvals")
         val mode = bot.approvalMode ?: "full"
         val choices = APPROVAL + listOfNotNull(if (APPROVAL.none { it.first == mode }) mode to mode.replaceFirstChar { it.uppercase() } else null)
@@ -474,5 +477,32 @@ fun CreateBotScreen(model: AppModel, onBack: () -> Unit, created: (String) -> Un
             if (busy) LoadingIndicator(Modifier.size(20.dp)) else Text("Create ${name.trim().ifBlank { "bot" }}")
         }
         Spacer(Modifier.height(32.dp))
+    }
+}
+
+
+/** All, only @mentions and asks, or muted: this phone's notification rule for one bot. */
+@Composable
+private fun NotifyRuleChoices(botId: String) {
+    val rule = bot.dusk.nativeapp.data.NoticeRules[botId]
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("notify.rules"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        bot.dusk.nativeapp.data.NotifyRule.entries.forEach { choice ->
+            val chosen = choice == rule
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                    .background(if (chosen) scheme.secondaryContainer else scheme.surfaceContainer)
+                    .clickable(role = Role.RadioButton) { bot.dusk.nativeapp.data.NoticeRules.set(botId, choice) }
+                    .semantics { this.selected = chosen }
+                    .padding(vertical = 12.dp, horizontal = 8.dp).testTag("notify.${choice.name}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    when (choice) { bot.dusk.nativeapp.data.NotifyRule.All -> "All"; bot.dusk.nativeapp.data.NotifyRule.Mentions -> "@mentions"; bot.dusk.nativeapp.data.NotifyRule.Muted -> "Muted" },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (chosen) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
