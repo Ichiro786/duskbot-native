@@ -113,6 +113,7 @@ import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.glass
 import bot.dusk.nativeapp.ui.theme.mix
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
 fun Bot.mood(state: WorkspaceState): Mood = when {
@@ -147,7 +148,7 @@ fun HomeScreen(
     }
     val state by ws.state.collectAsStateWithLifecycle()
     val preset = LocalDusk.current.home
-    val haze = LocalHaze.current
+    val haze = remember { HazeState() }
     val placeId = ws.saved.place.id
     val layout by remember(placeId) { model.homeLayout(placeId) }.collectAsStateWithLifecycle(HomeLayout())
     val lists = remember(state.bots, state.rooms, layout) { homeLists(state, layout) }
@@ -170,7 +171,8 @@ fun HomeScreen(
     val stop = { home.reordering = null }
     val context = LocalContext.current
     val shortcutBots = lists.pinned.mapNotNull { (it as? ChatEntry.OfBot)?.bot }
-    LaunchedEffect(placeId, shortcutBots.map { it.id to it.name }) { publishShortcuts(context, shortcutBots) }
+    val appContext = context.applicationContext
+    LaunchedEffect(placeId, shortcutBots.map { it.id to it.name }) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { publishShortcuts(appContext, shortcutBots) } }
     val open: (Bot) -> Unit = { bot -> openBot(bot.id) }
     val placeList = places?.places?.map { it.place.id to it.shown }.orEmpty()
     val scope = rememberCoroutineScope()
@@ -179,16 +181,16 @@ fun HomeScreen(
     val tonal = preset == Preset.Tonal
     val ground = if (tonal && !LocalDusk.current.dark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background
 
-    CompositionLocalProvider(LocalHome provides home) {
+    CompositionLocalProvider(LocalHome provides home, LocalHaze provides haze) {
     Box(Modifier.fillMaxSize().background(ground).testTag("home")) {
         LazyColumn(
-            Modifier.fillMaxSize().let { if (haze != null) it.hazeSource(haze) else it },
+            Modifier.fillMaxSize().hazeSource(haze),
             contentPadding = PaddingValues(
                 top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
                 bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp,
             ),
         ) {
-            item {
+            item(key = "header") {
                 if (tonal) TonalHeader(ws.saved.shown, state.link, placeList, ws.saved.place.id, account.photo, model::switchTo, addPlace, openSettings, createBot)
                 else FlatHeader(
                     if (preset == Preset.Ink) FlatStyle.Ink else FlatStyle.Pixel,
@@ -308,11 +310,11 @@ fun PlaceMenu(expanded: Boolean, places: List<Pair<String, String>>, active: Str
 
 @Composable
 fun BotMenu(bot: Bot, expanded: Boolean, onDismiss: () -> Unit) {
-    val workspace by LocalModel.current.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return
+    val model = LocalModel.current
     val home = LocalHome.current
     val context = LocalContext.current
     GlassDropdown(expanded, onDismiss, tag = "home.bot.menu") {
+        val ws = model.workspace.value ?: return@GlassDropdown emptyList()
         listOfNotNull(
             MenuAction(if (bot.pinned) "Unpin" else "Pin to the top", Icons.Rounded.PushPin, "home.bot.pin") {
                 ws.patchBot(bot.id, buildJsonObject { put("pinned", JsonPrimitive(!bot.pinned)) })
@@ -348,11 +350,11 @@ fun Room.title(members: List<Bot>): String = name.ifBlank { members.joinToString
 /** A room's hold menu. Its pin is this phone's own: the workspace keeps no pins for rooms. */
 @Composable
 fun RoomMenu(room: Room, expanded: Boolean, onDismiss: () -> Unit) {
-    val workspace by LocalModel.current.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return
+    val model = LocalModel.current
     val home = LocalHome.current
     val pinned = room.id in home.pinnedRooms
     GlassDropdown(expanded, onDismiss, tag = "home.room.menu") {
+        val ws = model.workspace.value ?: return@GlassDropdown emptyList()
         listOfNotNull(
             MenuAction(if (pinned) "Unpin" else "Pin to the top", Icons.Rounded.PushPin, "home.room.pin") { home.pinRoom(room.id, !pinned) },
             if (room.unread) MenuAction("Mark as read", Icons.Rounded.MarkChatRead, "home.room.read") { ws.act { it.markRead(null, room.id, room.threadId) } } else null,

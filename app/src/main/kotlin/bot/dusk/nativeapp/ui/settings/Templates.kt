@@ -109,7 +109,7 @@ fun TemplatesScreen(
     val snackbar = LocalSnackbar.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
-    fun toast(msg: String) { scope.launch { toast(msg) } }
+    fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 
     var tab by remember { mutableIntStateOf(0) } // 0=Explore, 1=Organization, 2=Import
     var query by remember { mutableStateOf("") }

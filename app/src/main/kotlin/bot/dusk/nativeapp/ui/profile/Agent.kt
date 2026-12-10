@@ -69,7 +69,9 @@ import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Instance
+import bot.dusk.nativeapp.protocol.ModelCatalog
 import bot.dusk.nativeapp.protocol.ModelSelection
+import bot.dusk.nativeapp.protocol.ReasoningControl
 import bot.dusk.nativeapp.protocol.Skill
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.cwdPath
@@ -190,50 +192,60 @@ private fun ModelPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("agent.model")) {
         GlassTopBar("Model", onBack, subtitle = bot.name)
         Loaded(load, retry) { instances: List<Instance> ->
-            val sorted = instances.sortedByDescending { it.available }
+            val catalog = remember(instances, chosen.instanceId) { ModelCatalog.filter(instances, chosen.instanceId) }
+            val ready = catalog.ready
             LazyColumn(Modifier.fillMaxSize().testTag("model.list")) {
-                val current = sorted.firstOrNull { it.id == chosen.instanceId }
-                val option = current?.models?.firstOrNull { it.id == chosen.model }
-                val efforts = option?.efforts?.ifEmpty { null } ?: current?.efforts.orEmpty()
-                if (efforts.isNotEmpty()) item(key = "thinking") { Column {
+                val current = ready.firstOrNull { it.id == chosen.instanceId } ?: catalog.selectedIssue
+                val reasoning = ModelCatalog.reasoningFor(current, chosen.model, chosen)
+                if (reasoning != null) item(key = "thinking") { Column {
                     SectionLabel("Thinking")
                     FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        (listOf<String?>(null) + efforts).forEach { level ->
-                            FilterChip(
-                                selected = chosen.effort == level, onClick = { if (chosen.effort != level) save(chosen.copy(effort = level)) },
-                                label = { Text(level?.replaceFirstChar { it.uppercase() } ?: "Default") },
-                                modifier = Modifier.testTag("effort.${level ?: "default"}"),
-                            )
+                        when (reasoning) {
+                            is ReasoningControl.Effort -> (listOf<String?>(null) + reasoning.levels).forEach { level ->
+                                FilterChip(
+                                    selected = chosen.effort == level,
+                                    onClick = { if (chosen.effort != level) save(chosen.copy(effort = level, variant = null)) },
+                                    label = { Text(ModelCatalog.shortReasoningLabel(level) ?: "Default") },
+                                    modifier = Modifier.testTag("effort.${level ?: "default"}"),
+                                )
+                            }
+                            is ReasoningControl.Variant -> (listOf<String?>(null) + reasoning.variants.map { it.id }).forEach { variantId ->
+                                FilterChip(
+                                    selected = chosen.variant == variantId,
+                                    onClick = { if (chosen.variant != variantId) save(chosen.copy(variant = variantId, effort = null)) },
+                                    label = { Text(ModelCatalog.shortReasoningLabel(variantId, reasoning.variants) ?: "Default") },
+                                    modifier = Modifier.testTag("effort.${variantId ?: "default"}"),
+                                )
+                            }
                         }
                     }
                 } }
-                sorted.forEach { instance ->
+                ready.forEach { instance ->
                     item(key = "i.${instance.id}") { Column {
                         SectionLabel(instance.name)
-                        if (!instance.available) Text(
-                            instance.reason ?: "Not ready on the computer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                        )
+                        instance.accountSubtitle?.let { sub ->
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
+                        }
                     } }
                     items(instance.models, key = { "m.${instance.id}.${it.id}" }) { m ->
                         val selected = chosen.instanceId == instance.id && chosen.model == m.id
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp))
                                 .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                                .selectable(selected, enabled = instance.available, role = Role.RadioButton) { if (!selected) save(ModelSelection(instance.id, m.id, null)) }
+                                .selectable(selected, role = Role.RadioButton) { if (!selected) save(ModelCatalog.selectModel(chosen, instance, m)) }
                                 .padding(horizontal = 16.dp, vertical = 14.dp)
                                 .testTag("model.${m.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(m.label, style = MaterialTheme.typography.bodyLarge, color = if (instance.available) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(m.label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
                                 m.provider?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                             if (selected) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
-                if (sorted.isEmpty()) item { Empty("No engines yet", "Add an AI engine on the computer, then choose it here.", Modifier.fillMaxWidth()) }
+                if (ready.isEmpty()) item { Empty("No installed providers ready", "Connect or sign in to an AI provider in Settings, then choose it here.", Modifier.fillMaxWidth()) }
                 item { Spacer(Modifier.height(32.dp)) }
             }
         }

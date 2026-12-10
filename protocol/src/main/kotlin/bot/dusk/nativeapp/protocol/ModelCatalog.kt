@@ -1,0 +1,124 @@
+package bot.dusk.nativeapp.protocol
+
+/** Reasoning / thinking control backed by either provider effort levels or ACP/Antigravity model variants. */
+sealed interface ReasoningControl {
+    data class Effort(val levels: List<String>, val current: String?) : ReasoningControl
+    data class Variant(val variants: List<ModelVariant>, val current: String?) : ReasoningControl
+}
+
+/**
+ * Filtered view of `/api/instances` for the active model picker.
+ *
+ * Only installed, configured, authenticated, and available engines with at least one usable model appear in [ready].
+ * Uninstalled or unconfigured engines belong in Settings -> Providers, not the active model picker.
+ * If the bot's currently selected engine is temporarily unavailable or has a problem, [selectedIssue] surfaces that
+ * status without polluting the active model list with catalog entries.
+ */
+data class FilteredModelCatalog(
+    val ready: List<Instance>,
+    val selectedIssue: Instance? = null,
+    val totalReturned: Int = 0,
+)
+
+object ModelCatalog {
+    private val EFFORT_LABELS = mapOf(
+        "none" to "Off",
+        "min" to "Min",
+        "minimal" to "Min",
+        "low" to "Low",
+        "medium" to "Med",
+        "med" to "Med",
+        "high" to "High",
+        "xhigh" to "XHigh",
+        "max" to "Max",
+        "ultra" to "Ultra",
+    )
+
+    /** True when this engine is installed, configured, authenticated, available, and exposes usable models. */
+    fun isInstalledAndReady(instance: Instance): Boolean {
+        if (instance.unknownDriver || instance.found) return false
+        if (!instance.available) return false
+        if (instance.authenticated == false && !instance.freeFallback && instance.models.none { it.custom }) return false
+        return instance.usableModels.isNotEmpty()
+    }
+
+    /** Filters `/api/instances` to installed & ready engines, plus optional status for a currently-selected engine with an issue. */
+    fun filter(instances: List<Instance>, selectedInstanceId: String? = null): FilteredModelCatalog {
+        val ready = instances
+            .filter(::isInstalledAndReady)
+            .map { it.copy(models = it.usableModels) }
+        val selectedIssue = selectedInstanceId?.let { selId ->
+            if (ready.any { it.id == selId }) null
+            else instances.firstOrNull { it.id == selId && !it.unknownDriver && !it.found }
+        }
+        return FilteredModelCatalog(ready = ready, selectedIssue = selectedIssue, totalReturned = instances.size)
+    }
+
+    /**
+     * Resolves the reasoning control for [modelId] on [instance], matching `src/components/model-picker-reasoning.ts`.
+     * Supports both effort-based engines (Codex, Claude, Grok, etc.) and variant-based engines (Antigravity / ACP).
+     */
+    fun reasoningFor(
+        instance: Instance?,
+        modelId: String?,
+        selection: ModelSelection,
+        sessionVariants: List<ModelVariant>? = null,
+    ): ReasoningControl? {
+        if (instance == null || modelId == null) return null
+        val option = instance.models.firstOrNull { it.id == modelId }
+        val variants = sessionVariants?.takeIf { it.isNotEmpty() } ?: option?.variants.orEmpty()
+        if (instance.modelVariants || variants.isNotEmpty()) {
+            if (variants.isNotEmpty() || selection.variant != null) {
+                return ReasoningControl.Variant(variants, selection.variant)
+            }
+            return null
+        }
+        val efforts = if (instance.effortByModel) {
+            option?.efforts.orEmpty()
+        } else {
+            option?.efforts?.ifEmpty { null } ?: instance.efforts
+        }
+        if (efforts.isNotEmpty()) {
+            return ReasoningControl.Effort(efforts, selection.effort)
+        }
+        return null
+    }
+
+    /** Builds the next [ModelSelection] when switching to [option] on [instance], preserving compatible reasoning. */
+    fun selectModel(
+        current: ModelSelection,
+        instance: Instance,
+        option: ModelOption,
+        sessionVariants: List<ModelVariant>? = null,
+    ): ModelSelection {
+        val variants = sessionVariants?.takeIf { it.isNotEmpty() } ?: option.variants
+        if (instance.modelVariants || variants.isNotEmpty()) {
+            val keepVariant = current.variant?.takeIf { id -> variants.any { it.id == id } }
+            return ModelSelection(instanceId = instance.id, model = option.id, effort = null, variant = keepVariant)
+        }
+        val efforts = if (instance.effortByModel) option.efforts else option.efforts.ifEmpty { instance.efforts }
+        val keepEffort = current.effort?.takeIf { it in efforts }
+        return ModelSelection(instanceId = instance.id, model = option.id, effort = keepEffort, variant = null)
+    }
+
+    /** Compact label for an effort level or variant id (e.g. `medium` -> `Med`, `xhigh` -> `XHigh`). */
+    fun shortReasoningLabel(levelOrId: String?, variants: List<ModelVariant> = emptyList()): String? {
+        if (levelOrId.isNullOrBlank()) return null
+        variants.firstOrNull { it.id == levelOrId }?.let { v ->
+            return EFFORT_LABELS[v.id.lowercase()] ?: EFFORT_LABELS[v.label.lowercase()] ?: v.label
+        }
+        return EFFORT_LABELS[levelOrId.lowercase()] ?: levelOrId.replaceFirstChar { it.uppercase() }
+    }
+
+    /** Human-readable status reason for an unavailable or warning-state engine. */
+    fun issueSummary(instance: Instance): String {
+        instance.aiTestError?.takeIf { it.isNotBlank() }?.let { return it }
+        instance.modelsProblem?.takeIf { it.isNotBlank() }?.let { return it }
+        instance.warningMessage?.takeIf { it.isNotBlank() }?.let { return it }
+        instance.reason?.takeIf { it.isNotBlank() }?.let { return it }
+        if (instance.authenticated == false) return "Sign in required on the computer"
+        if (!instance.available) return "Provider unavailable"
+        if (instance.usableModels.isEmpty()) return "No available models"
+        return "Check provider settings"
+    }
+}

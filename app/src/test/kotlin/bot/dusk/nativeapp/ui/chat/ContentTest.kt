@@ -1,6 +1,11 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.protocol.Message
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContentTest {
@@ -49,5 +54,28 @@ class ContentTest {
         assertEquals("&lt;", decodeAttribute("&amp;lt;"))
         assertEquals("a\tb\nc", decodeAttribute("a&#9;b&#10;c"))
         assertEquals("&amp;lt;", encodeAttribute("&lt;"))
+    }
+
+    private fun msg(id: String, text: String, role: String = "bot", at: Long = 1_000L, replyToId: String? = null) = Message.from(buildJsonObject {
+        put("id", id); put("text", text); put("role", role); put("kind", "text"); put("at", at)
+        if (replyToId != null) put("replyToId", replyToId)
+    })!!
+
+    @Test
+    fun quotedReplyUsesIndexedMapLookup() {
+        val target = msg("m1", "**Hello** world", role = "bot", at = 1_000L)
+        val reply = msg("m2", "Follow up", role = "user", at = 2_000L, replyToId = "m1")
+        val missing = msg("m3", "Orphan", role = "user", at = 3_000L, replyToId = "gone")
+        val list = listOf(target, reply, missing)
+        val byId = list.associateBy { it.id }
+
+        val resolved = quotedReply(reply, list, botName = "Dusk", byId = byId)!!
+        assertTrue(resolved.found)
+        assertEquals("Dusk", resolved.author)
+        assertEquals("Hello world", resolved.snippet)
+
+        val fallback = quotedReply(missing, list, botName = "Dusk", byId = byId)!!
+        assertFalse(fallback.found)
+        assertEquals("Original message unavailable", fallback.snippet)
     }
 }

@@ -155,6 +155,7 @@ import bot.dusk.nativeapp.ui.theme.BotColors
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.LocalLiveBackdrop
 import bot.dusk.nativeapp.ui.theme.glass
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -222,11 +223,11 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
     val density = LocalDensity.current
     var topPx by remember { mutableIntStateOf(0) }
     var bottomPx by remember { mutableIntStateOf(0) }
-    val haze = LocalHaze.current
+    val haze = remember { HazeState() }
 
-    CompositionLocalProvider(LocalLiveBackdrop provides true) {
+    CompositionLocalProvider(LocalLiveBackdrop provides true, LocalHaze provides haze) {
         Box(Modifier.fillMaxSize().background(Color.Black).testTag("browser")) {
-            Box(Modifier.fillMaxSize().let { if (haze != null) it.hazeSource(haze) else it }) {
+            Box(Modifier.fillMaxSize().hazeSource(haze)) {
                 val top = with(density) { (if (fullscreen) 0 else topPx).toDp() }
                 val bottom = with(density) { (if (fullscreen && !typing) 0 else bottomPx).toDp() }
                 Screen(view, session, haptic, Modifier.padding(top = top, bottom = bottom))
@@ -372,8 +373,9 @@ private fun TopBar(name: String, view: LiveView, session: BrowserSession, onBack
         }
         if (!editing) {
             BarIcon(Icons.Rounded.Fullscreen, "Full screen", fullscreen, Modifier.testTag("browser.fullscreen"))
+            val haze = LocalHaze.current
             BarIcon(Icons.Rounded.MoreVert, "Browser menu", {
-                menus.show(menuAt, browserMenu(view, session, landscape, rotate), tag = "browser.menu.sheet")
+                menus.show(menuAt, browserMenu(view, session, landscape, rotate), tag = "browser.menu.sheet", haze = haze)
             }, Modifier.menuAnchor { menuAt = it }.testTag("browser.menu"))
         }
     }

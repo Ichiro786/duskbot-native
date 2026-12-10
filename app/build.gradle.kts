@@ -15,7 +15,7 @@ android {
         targetSdk = 36
         // Workflow numbers restart in the standalone repository. Stay above prior debug APKs.
         versionCode = providers.gradleProperty("duskVersionCode").orNull?.toInt()
-            ?: (1000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
+            ?: (1100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
         versionName = "0.4.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -71,6 +71,10 @@ android {
         unitTests.isReturnDefaultValues = true
         animationsDisabled = true
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
 }
 
 kotlin {

@@ -73,12 +73,20 @@ object Avatars {
 
 private class Parsed(val grid: Int, val body: Path, val eyes: Path)
 
+private object SpritePathCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<Pair<String, Mood>, Parsed>()
+    fun get(body: String?, mood: Mood): Parsed {
+        val key = (body ?: AvatarData.DEFAULT_BODY) to mood
+        return cache.getOrPut(key) {
+            val still = Avatars.still(key.first, key.second)
+            Parsed(still.grid, PathParser().parsePathString(still.body).toPath(), PathParser().parsePathString(still.eyes).toPath())
+        }
+    }
+}
+
 @Composable
 fun PixelSprite(body: String?, color: Color, modifier: Modifier = Modifier, mood: Mood = Mood.Idle, eyes: Color = Color.White) {
-    val parsed = remember(body, mood) {
-        val still = Avatars.still(body ?: AvatarData.DEFAULT_BODY, mood)
-        Parsed(still.grid, PathParser().parsePathString(still.body).toPath(), PathParser().parsePathString(still.eyes).toPath())
-    }
+    val parsed = remember(body, mood) { SpritePathCache.get(body, mood) }
     Canvas(modifier) {
         val unit = size.minDimension / parsed.grid
         val offset = (size.width - unit * parsed.grid) / 2

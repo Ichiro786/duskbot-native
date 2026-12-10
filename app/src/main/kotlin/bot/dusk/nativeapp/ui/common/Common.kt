@@ -62,9 +62,11 @@ import bot.dusk.nativeapp.protocol.WakeStage
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.glass
 import kotlinx.coroutines.delay
-import java.text.DateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 @Composable
 fun rememberHaptic(): (Int) -> Unit {
@@ -248,18 +250,24 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 val contentPadding = PaddingValues(bottom = 24.dp)
 
+private val TIME_FMT = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val DAY_FMT = DateTimeFormatter.ofPattern("EEE")
+private val DATE_FMT = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+
 fun whenText(at: Long, now: Long = System.currentTimeMillis()): String {
     if (at <= 0) return ""
     val diff = now - at
     if (diff < 60_000) return "now"
     if (diff < 3_600_000) return "${diff / 60_000}m"
-    val then = Calendar.getInstance().apply { timeInMillis = at }
-    val today = Calendar.getInstance().apply { timeInMillis = now }
-    if (then.get(Calendar.YEAR) == today.get(Calendar.YEAR) && then.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)) {
-        return DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+    val zone = ZoneId.systemDefault()
+    val thenDate = Instant.ofEpochMilli(at).atZone(zone)
+    val todayDate = Instant.ofEpochMilli(now).atZone(zone)
+    val locale = Locale.getDefault()
+    if (thenDate.year == todayDate.year && thenDate.dayOfYear == todayDate.dayOfYear) {
+        return TIME_FMT.withLocale(locale).format(thenDate)
     }
-    if (diff < 7 * 86_400_000L) return java.text.SimpleDateFormat("EEE", java.util.Locale.getDefault()).format(Date(at))
-    return DateFormat.getDateInstance(DateFormat.SHORT).format(Date(at))
+    if (diff < 7 * 86_400_000L) return DAY_FMT.withLocale(locale).format(thenDate)
+    return DATE_FMT.withLocale(locale).format(thenDate)
 }
 
 /** Springs the element down a little while [source] is pressed, and back when released. */

@@ -114,6 +114,94 @@ object BotDuplicate {
     }
 }
 
+/** Upload MIME sniffing and endpoint routing matching `server/attachments.ts` and `server/routes/threads.ts`. */
+object UploadMedia {
+    const val IMAGE_ATTACHMENT_MAX_BYTES: Long = 10L * 1024 * 1024
+    const val FILE_UPLOAD_MAX_BYTES: Long = 50L * 1024 * 1024
+    val DIRECT_IMAGE_MIMES: Set<String> = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+    private val HEIF_BRANDS = setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1")
+
+    private val EXT_MIMES = mapOf(
+        "png" to "image/png",
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "gif" to "image/gif",
+        "webp" to "image/webp",
+        "heic" to "image/heic",
+        "heif" to "image/heif",
+        "avif" to "image/avif",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "md" to "text/markdown",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "mp3" to "audio/mpeg",
+        "wav" to "audio/wav",
+        "m4a" to "audio/mp4",
+        "mp4" to "video/mp4",
+        "zip" to "application/zip",
+    )
+
+    data class UploadPlan(
+        val endpoint: String,
+        val mime: String,
+        val isImageAttachment: Boolean,
+        val fileName: String,
+    )
+
+    /** Sniffs common image formats from leading magic bytes so missing/wildcard MIME types from OEM pickers still upload. */
+    fun sniffImageMime(bytes: ByteArray): String? {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() && bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+        ) return "image/png"
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        ) return "image/jpeg"
+        if (bytes.size >= 6 &&
+            bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte() &&
+            (bytes[4] == 0x37.toByte() || bytes[4] == 0x39.toByte()) && bytes[5] == 0x61.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) return "image/webp"
+        if (bytes.size >= 12 &&
+            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() && bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+        ) {
+            val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase()
+            if (brand in HEIF_BRANDS) return "image/heic"
+            if (brand == "avif" || brand == "avis") return "image/avif"
+        }
+        return null
+    }
+
+    /** Resolves an accurate MIME type from magic bytes, declared ContentResolver MIME, or filename extension. */
+    fun normalizeMime(declaredMime: String?, fileName: String, bytes: ByteArray): String {
+        sniffImageMime(bytes)?.let { return it }
+        val clean = declaredMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (clean == "image/jpg") return "image/jpeg"
+        if (clean.isNotEmpty() && clean != "application/octet-stream" && !clean.endsWith("/*")) return clean
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        EXT_MIMES[ext]?.let { return it }
+        return if (clean.isNotEmpty() && !clean.endsWith("/*")) clean else "application/octet-stream"
+    }
+
+    private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    fun plan(name: String, declaredMime: String?, bytes: ByteArray, uploadId: String): UploadPlan {
+        val safeName = name.ifBlank { "attachment" }
+        val mime = normalizeMime(declaredMime, safeName, bytes)
+        val directImage = mime in DIRECT_IMAGE_MIMES && bytes.size.toLong() <= IMAGE_ATTACHMENT_MAX_BYTES
+        val endpoint = if (directImage) {
+            "/api/attachments?uploadId=${enc(uploadId)}"
+        } else {
+            "/api/files?name=${enc(safeName)}&uploadId=${enc(uploadId)}"
+        }
+        return UploadPlan(endpoint = endpoint, mime = mime, isImageAttachment = directImage, fileName = safeName)
+    }
+}
+
 /** The workspace's HTTP API (server/routes) over whichever route the phone reached it by. */
 class WorkspaceClient(val transport: Transport) {
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -221,13 +309,16 @@ class WorkspaceClient(val transport: Transport) {
     suspend fun instances(): List<Instance> =
         obj("GET", "/api/instances").arr("instances")?.mapNotNull { (it as? JsonObject)?.let(Instance::from) }.orEmpty()
 
-    /** The model for this conversation and, as the desktop picker saves it, the bot's own from now on. */
-    suspend fun setModel(botId: String, threadId: String, selection: ModelSelection) {
+    /** The model for this conversation and, when [updateBotDefault] is true, the bot's default going forward. */
+    suspend fun setModel(botId: String, threadId: String, selection: ModelSelection, updateBotDefault: Boolean = true) {
         request("PATCH", "/api/bots/$botId/tasks/${enc(threadId)}", buildJsonObject {
             put("modelSelection", buildJsonObject {
-                selection.instanceId?.let { put("instanceId", it) }; selection.model?.let { put("model", it) }; selection.effort?.let { put("effort", it) }
+                selection.instanceId?.let { put("instanceId", it) }
+                selection.model?.let { put("model", it) }
+                selection.effort?.let { put("effort", it) }
+                selection.variant?.let { put("variant", it) }
             })
-            put("updateBotDefault", true)
+            put("updateBotDefault", updateBotDefault)
         })
     }
 
@@ -472,17 +563,20 @@ class WorkspaceClient(val transport: Transport) {
         return OlderPage(o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }.orEmpty(), o.bool("hasMore") == true)
     }
 
-    /** Images go to `/api/attachments`, other files to `/api/files` (src/lib/composer-attachments.ts). */
+    /**
+     * Sniffs magic bytes and routes direct PNG/JPEG/GIF/WEBP <= 10 MB to `/api/attachments`;
+     * HEIC/HEIF, larger images, and non-image documents go to `/api/files` (server/routes/threads.ts, server/attachments.ts).
+     */
     suspend fun upload(name: String, mime: String, bytes: ByteArray): Uploaded = withContext(Dispatchers.IO) {
-        val image = mime.startsWith("image/") && mime != "image/svg+xml"
         val uploadId = UUID.randomUUID().toString()
-        val path = if (image) "/api/attachments?uploadId=$uploadId" else "/api/files?name=${enc(name)}&uploadId=$uploadId"
-        transport.call("POST", path, mapOf("Content-Type" to mime), bytes, timeoutMs = 120_000).use { reply ->
+        val plan = UploadMedia.plan(name, mime, bytes, uploadId)
+        transport.call("POST", plan.endpoint, mapOf("Content-Type" to plan.mime), bytes, timeoutMs = 120_000).use { reply ->
             val answer = reply.json() as? JsonObject
             if (!reply.ok || answer == null) throw HttpError(reply.status, answer)
             val saved = answer.str("path") ?: throw HttpError(reply.status, answer)
             val savedMime = answer.str("mime")
-            Uploaded(saved, answer.str("name") ?: name, answer.long("bytes") ?: bytes.size.toLong(), savedMime, image || savedMime?.startsWith("image/") == true)
+            val isImage = plan.isImageAttachment || (savedMime?.startsWith("image/") == true && savedMime != "image/svg+xml")
+            Uploaded(saved, answer.str("name") ?: plan.fileName, answer.long("bytes") ?: bytes.size.toLong(), savedMime ?: plan.mime, isImage)
         }
     }
 

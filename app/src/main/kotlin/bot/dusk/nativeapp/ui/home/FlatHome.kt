@@ -41,8 +41,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
-import androidx.compose.material3.carousel.rememberCarouselState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.util.lerp
+import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -171,41 +182,104 @@ private fun Label(text: String) {
     Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp))
 }
 
+/**
+ * Normalized signed offset (-1f..1f) of [index] relative to the carousel's leading snap anchor.
+ * Read strictly inside render-phase `graphicsLayer` blocks so horizontal scrolling causes zero recomposition.
+ */
+private fun LazyListState.carouselSignedOffset(index: Int): Float {
+    val info = layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return 1f
+    val span = (item.size + info.mainAxisItemSpacing).coerceAtLeast(1).toFloat()
+    return ((item.offset - info.beforeContentPadding).toFloat() / span).coerceIn(-1.25f, 1.25f)
+}
+
 @Composable
 private fun PixelCarousel(pinned: List<ChatEntry>, state: WorkspaceState, open: (Bot) -> Unit, openRoom: (Room) -> Unit) {
-    val carousel = rememberCarouselState { pinned.size }
-    HorizontalMultiBrowseCarousel(
-        state = carousel,
-        preferredItemWidth = 220.dp,
-        itemSpacing = 10.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        modifier = Modifier.fillMaxWidth().height(196.dp).padding(top = 12.dp).testTag("home.carousel"),
-    ) { index ->
-        when (val entry = pinned[index]) {
-            is ChatEntry.OfBot -> PixelTile(entry.bot, state, Modifier.maskClip(RoundedCornerShape(32.dp))) { open(entry.bot) }
-            is ChatEntry.OfRoom -> PixelRoomTile(entry.room, state, Modifier.maskClip(RoundedCornerShape(32.dp))) { openRoom(entry.room) }
+    val listState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(lazyListState = listState, snapPosition = SnapPosition.Start)
+    val still = LocalDusk.current.reducedMotion
+    val bg = MaterialTheme.colorScheme.background
+    val cardShape = RoundedCornerShape(32.dp)
+
+    Box(
+        Modifier.fillMaxWidth().height(200.dp).padding(top = 12.dp)
+            .drawWithContent {
+                drawContent()
+                val fadeW = 22.dp.toPx()
+                if (listState.canScrollBackward) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(listOf(bg, Color.Transparent), startX = 0f, endX = fadeW),
+                        topLeft = Offset.Zero,
+                        size = Size(fadeW, size.height),
+                    )
+                }
+                if (listState.canScrollForward) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(listOf(Color.Transparent, bg), startX = size.width - fadeW, endX = size.width),
+                        topLeft = Offset(size.width - fadeW, 0f),
+                        size = Size(fadeW, size.height),
+                    )
+                }
+            },
+    ) {
+        LazyRow(
+            state = listState,
+            flingBehavior = fling,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().testTag("home.carousel"),
+        ) {
+            itemsIndexed(pinned, key = { _, entry -> entry.key }) { index, entry ->
+                val cardModifier = Modifier
+                    .width(228.dp)
+                    .height(188.dp)
+                    .graphicsLayer {
+                        if (!still) {
+                            val dist = abs(listState.carouselSignedOffset(index)).coerceIn(0f, 1f)
+                            val scale = lerp(1f, 0.945f, dist)
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = lerp(1f, 0.78f, dist)
+                            translationY = lerp(0f, 4.dp.toPx(), dist)
+                        }
+                    }
+                    .clip(cardShape)
+
+                val avatarParallax = Modifier.graphicsLayer {
+                    if (!still) {
+                        val signed = listState.carouselSignedOffset(index)
+                        translationX = signed * 10.dp.toPx()
+                    }
+                }
+
+                when (entry) {
+                    is ChatEntry.OfBot -> PixelTile(entry.bot, state, cardModifier, avatarParallax, cardShape) { open(entry.bot) }
+                    is ChatEntry.OfRoom -> PixelRoomTile(entry.room, state, cardModifier, avatarParallax, cardShape) { openRoom(entry.room) }
+                }
+            }
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PixelTile(bot: Bot, state: WorkspaceState, modifier: Modifier, onClick: () -> Unit) {
+private fun PixelTile(bot: Bot, state: WorkspaceState, modifier: Modifier, avatarModifier: Modifier, shape: RoundedCornerShape, onClick: () -> Unit) {
     val tint = BotColors.of(bot.color)
     val dusk = LocalDusk.current
     val ground = if (dusk.dark) mix(tint, Color(0xFF0B0B0C), 0.30f) else mix(tint, Color.White, 0.22f)
+    val borderColor = if (dusk.dark) tint.copy(alpha = 0.28f) else tint.copy(alpha = 0.18f)
     val ink = if (dusk.dark) Color.White else MaterialTheme.colorScheme.onSurface
     val haptic = rememberHaptic()
     var menu by remember { mutableStateOf(false) }
     val press = remember { MutableInteractionSource() }
     Box(
-        modifier.fillMaxSize().pressScale(press, 0.96f).background(ground)
+        modifier.pressScale(press, 0.96f).background(ground).border(1.dp, borderColor, shape)
             .combinedClickable(press, LocalIndication.current, onClick = { haptic(Haptic.TAP); onClick() }, onLongClick = { haptic(Haptic.LONG); menu = true })
-            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 18.dp).testTag("tile.${bot.name}"),
+            .padding(horizontal = 20.dp, vertical = 18.dp).testTag("tile.${bot.name}"),
     ) {
-        PixelSprite(bot.body, tint, Modifier.size(64.dp).align(Alignment.TopStart), bot.mood(state), eyes = Color.White)
+        PixelSprite(bot.body, tint, avatarModifier.size(64.dp).align(Alignment.TopStart), bot.mood(state), eyes = Color.White)
         if (bot.mood(state) == Mood.Working) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).size(18.dp), color = ink, strokeWidth = 2.dp)
-        Column(Modifier.align(Alignment.BottomStart)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
             Text(bot.name, style = MaterialTheme.typography.headlineMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val unread = bot.unreadChats()
             val sub = when {
@@ -225,7 +299,7 @@ private fun PixelTile(bot: Bot, state: WorkspaceState, modifier: Modifier, onCli
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PixelRoomTile(room: Room, state: WorkspaceState, modifier: Modifier, onClick: () -> Unit) {
+private fun PixelRoomTile(room: Room, state: WorkspaceState, modifier: Modifier, avatarModifier: Modifier, shape: RoundedCornerShape, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val haptic = rememberHaptic()
     var menu by remember { mutableStateOf(false) }
@@ -233,13 +307,14 @@ private fun PixelRoomTile(room: Room, state: WorkspaceState, modifier: Modifier,
     val members = room.members(state)
     val working = room.working || room.threadId in state.working
     Box(
-        modifier.fillMaxSize().pressScale(press, 0.96f).background(scheme.surfaceContainerHigh)
+        modifier.pressScale(press, 0.96f).background(scheme.surfaceContainerHigh)
+            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.35f), shape)
             .combinedClickable(press, LocalIndication.current, onClick = { haptic(Haptic.TAP); onClick() }, onLongClick = { haptic(Haptic.LONG); menu = true })
-            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 18.dp).testTag("tile.room.${room.name}"),
+            .padding(horizontal = 20.dp, vertical = 18.dp).testTag("tile.room.${room.name}"),
     ) {
-        RoomAvatar(members, 64.dp, Modifier.align(Alignment.TopStart))
+        RoomAvatar(members, 64.dp, avatarModifier.align(Alignment.TopStart))
         if (working) CircularProgressIndicator(Modifier.align(Alignment.TopEnd).size(18.dp), color = scheme.onSurface, strokeWidth = 2.dp)
-        Column(Modifier.align(Alignment.BottomStart)) {
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
             Text(room.title(members), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = when {
                 working -> "Working…"

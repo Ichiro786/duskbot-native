@@ -1,52 +1,42 @@
 package bot.dusk.nativeapp.ui.chat
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import bot.dusk.nativeapp.data.Preset
-import androidx.compose.ui.graphics.Color
-import bot.dusk.nativeapp.ui.theme.Surface
-import bot.dusk.nativeapp.ui.avatar.BotAvatar
-import bot.dusk.nativeapp.protocol.mentioned
-import bot.dusk.nativeapp.protocol.Bot
-import androidx.compose.foundation.layout.PaddingValues
-import bot.dusk.nativeapp.ui.theme.Cookie9
-import bot.dusk.nativeapp.ui.theme.Cookie4
-import bot.dusk.nativeapp.ui.theme.LocalDusk
-import bot.dusk.nativeapp.ui.common.pressScale
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.material.icons.rounded.ArrowUpward
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,8 +51,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
@@ -70,10 +61,11 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,11 +81,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -108,20 +105,39 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.Settings
 import bot.dusk.nativeapp.data.Upload
 import bot.dusk.nativeapp.data.Workspace
+import bot.dusk.nativeapp.protocol.Bot
+import bot.dusk.nativeapp.protocol.HttpError
+import bot.dusk.nativeapp.protocol.Instance
 import bot.dusk.nativeapp.protocol.Message
+import bot.dusk.nativeapp.protocol.ModelSelection
+import bot.dusk.nativeapp.protocol.UploadMedia
+import bot.dusk.nativeapp.protocol.mentioned
+import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.ui.LocalSnackbar
+import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import bot.dusk.nativeapp.ui.common.Haptic
+import bot.dusk.nativeapp.ui.common.pressScale
 import bot.dusk.nativeapp.ui.common.rememberHaptic
+import bot.dusk.nativeapp.ui.theme.Cookie4
+import bot.dusk.nativeapp.ui.theme.Cookie9
+import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.UUID
 
 object ComposerTags {
@@ -132,7 +148,8 @@ object ComposerTags {
     const val STOP = "composer.stop"
 }
 
-const val MAX_UPLOAD_BYTES = 50L * 1024 * 1024
+const val MAX_UPLOAD_BYTES = UploadMedia.FILE_UPLOAD_MAX_BYTES
+private const val MAX_IMAGE_DIMENSION = 2560
 
 @Stable
 class ComposerState {
@@ -143,7 +160,8 @@ class ComposerState {
     var picker by mutableStateOf(false)
 
     val busyUploading get() = uploads.any { it.path == null && it.failed == null }
-    val canSend get() = !busyUploading && (text.text.isNotBlank() || uploads.any { it.path != null })
+    val hasFailedUploads get() = uploads.any { it.failed != null }
+    val canSend get() = !busyUploading && !hasFailedUploads && (text.text.isNotBlank() || uploads.any { it.path != null })
 
     fun insert(addition: String) {
         val current = text.text
@@ -193,7 +211,7 @@ class ComposerState {
     )
 }
 
-/** The input row with its in-window attachment panel. The + button can never take focus, so the field and its keyboard stay put while the panel opens. */
+/** The input bar with its in-window attachment panel and inline Hermes-inspired model chip. */
 @Composable
 fun ComposerBar(
     state: ComposerState,
@@ -208,6 +226,10 @@ fun ComposerBar(
     onVoice: (() -> Unit)?,
     modifier: Modifier = Modifier,
     focus: FocusRequester = remember { FocusRequester() },
+    model: ModelSelection? = null,
+    instances: List<Instance>? = null,
+    onModel: (() -> Unit)? = null,
+    onRetryUpload: ((Upload) -> Unit)? = null,
 ) {
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
@@ -235,37 +257,55 @@ fun ComposerBar(
                 if (state.editing != null) state.clear() else state.replyTo = null
             }
         }
-        if (state.uploads.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.uploads, key = { it.id }) { upload -> UploadChip(upload) { state.uploads.remove(upload) } }
-        }
-        Row(verticalAlignment = Alignment.Bottom) {
-            val plusLabel = if (state.picker) "Close attachments" else "Add attachment"
-            val still = LocalDusk.current.reducedMotion
-            val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
-            val corner by animateDpAsState(if (state.picker) 20.dp else 28.dp, if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
-            val plusShape = RoundedCornerShape(corner)
-            Box(
-                Modifier.size(56.dp).focusProperties { canFocus = false }
-                    .glass(plusShape, style = LocalDusk.current.chat)
-                    .drawBehind { drawRect(scheme.primary.copy(alpha = open.value)) }
-                    .clickable(enabled = enabled && state.editing == null, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); state.picker = !state.picker }
-                    .semantics { contentDescription = plusLabel }
-                    .testTag(ComposerTags.PLUS),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Add, null,
-                    Modifier.graphicsLayer { rotationZ = 45f * open.value },
-                    tint = lerp(scheme.onSurface, scheme.onPrimary, open.value),
-                )
+        if (state.uploads.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.uploads, key = { it.id }) { upload ->
+                    UploadChip(
+                        upload = upload,
+                        onRemove = { state.uploads.remove(upload) },
+                        onRetry = if (upload.failed != null && upload.sourceUri != null && onRetryUpload != null) ({ onRetryUpload(upload) }) else null,
+                    )
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            Row(
-                Modifier.weight(1f).heightIn(min = 56.dp).glass(RoundedCornerShape(28.dp), style = LocalDusk.current.chat).padding(start = 20.dp, end = 4.dp),
-                verticalAlignment = Alignment.Bottom,
+            val firstFailure = state.uploads.firstOrNull { it.failed != null }
+            if (firstFailure != null) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.errorContainer.copy(alpha = 0.85f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp).testTag("composer.uploadError"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(16.dp), tint = scheme.onErrorContainer)
+                    Text(
+                        "${firstFailure.name}: ${firstFailure.failed}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (firstFailure.sourceUri != null && onRetryUpload != null) {
+                        Text(
+                            "Retry",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.error,
+                            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onRetryUpload(firstFailure) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Composer card: text field on top, compact action row (+ attachment, model chip, mic, send/stop) below
+        val hasModelChip = onModel != null && state.editing == null
+        if (hasModelChip) {
+            Column(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp), style = LocalDusk.current.chat)
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 14.dp)) {
-                    if (state.text.text.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
+                Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    if (state.text.text.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(
                         state.text, { state.text = it },
                         enabled = enabled,
@@ -276,28 +316,119 @@ fun ComposerBar(
                         modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(ComposerTags.FIELD),
                     )
                 }
-                if (onVoice != null && state.text.text.isEmpty() && !working) SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false }, onVoice)
-                val showStop = working && !state.canSend
-                val lit = showStop || state.canSend
-                val sendGround by animateColorAsState(
-                    if (lit) scheme.primary else if (LocalDusk.current.chat == Preset.Ink) Color.Transparent else scheme.surfaceContainerHighest,
-                    tween(180), label = "send",
-                )
-                Box(
-                    Modifier.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp).focusProperties { canFocus = false }.clip(CircleShape)
-                        .background(sendGround)
-                        .clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button) {
-                            if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() }
-                        }
-                        .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else "Send" }
-                        .testTag(if (showStop) ComposerTags.STOP else ComposerTags.SEND),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Crossfade(showStop, animationSpec = tween(160), label = "sendIcon") { stop ->
-                        Icon(if (stop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward, null, tint = if (lit) scheme.onPrimary else scheme.onSurfaceVariant)
+                    PlusButton(state = state, enabled = enabled && state.editing == null, compact = true, haptic = haptic)
+                    ModelChip(
+                        selection = model,
+                        instances = instances,
+                        enabled = enabled,
+                        onClick = onModel!!,
+                        compact = true,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (onVoice != null && state.text.text.isEmpty() && !working) {
+                        SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.focusProperties { canFocus = false }, onVoice)
                     }
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true)
                 }
             }
+        } else {
+            Row(verticalAlignment = Alignment.Bottom) {
+                PlusButton(state = state, enabled = enabled && state.editing == null, compact = false, haptic = haptic)
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    Modifier.weight(1f).heightIn(min = 56.dp).glass(RoundedCornerShape(28.dp), style = LocalDusk.current.chat).padding(start = 20.dp, end = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Box(Modifier.weight(1f).align(Alignment.CenterVertically).padding(vertical = 14.dp)) {
+                        if (state.text.text.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
+                        BasicTextField(
+                            state.text, { state.text = it },
+                            enabled = enabled,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                            cursorBrush = SolidColor(scheme.primary),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                            maxLines = 8,
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(ComposerTags.FIELD),
+                        )
+                    }
+                    if (onVoice != null && state.text.text.isEmpty() && !working) SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false }, onVoice)
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val plusLabel = if (state.picker) "Close attachments" else "Add attachment"
+    val still = LocalDusk.current.reducedMotion
+    val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
+    val size = if (compact) 38.dp else 56.dp
+    val corner by animateDpAsState(if (state.picker) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
+    val plusShape = RoundedCornerShape(corner)
+    val baseBg = if (compact) scheme.surfaceContainerHighest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.8f) else Color.Transparent
+    val baseMod = Modifier.size(size).focusProperties { canFocus = false }
+        .let { if (compact) it.clip(plusShape).background(baseBg) else it.glass(plusShape, style = LocalDusk.current.chat) }
+    Box(
+        baseMod
+            .drawBehind { drawRect(scheme.primary.copy(alpha = open.value)) }
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); state.picker = !state.picker }
+            .semantics { contentDescription = plusLabel }
+            .testTag(ComposerTags.PLUS),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Add, null,
+            Modifier.size(if (compact) 20.dp else 24.dp).graphicsLayer { rotationZ = 45f * open.value },
+            tint = lerp(scheme.onSurface, scheme.onPrimary, open.value),
+        )
+    }
+}
+
+@Composable
+private fun SendOrStopButton(
+    state: ComposerState,
+    working: Boolean,
+    enabled: Boolean,
+    haptic: (Int) -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    compact: Boolean,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val showStop = working && !state.canSend
+    val lit = showStop || state.canSend
+    val sendGround by animateColorAsState(
+        if (lit) scheme.primary else if (LocalDusk.current.chat == Preset.Ink) Color.Transparent else scheme.surfaceContainerHighest,
+        tween(180), label = "send",
+    )
+    Box(
+        Modifier
+            .let { if (compact) it.size(width = 42.dp, height = 38.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
+            .focusProperties { canFocus = false }.clip(CircleShape)
+            .background(sendGround)
+            .clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button) {
+                if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() }
+            }
+            .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else "Send" }
+            .testTag(if (showStop) ComposerTags.STOP else ComposerTags.SEND),
+        contentAlignment = Alignment.Center,
+    ) {
+        Crossfade(showStop, animationSpec = tween(160), label = "sendIcon") { stop ->
+            Icon(
+                if (stop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                null,
+                Modifier.size(if (compact) 20.dp else 22.dp),
+                tint = if (lit) scheme.onPrimary else scheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -324,27 +455,36 @@ private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: 
 @Composable
 private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        modifier.size(38.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
 
 @Composable
-private fun UploadChip(upload: Upload, onRemove: () -> Unit) {
+private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
     val thumb by produceState<ImageBitmap?>(null, upload.preview) { value = upload.preview?.let { runCatching { Images.decode(it, 256) }.getOrNull() } }
-    Box(Modifier.size(72.dp).clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerHighest)) {
+    val failed = upload.failed != null
+    Box(
+        Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
+            .let { if (failed) it.border(1.5.dp, scheme.error, RoundedCornerShape(18.dp)) else it }
+            .let { if (failed && onRetry != null) it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry) else it },
+    ) {
         val image = thumb
         if (image != null) Image(image, upload.name, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp))
         else Column(Modifier.padding(8.dp)) {
-            Icon(if (upload.failed != null) Icons.Rounded.ErrorOutline else Icons.Rounded.Description, null, Modifier.size(20.dp), tint = if (upload.failed != null) scheme.error else scheme.onSurfaceVariant)
+            Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.Description, null, Modifier.size(20.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
             Text(upload.name, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (upload.path == null && upload.failed == null) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+        if (upload.path == null && !failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
             bot.dusk.nativeapp.ui.common.LoadingIndicator(Modifier.size(28.dp))
         }
+        if (failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.48f)), contentAlignment = Alignment.Center) {
+            Icon(if (onRetry != null) Icons.Rounded.Refresh else Icons.Rounded.ErrorOutline, "Retry upload", Modifier.size(24.dp), tint = Color.White)
+        }
         Box(
-            Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp).clip(CircleShape).background(scheme.scrim.copy(alpha = 0.6f))
+            Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp).clip(CircleShape).background(scheme.scrim.copy(alpha = 0.65f))
                 .clickable(role = Role.Button, onClickLabel = "Remove ${upload.name}", onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.Close, "Remove", Modifier.size(14.dp), tint = scheme.inverseOnSurface) }
@@ -352,12 +492,12 @@ private fun UploadChip(upload: Upload, onRemove: () -> Unit) {
 }
 
 private fun nameOf(context: Context, uri: Uri): Pair<String, Long> {
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
     var size = -1L
     runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
-                c.getString(0)?.let { name = it }
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { name = it }
                 if (!c.isNull(1)) size = c.getLong(1)
             }
         }
@@ -365,23 +505,96 @@ private fun nameOf(context: Context, uri: Uri): Pair<String, Long> {
     return name to size
 }
 
-/** Reads a picked document and uploads it to the workspace, updating its chip as it goes. */
-private fun CoroutineScope.attach(context: Context, workspace: Workspace, state: ComposerState, uri: Uri) {
-    val (name, size) = nameOf(context, uri)
-    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-    val id = UUID.randomUUID().toString()
-    val image = mime.startsWith("image/") && mime != "image/svg+xml"
-    state.uploads += Upload(id, name, mime, size, image = image)
+/**
+ * Decodes HEIC/HEIF/AVIF or >10 MB images into a server-accepted JPEG <= 10 MB so photos upload reliably
+ * to `/api/attachments` even on devices that shoot HEIC or high-megapixel RAW/JPEG.
+ */
+private fun prepareImageBytesForUpload(bytes: ByteArray, mime: String, name: String): Triple<ByteArray, String, String> {
+    val isImage = mime.startsWith("image/") && mime != "image/svg+xml"
+    if (!isImage) return Triple(bytes, mime, name)
+    val needsTranscode = mime !in UploadMedia.DIRECT_IMAGE_MIMES || bytes.size.toLong() > UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES
+    if (!needsTranscode) return Triple(bytes, mime, name)
+
+    val bitmap = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val maxDim = maxOf(w, h)
+                if (maxDim > MAX_IMAGE_DIMENSION) {
+                    val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
+                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                }
+            }
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (maxDim / sample > MAX_IMAGE_DIMENSION) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    }.getOrNull() ?: return Triple(bytes, mime, name)
+
+    try {
+        for (quality in intArrayOf(88, 76, 62)) {
+            val out = ByteArrayOutputStream()
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                val encoded = out.toByteArray()
+                if (encoded.size.toLong() <= UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES) {
+                    val base = name.substringBeforeLast('.', name)
+                    return Triple(encoded, "image/jpeg", "$base.jpg")
+                }
+            }
+        }
+    } finally {
+        bitmap.recycle()
+    }
+    return Triple(bytes, mime, name)
+}
+
+internal fun uploadErrorMessage(e: Throwable): String = when (e) {
+    is HttpError -> (e.answer as? JsonObject)?.str("error")?.takeIf { it.isNotBlank() } ?: "Upload refused (${e.status})"
+    is SecurityException -> "Permission denied reading this file"
+    else -> e.message?.takeIf { it.isNotBlank() && it.length <= 120 } ?: "Upload failed"
+}
+
+/** Reads a picked document/photo, normalizes MIME/HEIC/size, and uploads it to the workspace, surfacing errors cleanly. */
+private fun CoroutineScope.attach(
+    context: Context,
+    workspace: Workspace,
+    state: ComposerState,
+    uri: Uri,
+    snackbar: SnackbarHostState?,
+    replaceId: String? = null,
+) {
+    val (rawName, size) = nameOf(context, uri)
+    val declaredMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    val initialMime = declaredMime ?: "application/octet-stream"
+    val id = replaceId ?: UUID.randomUUID().toString()
+    val initialImage = initialMime.startsWith("image/") && initialMime != "image/svg+xml"
+    val entry = Upload(id, rawName, initialMime, size, image = initialImage, sourceUri = uri.toString())
+    val existingIndex = state.uploads.indexOfFirst { it.id == id }
+    if (existingIndex >= 0) state.uploads[existingIndex] = entry else state.uploads += entry
+
     fun update(change: (Upload) -> Upload) {
         val at = state.uploads.indexOfFirst { it.id == id }
         if (at >= 0) state.uploads[at] = change(state.uploads[at])
     }
+
+    suspend fun fail(reason: String) {
+        update { it.copy(failed = reason) }
+        snackbar?.showSnackbar("Couldn't attach $rawName: $reason")
+    }
+
     launch {
         try {
-            if (size > MAX_UPLOAD_BYTES) { update { it.copy(failed = "Larger than 50 MB") }; return@launch }
-            val bytes = withContext(Dispatchers.IO) {
+            if (size > MAX_UPLOAD_BYTES) { fail("Larger than 50 MB"); return@launch }
+            val rawBytes = withContext(Dispatchers.IO) {
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
+                    val out = ByteArrayOutputStream()
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
                     while (true) {
@@ -394,20 +607,28 @@ private fun CoroutineScope.attach(context: Context, workspace: Workspace, state:
                     out.toByteArray()
                 }
             }
-            if (bytes == null) { update { it.copy(failed = "Couldn't read this file") }; return@launch }
-            if (image) update { it.copy(preview = bytes) }
-            val client = workspace.client ?: run { update { it.copy(failed = "Not connected") }; return@launch }
-            val saved = client.upload(name, mime, bytes)
-            update { it.copy(path = saved.path, name = saved.name, image = saved.image, size = saved.bytes) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (rawBytes == null || rawBytes.isEmpty()) {
+                fail("Couldn't read file bytes")
+                return@launch
+            }
+            val detectedMime = UploadMedia.normalizeMime(declaredMime, rawName, rawBytes)
+            val (uploadBytes, uploadMime, uploadName) = withContext(Dispatchers.IO) {
+                prepareImageBytesForUpload(rawBytes, detectedMime, rawName)
+            }
+            val isImage = uploadMime.startsWith("image/") && uploadMime != "image/svg+xml"
+            update { it.copy(name = uploadName, mime = uploadMime, size = uploadBytes.size.toLong(), image = isImage, preview = if (isImage) uploadBytes else it.preview) }
+            val client = workspace.client ?: run { fail("Not connected to workspace"); return@launch }
+            val saved = client.upload(uploadName, uploadMime, uploadBytes)
+            update { it.copy(path = saved.path, name = saved.name, mime = saved.mime ?: uploadMime, image = saved.image, size = saved.bytes, failed = null) }
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            update { it.copy(failed = (e as? bot.dusk.nativeapp.protocol.HttpError)?.let { h -> "Upload refused (${h.status})" } ?: "Upload failed") }
+            fail(uploadErrorMessage(e))
         }
     }
 }
 
-/** The composer wired to the device: photo picker, camera, documents, dictation, drafts, and sending to the workspace. */
+/** The composer wired to the device: photo picker (with document fallback), camera, documents, dictation, drafts, and sending. */
 @OptIn(FlowPreview::class)
 @Composable
 fun Composer(
@@ -423,10 +644,12 @@ fun Composer(
     onSent: () -> Unit,
     modifier: Modifier = Modifier,
     members: List<Bot> = emptyList(),
-    model: bot.dusk.nativeapp.protocol.ModelSelection? = null,
+    model: ModelSelection? = null,
+    instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
 
@@ -441,27 +664,33 @@ fun Composer(
     fun refocus() { runCatching { focus.requestFocus() } }
 
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        uris.forEach { scope.attach(context, workspace, state, it) }
+        uris.forEach { scope.attach(context, workspace, state, it, snackbar) }
         refocus()
     }
     val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.take(10).forEach { scope.attach(context, workspace, state, it) }
+        uris.take(10).forEach { scope.attach(context, workspace, state, it, snackbar) }
         refocus()
     }
     var shot by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = shot
-        if (ok && uri != null) scope.attach(context, workspace, state, uri)
+        if (ok && uri != null) scope.attach(context, workspace, state, uri, snackbar)
         refocus()
     }
     fun takePhoto() {
-        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-        val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        shot = uri
-        camera.launch(uri)
+        runCatching {
+            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            shot = uri
+            camera.launch(uri)
+        }.onFailure {
+            scope.launch { snackbar.showSnackbar("Couldn't open camera") }
+        }
     }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) takePhoto() }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) takePhoto() else scope.launch { snackbar.showSnackbar("Camera permission is needed to take photos") }
+    }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { state.insert(it) }
         refocus()
@@ -477,13 +706,19 @@ fun Composer(
         AnimatedVisibility(matches.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             MentionChips(matches) { state.completeMention(it.name); focus.requestFocus() }
         }
-        if (onModel != null) ModelChip(model, enabled = online, onClick = onModel, modifier = Modifier.padding(start = 14.dp, top = 6.dp))
         ComposerBar(
             state = state,
             working = working,
             enabled = online,
             placeholder = placeholder,
             focus = focus,
+            model = model,
+            instances = instances,
+            onModel = onModel,
+            onRetryUpload = { failedUpload ->
+                val rawUri = failedUpload.sourceUri ?: return@ComposerBar
+                scope.attach(context, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)
+            },
             onSend = {
                 val editing = state.editing
                 if (editing != null && botId != null) {
@@ -500,12 +735,23 @@ fun Composer(
                 onSent()
             },
             onStop = { workspace.act { it.interrupt(botId, roomId, threadId) } },
-            onPhotos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onPhotos = {
+                val launched = runCatching {
+                    photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }.isSuccess
+                if (!launched) {
+                    runCatching { documents.launch(arrayOf("image/*")) }
+                        .onFailure { scope.launch { snackbar.showSnackbar("Couldn't open photo picker") } }
+                }
+            },
             onCamera = {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePhoto()
                 else cameraPermission.launch(Manifest.permission.CAMERA)
             },
-            onFiles = { runCatching { documents.launch(arrayOf("*/*")) } },
+            onFiles = {
+                runCatching { documents.launch(arrayOf("*/*")) }
+                    .onFailure { scope.launch { snackbar.showSnackbar("Couldn't open file picker") } }
+            },
             onVoice = if (canDictate) ({ voice.launch(voiceIntent) }) else null,
         )
     }

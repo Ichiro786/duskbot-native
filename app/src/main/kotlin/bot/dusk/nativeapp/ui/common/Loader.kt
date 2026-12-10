@@ -39,14 +39,18 @@ fun LoadingIndicator(modifier: Modifier = Modifier.size(48.dp), color: Color = M
     }
     val still = LocalDusk.current.reducedMotion
     val transition = rememberInfiniteTransition(label = "loader")
-    val progress by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "morph")
-    val turn by transition.animateFloat(0f, 360f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "turn")
+    val progress = transition.animateFloat(0f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "morph")
+    val turn = transition.animateFloat(0f, 360f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "turn")
+    val androidPath = remember { android.graphics.Path() }
+    val composePath = remember(androidPath) { androidPath.asComposePath() }
+    val matrix = remember { Matrix() }
     Canvas(modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }) {
-        val path = morph.toPath(if (still) 0.5f else progress).asComposePath()
-        val matrix = Matrix()
+        androidPath.rewind()
+        morph.toPath(if (still) 0.5f else progress.value, androidPath)
+        matrix.reset()
         matrix.translate(size.width / 2, size.height / 2)
         matrix.scale(size.minDimension * 0.42f, size.minDimension * 0.42f)
-        path.transform(matrix)
-        rotate(if (still) 0f else turn) { drawPath(path, color) }
+        composePath.transform(matrix)
+        rotate(if (still) 0f else turn.value) { drawPath(composePath, color) }
     }
 }

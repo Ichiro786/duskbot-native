@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import bot.dusk.nativeapp.ui.theme.glass
 import bot.dusk.nativeapp.ui.common.pressScale
 import bot.dusk.nativeapp.ui.common.rememberHaptic
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.LocalHaze
 
 /** How a home style dresses the header's round buttons. */
 enum class HeaderLook { Solid, Glass, Tonal }
@@ -86,7 +88,7 @@ fun HomeTopRow(
         val roomy = maxWidth >= 400.dp
         val wordy = look == HeaderLook.Solid && (!showChip || roomy)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Gap)) {
-            AccountButton(look, photo, fallback, openAccount)
+            CompositionLocalProvider(LocalHaze provides null) { AccountButton(look, photo, fallback, openAccount) }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 androidx.compose.animation.AnimatedVisibility(
                     showChip,
@@ -97,7 +99,7 @@ fun HomeTopRow(
                 }
                 PlaceMenu(menu, places, active, switchTo, addPlace) { menu = false }
             }
-            NewBotButton(look, wordy, createBot)
+            CompositionLocalProvider(LocalHaze provides null) { NewBotButton(look, wordy, createBot) }
         }
     }
 }
