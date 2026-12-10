@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.recede
+import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.core.content.FileProvider
 import bot.dusk.nativeapp.ui.rooms.RoomSheet
 import java.io.File
@@ -145,6 +149,8 @@ import bot.dusk.nativeapp.ui.home.mood
 import bot.dusk.nativeapp.ui.home.status
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.Motion
+import bot.dusk.nativeapp.ui.theme.TrackScrolling
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.ui.theme.glass
 import dev.chrisbanes.haze.HazeState
@@ -214,6 +220,7 @@ fun ChatScreen(
         }
     }
     val unread = bot?.unread ?: room?.unread ?: false
+    LaunchedEffect(threadId, online) { if (online) ws.present(threadId) }
     LaunchedEffect(threadId, unread, online) {
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
@@ -243,6 +250,7 @@ private fun Conversation(
     openProviders: () -> Unit,
 ) {
     val haze = remember { HazeState() }
+    val backdrop = LocalBackdrop.current
     val snackbar = LocalSnackbar.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -250,6 +258,7 @@ private fun Conversation(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val list = rememberLazyListState()
+    TrackScrolling(list)
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(threadId in ws.streaming.value)
@@ -357,11 +366,11 @@ private fun Conversation(
     val messageById = remember(messages) { messages?.associateBy { it.id }.orEmpty() }
 
     CompositionLocalProvider(LocalHaze provides haze) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
+    Box(Modifier.fillMaxSize().chatBounds(chatBoundsKey(bot?.id, roomId), screen = true).background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
         when {
             messages == null -> Loading(Modifier.fillMaxSize())
             else -> LazyColumn(
-                Modifier.fillMaxSize().hazeSource(haze).testTag("transcript"),
+                Modifier.fillMaxSize().hazeSource(haze).recede(backdrop).testTag("transcript"),
                 state = list,
                 reverseLayout = true,
                 contentPadding = PaddingValues(
@@ -643,9 +652,9 @@ private fun SlashCommandPopup(composer: ComposerState, onCommand: (String) -> Un
 private fun Modifier.listMotion(scope: LazyItemScope, still: Boolean): Modifier = with(scope) {
     if (still) this@listMotion
     else animateItem(
-        fadeInSpec = tween(240),
-        placementSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
-        fadeOutSpec = tween(160),
+        fadeInSpec = Motion.effects(false),
+        placementSpec = Motion.offset(false),
+        fadeOutSpec = Motion.effectsFast(false),
     )
 }
 

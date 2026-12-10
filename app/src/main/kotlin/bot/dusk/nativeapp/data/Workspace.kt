@@ -31,6 +31,8 @@ import bot.dusk.nativeapp.protocol.RelayGoneException
 import bot.dusk.nativeapp.protocol.Room
 import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.reordered
+import bot.dusk.nativeapp.protocol.moveBotsToSection
+import bot.dusk.nativeapp.protocol.presence
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.arr
@@ -672,6 +674,22 @@ class Workspace(
         _errors.tryEmit(text)
     }
 
+    private val presenceGate = bot.dusk.nativeapp.protocol.PresenceGate()
+
+    /**
+     * Tells the workspace the person is here (app in front, [threadId] open), throttled by [presenceGate]. Best effort:
+     * an older workspace without the route, or a dropped link, is not worth an error on screen.
+     */
+    fun present(threadId: String? = null) {
+        val linked = client ?: return
+        if (!presenceGate.due(threadId, System.currentTimeMillis())) return
+        scope.launch {
+            runCatching {
+                linked.presence(java.util.TimeZone.getDefault().id, java.util.Locale.getDefault().toLanguageTag(), threadId)
+            }
+        }
+    }
+
     fun act(block: suspend (WorkspaceClient) -> Unit) {
         scope.launch {
             try { block(need()) } catch (e: Exception) { report(e) }
@@ -827,6 +845,52 @@ class Workspace(
             try { need().orderBots(botIds) } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _state.update { s -> s.copy(bots = before.mapNotNull { b -> s.bots.firstOrNull { it.id == b.id } } + s.bots.filter { b -> before.none { it.id == b.id } }) }
+                report(e)
+            }
+        }
+    }
+
+    /**
+     * Pull to refresh: reads the workspace's bots, rooms and folders again and keeps the transcripts already here. When
+     * it isn't reachable, tries to connect now instead of waiting for the next backoff. Returns false when nothing was read.
+     */
+    suspend fun refresh(): Boolean {
+        val c = client
+        if (c == null || _state.value.link !is Link.Online) { retry(); return false }
+        return try {
+            val snapshot = c.snapshot()
+            val previous = _state.value.bots.associateBy { it.id }
+            val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
+            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections).withQueued() }
+            true
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            report(e)
+            false
+        }
+    }
+
+    /**
+     * Puts [botIds] in [folder] (null: in no folder) at once and tells the workspace (`POST /api/sidebar-sections`), which
+     * answers with the bots it moved; a refusal puts every bot back where it was.
+     */
+    fun moveToFolder(botIds: List<String>, folder: String?) {
+        if (botIds.isEmpty()) return
+        val before = _state.value.bots.filter { it.id in botIds }.associate { it.id to it.section }
+        val target = folder?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { s ->
+            s.copy(
+                bots = s.bots.map { if (it.id in botIds) it.copy(section = target) else it },
+                sections = if (target != null && target !in s.sections) s.sections + target else s.sections,
+            )
+        }
+        scope.launch {
+            try {
+                val sections = need().moveBotsToSection(target.orEmpty(), botIds)
+                if (sections.isNotEmpty()) _state.update { it.copy(sections = sections) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update { s -> s.copy(bots = s.bots.map { b -> if (b.id in before) b.copy(section = before[b.id]) else b }) }
                 report(e)
             }
         }

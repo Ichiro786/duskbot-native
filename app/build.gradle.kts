@@ -75,6 +75,11 @@ android {
 
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+    // ./gradlew :app:assembleRelease -PcomposeReports writes stability reports to app/build/compose_compiler.
+    if (project.hasProperty("composeReports")) {
+        reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+        metricsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+    }
 }
 
 kotlin {
@@ -102,6 +107,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.9.2")
     implementation("androidx.navigation:navigation-compose:2.9.3")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
+    // Installs src/main/baseline-prof.txt (plus Compose's own library profiles) on sideloaded APKs, which Play would otherwise do.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     implementation("androidx.compose.ui:ui:$compose")
     implementation("androidx.compose.ui:ui-graphics:$compose")

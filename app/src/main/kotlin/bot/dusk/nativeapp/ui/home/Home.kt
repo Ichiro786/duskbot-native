@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.home
 
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.recede
 import bot.dusk.nativeapp.ui.rooms.NewRoomSheet
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -95,6 +97,11 @@ import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.WorkspaceState
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.HomeLayout
+import bot.dusk.nativeapp.protocol.FolderMoves
+import bot.dusk.nativeapp.protocol.FolderOrder
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import bot.dusk.nativeapp.protocol.Room
 import bot.dusk.nativeapp.ui.LocalModel
 import bot.dusk.nativeapp.ui.avatar.BotAvatar
@@ -149,6 +156,7 @@ fun HomeScreen(
     val state by ws.state.collectAsStateWithLifecycle()
     val preset = LocalDusk.current.home
     val haze = remember { HazeState() }
+    val backdrop = LocalBackdrop.current
     val placeId = ws.saved.place.id
     val layout by remember(placeId) { model.homeLayout(placeId) }.collectAsStateWithLifecycle(HomeLayout())
     val lists = remember(state.bots, state.rooms, layout) { homeLists(state, layout) }
@@ -165,10 +173,34 @@ fun HomeScreen(
         ws.reorder(order.filterNot { it.startsWith(HomeLayout.ROOM) })
     }
     BackHandler(enabled = home.selecting || home.reordering != null) { home.clear(); home.reordering = null }
-    val group = home.reordering?.takeIf { (if (it == Reorder.Pinned) lists.pinned else lists.chats).size > 1 }
+    val savedFolders by remember(placeId) { model.folderOrder(placeId) }.collectAsStateWithLifecycle(emptyList())
+    val folders = remember(state.sections, lists.chats, savedFolders) { orderedFolders(state, lists.chats, savedFolders) }
+    val allFolders = remember(state.sections, lists.chats, savedFolders) { orderedFolders(state, lists.chats, savedFolders, withEmpty = true) }
+    val saveFolders = { names: List<String> -> model.saveFolderOrder(ws, FolderOrder.ordered(allFolders, names)) }
+    val group = home.reordering?.takeIf {
+        when (it) {
+            Reorder.Pinned -> lists.pinned.size > 1
+            Reorder.Chats -> lists.chats.size > 1 || (allFolders.isNotEmpty() && lists.chats.isNotEmpty())
+            Reorder.Folders -> folders.size > 1
+        }
+    }
     val moving = if (group == Reorder.Pinned) lists.pinned else lists.chats
-    val reorder = remember(group, moving.map { it.key }.toSet()) { ReorderState(moving.map { it.key }) }
+    val organizeKeys = remember(lists.chats, allFolders) { organizeKeys(lists.chats, allFolders) }
+    val reorder = remember(group, moving.map { it.key }.toSet(), allFolders) {
+        when (group) {
+            Reorder.Chats -> ReorderState.organizing(organizeKeys)
+            Reorder.Folders -> ReorderState(folders)
+            else -> ReorderState(moving.map { it.key })
+        }
+    }
     val stop = { home.reordering = null }
+    val organized = { before: List<String>, after: List<String> ->
+        FolderMoves.changed(before, after)
+            .filterKeys { !it.startsWith(HomeLayout.ROOM) }
+            .entries.groupBy({ it.value }, { it.key })
+            .forEach { (folder, botIds) -> ws.moveToFolder(botIds, folder) }
+        saveOrder(after.filterNot(FolderMoves::isHeader))
+    }
     val context = LocalContext.current
     val shortcutBots = lists.pinned.mapNotNull { (it as? ChatEntry.OfBot)?.bot }
     val appContext = context.applicationContext
@@ -178,13 +210,46 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val collapsed by remember(placeId) { model.settings.collapsedFolders(placeId) }.collectAsStateWithLifecycle(emptySet())
+    SideEffect {
+        home.folderCount = folders.size
+        home.allCollapsed = folders.isNotEmpty() && folders.all { it in collapsed }
+        home.collapseAll = { shut -> scope.launch { folders.filter { (it in collapsed) != shut }.forEach { model.settings.toggleFolderCollapsed(placeId, it) } } }
+    }
+    val online = state.link is Link.Online
+    LaunchedEffect(ws, online) { if (online) { ws.present(); model.pullFolderOrder(ws) } }
+    var refreshing by remember { mutableStateOf(false) }
+    val pull = rememberPullToRefreshState()
     val tonal = preset == Preset.Tonal
     val ground = if (tonal && !LocalDusk.current.dark) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background
 
     CompositionLocalProvider(LocalHome provides home, LocalHaze provides haze) {
     Box(Modifier.fillMaxSize().background(ground).testTag("home")) {
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                scope.launch {
+                    val ok = ws.refresh()
+                    if (ok) model.pullFolderOrder(ws)
+                    refreshing = false
+                }
+            },
+            state = pull,
+            modifier = Modifier.fillMaxSize().testTag("home.refresh"),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pull, isRefreshing = refreshing,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            },
+        ) {
+        val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
+        bot.dusk.nativeapp.ui.theme.TrackScrolling(scroll)
         LazyColumn(
-            Modifier.fillMaxSize().hazeSource(haze),
+            Modifier.fillMaxSize().hazeSource(haze).recede(backdrop),
+            state = scroll,
             contentPadding = PaddingValues(
                 top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
                 bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp,
@@ -239,56 +304,33 @@ fun HomeScreen(
                 val enter = { room: Room -> openRoom(room.id) }
                 if (group == Reorder.Pinned) reorderRows("Drag to reorder pinned", moving, state, reorder, saveOrder, stop)
                 val tiles = if (group == Reorder.Pinned) emptyList() else lists.pinned
-                val chats = if (group == Reorder.Chats) emptyList() else lists.chats
+                val chats = if (group == Reorder.Chats || group == Reorder.Folders) emptyList() else lists.chats
                 when (preset) {
-                    Preset.Tonal -> tonalHome(state, tiles, chats, collapsed, toggle, open, enter)
-                    Preset.Amoled -> flatHome(FlatStyle.Pixel, state, tiles, chats, collapsed, toggle, open, enter)
-                    Preset.Ink -> flatHome(FlatStyle.Ink, state, tiles, chats, collapsed, toggle, open, enter)
+                    Preset.Tonal -> tonalHome(state, tiles, chats, folders, collapsed, toggle, open, enter)
+                    Preset.Amoled -> flatHome(FlatStyle.Pixel, state, tiles, chats, folders, collapsed, toggle, open, enter)
+                    Preset.Ink -> flatHome(FlatStyle.Ink, state, tiles, chats, folders, collapsed, toggle, open, enter)
                 }
-                if (group == Reorder.Chats) reorderRows("Drag to reorder chats", moving, state, reorder, saveOrder, stop)
+                when (group) {
+                    Reorder.Chats ->
+                        if (allFolders.isEmpty()) reorderRows("Drag to reorder chats", moving, state, reorder, saveOrder, stop)
+                        else organizeRows(lists.chats, state, reorder, organized, stop)
+                    Reorder.Folders -> folderRows(folders.map { name -> name to lists.chats.count { it.section == name } }, reorder, saveFolders, stop)
+                    else -> Unit
+                }
             }
+        }
         }
         if (home.selecting) SelectionBar(ws, state, home, Modifier.align(Alignment.BottomCenter))
         else SearchBar(preset, openSearch, Modifier.align(Alignment.BottomCenter))
     }
-    home.movingBot?.let { bot ->
-        var newFolder by remember(bot.id) { mutableStateOf("") }
-        GlassDialog(
-            "Move ${bot.name} to folder",
-            onDismiss = { home.movingBot = null },
-            confirm = DialogAction("Create & move", "home.move.create") {
-                val target = newFolder.trim()
-                if (target.isNotEmpty()) {
-                    home.movingBot = null
-                    scope.launch {
-                        runCatching { ws.client?.moveBotsToSection(target, listOf(bot.id)) }
-                            .onSuccess { snackbar.showSnackbar("Moved ${bot.name} to $target") }
-                            .onFailure { snackbar.showSnackbar(it.message ?: "Couldn't move bot") }
-                    }
-                }
-            },
-            dismiss = DialogAction("Cancel") { home.movingBot = null },
-            tag = "home.move.dialog",
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (bot.section != null) {
-                    TextButton(onClick = {
-                        home.movingBot = null
-                        scope.launch { runCatching { ws.client?.moveBotsToSection("", listOf(bot.id)) } }
-                    }) { Text("Remove from folder") }
-                }
-                state.sections.forEach { sec ->
-                    TextButton(onClick = {
-                        home.movingBot = null
-                        scope.launch {
-                            runCatching { ws.client?.moveBotsToSection(sec, listOf(bot.id)) }
-                                .onSuccess { snackbar.showSnackbar("Moved ${bot.name} to $sec") }
-                        }
-                    }) { Text(if (bot.section == sec) "$sec (current)" else sec) }
-                }
-                DialogField(newFolder, { newFolder = it.take(60) }, "New folder name")
-            }
-        }
+    home.moving?.let { bots ->
+        MoveToFolderDialog(ws, state, bots, allFolders) { home.moving = null }
+    }
+    home.renamingFolder?.let { name ->
+        RenameFolderDialog(ws, name, allFolders, saveFolders) { home.renamingFolder = null }
+    }
+    home.deletingFolder?.let { name ->
+        DeleteFolderDialog(ws, name) { home.deletingFolder = null }
     }
     home.newRoom?.let { chosen ->
         NewRoomSheet(ws, state.bots.filter { !it.hidden }, chosen, onDismiss = { home.newRoom = null }) { room ->
@@ -325,7 +367,7 @@ fun BotMenu(bot: Bot, expanded: Boolean, onDismiss: () -> Unit) {
             },
             reorderAction(home, bot.pinned, "home.bot.reorder"),
             if (!bot.pinned) MenuAction("Select", Icons.Rounded.CheckCircle, "home.bot.select") { home.toggle(bot.id) } else null,
-            MenuAction("Move to folder", Icons.Rounded.Folder, "home.bot.folder") { home.movingBot = bot },
+            MenuAction("Move to folder", Icons.Rounded.Folder, "home.bot.folder") { home.moving = listOf(bot) },
             MenuAction("Open profile", Icons.Rounded.Person, "home.bot.profile") { home.openProfile(bot.id) },
             MenuAction("Copy desktop link", Icons.AutoMirrored.Rounded.OpenInNew, "home.bot.desktop") {
                 val cm = context.getSystemService(ClipboardManager::class.java)

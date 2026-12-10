@@ -1,5 +1,14 @@
 package bot.dusk.nativeapp.ui.common
 
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.Motion
+import bot.dusk.nativeapp.ui.theme.LowResolution
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.Color
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import bot.dusk.nativeapp.ui.theme.Surface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -125,10 +134,14 @@ fun MenuLayer(menus: Menus) {
     val scope = rememberCoroutineScope()
     val shown = remember(open.id) { Animatable(0f) }
     var closing by remember(open.id) { mutableStateOf(false) }
+    val backdrop = LocalBackdrop.current
     LaunchedEffect(open.id) {
         haptic(Haptic.TAP)
-        if (still) shown.snapTo(1f) else shown.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 650f))
+        if (still) shown.snapTo(1f) else shown.animateTo(1f, spring(Motion.SpatialDamping, Motion.SpatialStiffness * 1.6f))
     }
+    // what the menu was opened from recedes a little while the menu is up
+    if (!still) LaunchedEffect(open.id) { snapshotFlow { shown.value }.collect { backdrop.depth = it.coerceIn(0f, 1f) } }
+    DisposableEffect(open.id) { onDispose { backdrop.depth = 0f } }
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
@@ -146,6 +159,21 @@ fun MenuLayer(menus: Menus) {
     var origin by remember(open.id) { mutableStateOf(TransformOrigin(1f, 0f)) }
     CompositionLocalProvider(LocalHaze provides open.haze) {
     Box(Modifier.fillMaxSize().pointerInput(open.id) { detectTapGestures { close() } }.testTag("menu.scrim")) {
+        // the screen behind frosts over as the menu opens: a light blur that fades in, never re-blurred per frame by radius
+        val behind = open.haze
+        if (behind != null && !still) Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer { alpha = shown.value.coerceIn(0f, 1f) }
+                .hazeEffect(
+                    state = behind,
+                    style = HazeStyle(
+                        backgroundColor = Color.Black,
+                        tints = listOf(HazeTint(Color.Black.copy(alpha = if (LocalDusk.current.dark) 0.30f else 0.10f))),
+                        blurRadius = 10.dp, noiseFactor = 0f, fallbackTint = HazeTint(Color.Black.copy(alpha = 0.35f)),
+                    ),
+                    block = LowResolution,
+                ),
+        )
         Layout(
             content = {
                 Column(

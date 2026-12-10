@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.Motion
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.DisposableEffect
 import bot.dusk.nativeapp.ui.theme.Surface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -146,9 +150,13 @@ fun MessageMenu(
     val progress = remember { Animatable(0f) }
     var closing by remember { mutableStateOf(false) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val backdrop = LocalBackdrop.current
     LaunchedEffect(Unit) {
-        if (dusk.reducedMotion) progress.snapTo(1f) else progress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 520f))
+        if (dusk.reducedMotion) progress.snapTo(1f) else progress.animateTo(1f, spring(Motion.SpatialDamping, Motion.SpatialStiffness))
     }
+    // the chat recedes behind the menu as it opens, and comes back as it closes; Reduced motion keeps it in place
+    if (!dusk.reducedMotion) LaunchedEffect(Unit) { snapshotFlow { progress.value }.collect { backdrop.depth = it.coerceIn(0f, 1f) } }
+    DisposableEffect(Unit) { onDispose { backdrop.depth = 0f } }
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true

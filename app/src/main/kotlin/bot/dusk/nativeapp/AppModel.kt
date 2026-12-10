@@ -24,6 +24,9 @@ import bot.dusk.nativeapp.data.VaultContents
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.AccountClient
 import bot.dusk.nativeapp.protocol.HomeLayout
+import bot.dusk.nativeapp.protocol.FolderOrder
+import bot.dusk.nativeapp.protocol.putSyncedPref
+import bot.dusk.nativeapp.protocol.syncedPrefs
 import bot.dusk.nativeapp.protocol.AccountDevice
 import bot.dusk.nativeapp.protocol.Codec
 import bot.dusk.nativeapp.protocol.DeviceInfo
@@ -111,6 +114,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun onStart(owner: LifecycleOwner) {
             inFront = true
             _workspace.value?.nudge(networkChanged = false)
+            _workspace.value?.present()
         }
 
         override fun onStop(owner: LifecycleOwner) { inFront = false }
@@ -130,6 +134,36 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun homeLayout(placeId: String): Flow<HomeLayout> = settings.homeLayout(placeId)
     fun saveHomeLayout(placeId: String, layout: HomeLayout) {
         viewModelScope.launch { settings.setHomeLayout(placeId, layout) }
+    }
+
+    /** The home's folder order for [placeId], as this phone keeps it. */
+    fun folderOrder(placeId: String): Flow<List<String>> = settings.folderOrder(placeId)
+
+    /**
+     * Reads the person's synced folder order (`duskbot.sidebarSectionOrder.v1`, the one the desktop sidebar keeps) and
+     * keeps it on the phone. A workspace that keeps no synced preferences for this session (403 or 404) leaves the phone's
+     * own order as it is.
+     */
+    suspend fun pullFolderOrder(ws: Workspace) {
+        val client = ws.client ?: return
+        val placeId = ws.saved.place.id
+        val prefs = runCatching { client.syncedPrefs() }.getOrNull() ?: return
+        val (value, _) = FolderOrder.fromPrefs(prefs) ?: return
+        val names = FolderOrder.names(value)
+        settings.saveFolderOrderSynced(placeId, value)
+        if (names.isNotEmpty()) settings.saveFolderOrder(placeId, names)
+    }
+
+    /** Keeps [names] as the folder order on this phone at once, then on the workspace where it keeps one, so the desktop follows. */
+    fun saveFolderOrder(ws: Workspace, names: List<String>) {
+        val placeId = ws.saved.place.id
+        viewModelScope.launch {
+            settings.saveFolderOrder(placeId, names)
+            val client = ws.client ?: return@launch
+            val value = FolderOrder.synced(settings.folderOrderSynced(placeId), names)
+            val kept = runCatching { client.putSyncedPref(FolderOrder.PREF, value, System.currentTimeMillis()) }.getOrNull()
+            if (kept == true) settings.saveFolderOrderSynced(placeId, value)
+        }
     }
 
     init {

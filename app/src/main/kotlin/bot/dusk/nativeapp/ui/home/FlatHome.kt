@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.home
 
+import bot.dusk.nativeapp.ui.common.chatBounds
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +92,7 @@ import bot.dusk.nativeapp.ui.common.rememberHaptic
 import bot.dusk.nativeapp.ui.common.whenText
 import bot.dusk.nativeapp.ui.theme.BotColors
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.motion
 import bot.dusk.nativeapp.ui.theme.glass
 import bot.dusk.nativeapp.ui.theme.mix
 
@@ -130,6 +132,7 @@ fun LazyListScope.flatHome(
     state: WorkspaceState,
     pinned: List<ChatEntry>,
     entries: List<ChatEntry>,
+    folders: List<String>,
     collapsed: Set<String>,
     toggle: (String) -> Unit,
     open: (Bot) -> Unit,
@@ -165,14 +168,15 @@ fun LazyListScope.flatHome(
             }
         }
     }
-    entries.filter { it.section == null }.forEach { entry ->
-        item(key = entry.key) { FlatRow(entry, state, style, open, openRoom, Modifier.animateItem()) }
+    val (loose, grouped) = byFolder(entries, folders)
+    loose.forEach { entry ->
+        item(key = entry.key) { FlatRow(entry, state, style, open, openRoom, homeItem()) }
     }
-    entries.filter { it.section != null }.groupBy { it.section!! }.forEach { (name, list) ->
+    grouped.forEach { (name, list) ->
         val expanded = name !in collapsed
-        item(key = "folder-$name") { FlatFolder(name, list, expanded, style, Modifier.animateItem()) { toggle(name) } }
+        item(key = "folder-$name") { FlatFolder(name, list, expanded, style, homeItem()) { toggle(name) } }
         if (expanded) list.forEach { entry ->
-            item(key = "$name/${entry.key}") { FlatRow(entry, state, style, open, openRoom, Modifier.animateItem()) }
+            item(key = "$name/${entry.key}") { FlatRow(entry, state, style, open, openRoom, homeItem()) }
         }
     }
 }
@@ -243,6 +247,7 @@ private fun PixelCarousel(pinned: List<ChatEntry>, state: WorkspaceState, open: 
                             translationY = lerp(0f, 4.dp.toPx(), dist)
                         }
                     }
+                    .chatBounds(entry.boundsKey)
                     .clip(cardShape)
 
                 val avatarParallax = Modifier.graphicsLayer {
@@ -392,7 +397,7 @@ private fun FlatRow(entry: ChatEntry, state: WorkspaceState, style: FlatStyle, o
     val picked = entry.key in home.selected
     val pick = animateFloatAsState(if (picked) 1f else 0f, tween(200), label = "picked")
     val pickColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-    Box(modifier.pressScale(press, 0.98f).drawBehind { if (pick.value > 0f) drawRect(pickColor.copy(alpha = pickColor.alpha * pick.value)) }) {
+    Box(modifier.chatBounds(entry.boundsKey).pressScale(press, 0.98f).drawBehind { if (pick.value > 0f) drawRect(pickColor.copy(alpha = pickColor.alpha * pick.value)) }) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(
@@ -523,10 +528,19 @@ private fun Unread(count: Int, style: FlatStyle) {
 @Composable
 private fun FlatFolder(name: String, entries: List<ChatEntry>, expanded: Boolean, style: FlatStyle, modifier: Modifier = Modifier, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val turn by animateFloatAsState(if (expanded) 90f else 0f, label = "folder")
+    val haptic = rememberHaptic()
+    val turn by animateFloatAsState(if (expanded) 90f else 0f, motion.spatialFast(), label = "folder")
     val unread = entries.count { (it is ChatEntry.OfBot && it.bot.unread) || (it is ChatEntry.OfRoom && it.room.unread) }
+    var menu by remember { mutableStateOf(false) }
+    FolderMenu(name, menu) { menu = false }
     Row(
-        modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse $name" else "Expand $name", onClick = onToggle)
+        modifier.fillMaxWidth().combinedClickable(
+            role = Role.Button,
+            onClickLabel = if (expanded) "Collapse $name" else "Expand $name",
+            onLongClickLabel = "Folder actions",
+            onLongClick = { haptic(Haptic.LONG); menu = true },
+            onClick = { haptic(Haptic.TAP); onToggle() },
+        )
             .padding(start = 22.dp, end = 16.dp, top = 16.dp, bottom = 16.dp).testTag("folder.$name"),
         verticalAlignment = Alignment.CenterVertically,
     ) {

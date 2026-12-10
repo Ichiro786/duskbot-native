@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.motion
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -143,6 +144,9 @@ object Images {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
+    /** The decoded image if it is already in memory: lets a row scrolled back into view draw it in its first frame. */
+    fun cached(path: String): ImageBitmap? = cache.get(path)
+
     suspend fun load(workspace: Workspace, path: String, maxSide: Int = 1440): ImageBitmap? {
         cache.get(path)?.let { return it }
         val bytes = workspace.client?.attachmentBytes(path) ?: return null
@@ -160,7 +164,7 @@ object Images {
 
 @Composable
 fun AttachmentImage(workspace: Workspace, path: String, name: String, modifier: Modifier = Modifier, onOpen: (String) -> Unit) {
-    val image by produceState<ImageBitmap?>(null, path, workspace.client) { value = runCatching { Images.load(workspace, path) }.getOrNull() }
+    val image by produceState(Images.cached(path), path, workspace.client) { if (value == null) value = runCatching { Images.load(workspace, path) }.getOrNull() }
     Box(
         modifier.sizeIn(maxWidth = 260.dp, maxHeight = 320.dp).clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable { onOpen(path) },
@@ -532,7 +536,7 @@ fun LiveBubble(text: String?, body: String?, color: String?, onShown: (Int) -> U
         Box(
             Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp))
                 .background(if (dusk.chat == Preset.Tonal) Color.Transparent else dusk.botBubble)
-                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                .animateContentSize(motion.size)
                 .padding(horizontal = 16.dp, vertical = 11.dp),
         ) {
             if (shown.isBlank()) Row(verticalAlignment = Alignment.CenterVertically) {

@@ -67,10 +67,15 @@ Found on the CI emulator once the page showed:
 
 Open:
 
-- **Return from the phone sometimes does not search.** On some CI emulator runs the phone sends the text and both
-  Return key events, the workspace accepts all three, and Google's page stays unsearched. Other runs search. The same
-  keys through the workspace search every time, also with the page as short as the keyboard leaves it, with a resize
-  between the text and Return, and in a new tab. The cause is not found.
+- **Return from the phone sometimes did not search: likely cause fixed, awaiting emulator confirmation.** On some CI
+  emulator runs the phone sent the text and both Return key events, the workspace accepted all three, and Google's page
+  stayed unsearched; the same keys sent separately through the workspace searched every time. What differed was timing:
+  the phone's input drain could put the typed text (`insertText`) and Return in **one** `input_batch`, which the
+  workspace replays back to back, so Return reached Google's search box before its script had read the new text and it
+  searched for nothing. Whether the two shared a batch depended on how fast the drain ran, which is why it was
+  intermittent. Now a commit key (Return or Tab) never joins a batch behind other events (`BrowserInput.take`), and the
+  phone holds it until 160 ms after the last typed text was sent (`BrowserSession.drain`, `COMMIT_SETTLE_MS`).
+  `BrowserReturnTest` covers the batching; the fix has not yet been confirmed by a CI emulator run against real Chrome.
 
 ## Verification
 
@@ -79,5 +84,5 @@ Open:
 | Control parsing, blank-page detection, typed addresses, viewport maths, request summaries without typed text | `BrowserTest` | unit |
 | Live stream against a real Chrome: frames arrive, resize to the phone's shape, release | `InteropTest.liveBrowser` (the fixture runs the bots' browser on Chrome for Testing) | end-to-end (CI and locally) |
 | Typed text and Return open Google's results, whose title reaches the stream, also with the keyboard's shape, a resize before Return and a new tab; a click follows example.com's link | `InteropTest` against the fixture's Chrome | end-to-end (CI) |
-| Start page, typing (the text arrives once), Return, the address bar, tapping example.com's link, swipe scroll on a long page, pinch zoom, menu Back, hand back and take control, full screen, landscape, background and resume | `JourneyTest.browser` on the CI emulator, screenshots 21 and 27–34 | end-to-end (CI emulator); Return failed on some runs, see above |
+| Start page, typing (the text arrives once), Return, the address bar, tapping example.com's link, swipe scroll on a long page, pinch zoom, menu Back, hand back and take control, full screen, landscape, background and resume | `JourneyTest.browser` on the CI emulator, screenshots 21 and 27–34 | end-to-end (CI emulator); Return failed on some runs before the batching fix, see above |
 | Bots with their own VM desktop | That viewer streams over a channel that is not ported. Those bots get a sheet that says so and offers their browser | not implemented |

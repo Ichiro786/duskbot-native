@@ -1,5 +1,10 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.motion
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import bot.dusk.nativeapp.ui.avatar.RoomAvatar
 import bot.dusk.nativeapp.ui.common.MenuAction
 import bot.dusk.nativeapp.ui.common.GlassDropdown
@@ -110,7 +115,8 @@ private fun stepName(message: Message): String =
 fun StepsChip(steps: List<Message>, running: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     var open by rememberSaveable(steps.first().id) { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) 180f else 0f, label = "steps")
+    val m = motion
+    val turn by animateFloatAsState(if (open) 180f else 0f, m.spatialFast(), label = "steps")
     val failed = steps.count { it.tool?.bool("ok") == false }
     val seconds = ((steps.last().at - steps.first().at) / 1000).takeIf { steps.size > 1 && it > 0 }
     val title = if (steps.size == 1) stepName(steps.first()) else "${steps.size} steps · ${stepName(steps.last())}"
@@ -136,7 +142,11 @@ fun StepsChip(steps: List<Message>, running: Boolean = false) {
             }
             Icon(Icons.Rounded.ExpandMore, null, Modifier.padding(start = 4.dp).size(18.dp).rotate(turn), tint = scheme.onSurfaceVariant)
         }
-        AnimatedVisibility(open) {
+        AnimatedVisibility(
+            open,
+            enter = expandVertically(m.size, expandFrom = Alignment.Top) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Top) + fadeOut(m.effectsFast()),
+        ) {
             Column(Modifier.padding(start = 8.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 steps.forEach { ToolLine(it) }
             }

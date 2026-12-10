@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
+import bot.dusk.nativeapp.protocol.deleteSection
 import androidx.lifecycle.Lifecycle
 import kotlin.math.abs
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -392,6 +394,75 @@ class JourneyTest {
         rule.waitUntil(15_000) { has("room.Crew") && !has("tile.room.Crew") }
     }
 
+    /**
+     * Folders: two made through the workspace's sections API, reordered by dragging (saved for this workspace, and
+     * synced where the link may write UI prefs), a chat dragged from one folder into the other, then pull to refresh.
+     * Leaves the workspace as it found it.
+     */
+    private fun folders(model: AppModel) {
+        val ws = model.workspace.value!!
+        val placeId = ws.saved.place.id
+        val loose = ws.state.value.bots.filter { !it.pinned && !it.hidden }
+        assertTrue("the fixture leaves two bots unpinned", loose.size >= 2)
+        val (a, b) = loose[0] to loose[1]
+        ws.moveToFolder(listOf(a.id), "Alpha")
+        rule.waitUntil(15_000) { ws.state.value.bots.first { it.id == a.id }.section == "Alpha" }
+        ws.moveToFolder(listOf(b.id), "Beta")
+        rule.waitUntil(15_000) { ws.state.value.bots.first { it.id == b.id }.section == "Beta" }
+        rule.waitUntil(15_000) { has("folder.Alpha") && has("folder.Beta") }
+        try {
+            fun saved() = runBlocking { model.folderOrder(placeId).first() }
+            val rowPx = 64f * rule.activity.resources.displayMetrics.density
+            rule.onNodeWithTag("folder.Alpha").performScrollTo().performTouchInput { longClick() }
+            await("home.folder.menu")
+            Thread.sleep(400)
+            saveShot("52-folder-menu")
+            tag("home.folder.reorder").performClick()
+            await("reorder.folder.Alpha")
+            rule.onNodeWithTag("reorder.folder.handle.Alpha").performTouchInput {
+                down(center)
+                repeat(30) { moveBy(Offset(0f, rowPx * 1.2f / 30f)) }
+                up()
+            }
+            rule.waitUntil(15_000) { saved().let { it.indexOf("Beta") in 0 until it.indexOf("Alpha") } }
+            Thread.sleep(400)
+            saveShot("53-folders-reordered")
+            tag("home.reorder.done").performClick()
+            rule.waitUntil(10_000) { !has("home.reorder") }
+            val alpha = rule.onNodeWithTag("folder.Alpha").getBoundsInRoot()
+            val beta = rule.onNodeWithTag("folder.Beta").getBoundsInRoot()
+            assertTrue("Beta is now listed above Alpha: $beta $alpha", beta.top < alpha.top)
+
+            // Organize: Beta's chat, dragged down past Alpha's header, joins Alpha on the workspace.
+            rule.onNodeWithTag("folder.Beta").performScrollTo().performTouchInput { longClick() }
+            await("home.folder.menu")
+            tag("home.folder.organize").performClick()
+            await("organize.folder.Alpha")
+            rule.onNodeWithTag("reorder.handle.${b.name}").performTouchInput {
+                down(center)
+                repeat(40) { moveBy(Offset(0f, rowPx * 1.4f / 40f)) }
+                up()
+            }
+            rule.waitUntil(15_000) { ws.state.value.bots.first { it.id == b.id }.section == "Alpha" }
+            Thread.sleep(400)
+            saveShot("54-folder-organized")
+            tag("home.reorder.done").performClick()
+            rule.waitUntil(10_000) { !has("home.reorder") }
+
+            // Pull to refresh re-reads the workspace and keeps the folders.
+            tag("home.refresh").performTouchInput { swipeDown(startY = top + 40f, endY = top + 900f) }
+            rule.waitUntil(15_000) { has("folder.Alpha") }
+        } finally {
+            ws.moveToFolder(listOf(a.id, b.id), null)
+            rule.waitUntil(15_000) { ws.state.value.bots.filter { it.id == a.id || it.id == b.id }.all { it.section == null } }
+            runBlocking {
+                runCatching { ws.client!!.deleteSection("Alpha") }
+                runCatching { ws.client!!.deleteSection("Beta") }
+                ws.refresh()
+            }
+        }
+    }
+
     private fun walk() {
         val model = ViewModelProvider(rule.activity)[AppModel::class.java]
         if (has("pair.landing")) saveShot("00-pair")
@@ -486,6 +557,7 @@ class JourneyTest {
         Thread.sleep(500)
         saveShot("36-bot-menu-glass")
         rooms(model)
+        folders(model)
 
         tag("home.settings").performClick()
         await("settings")

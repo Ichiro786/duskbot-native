@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.PushPin
@@ -46,7 +47,7 @@ import bot.dusk.nativeapp.ui.theme.glass
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
-enum class Reorder { Pinned, Chats }
+enum class Reorder { Pinned, Chats, Folders }
 
 /**
  * What the home list is doing besides listing: chats picked for one action, a group being reordered, a room being made;
@@ -58,7 +59,13 @@ class HomeControl {
         private set
     var reordering by mutableStateOf<Reorder?>(null)
     var newRoom by mutableStateOf<Set<String>?>(null)
-    var movingBot by mutableStateOf<bot.dusk.nativeapp.protocol.Bot?>(null)
+    /** Bots being moved to a folder, from a bot's hold menu or the selection bar. */
+    var moving by mutableStateOf<List<bot.dusk.nativeapp.protocol.Bot>?>(null)
+    var renamingFolder by mutableStateOf<String?>(null)
+    var deletingFolder by mutableStateOf<String?>(null)
+    var folderCount by mutableStateOf(0)
+    var allCollapsed by mutableStateOf(false)
+    var collapseAll: (Boolean) -> Unit = {}
     var openProfile: (String) -> Unit = {}
     var pinnedRooms by mutableStateOf(setOf<String>())
     var pinnedCount by mutableStateOf(0)
@@ -116,6 +123,10 @@ fun SelectionBar(ws: Workspace, state: WorkspaceState, control: HomeControl, mod
                 rooms.forEach { room -> ws.act { it.markRead(null, room.id, room.threadId) } }
                 control.clear()
             }, modifier = Modifier.testTag("select.read")) { Icon(Icons.Rounded.MarkChatRead, "Mark as read") }
+            IconButton(enabled = bots.isNotEmpty() && rooms.isEmpty(), onClick = {
+                control.moving = bots
+                control.clear()
+            }, modifier = Modifier.testTag("select.folder")) { Icon(Icons.Rounded.DriveFileMove, "Move to folder") }
             IconButton(enabled = bots.isNotEmpty() && rooms.isEmpty(), onClick = {
                 control.newRoom = bots.map { it.id }.toSet()
                 control.clear()

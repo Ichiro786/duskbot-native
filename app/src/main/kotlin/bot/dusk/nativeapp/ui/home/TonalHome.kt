@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.home
 
+import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
@@ -76,6 +78,7 @@ import bot.dusk.nativeapp.ui.common.whenText
 import bot.dusk.nativeapp.ui.theme.BotColors
 import bot.dusk.nativeapp.ui.theme.Cookie9
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.motion
 import bot.dusk.nativeapp.ui.theme.mix
 
 /** One line of the Tonal chats list: a bot's current conversation or a room. */
@@ -95,6 +98,12 @@ sealed interface ChatEntry {
         override val at get() = room.messages?.lastOrNull { !it.hidden }?.at ?: room.createdAt
         override val section get() = room.section?.takeIf { it.isNotBlank() }
     }
+}
+
+/** The key the row shares with its chat screen for the Home → Chat container transform. */
+val ChatEntry.boundsKey: String get() = when (this) {
+    is ChatEntry.OfBot -> chatBoundsKey(bot.id, null)
+    is ChatEntry.OfRoom -> chatBoundsKey(null, room.id)
 }
 
 fun Bot.unreadChats(): Int = tasks.count { it.unread && !it.hidden && !it.archived }.coerceAtLeast(if (unread) 1 else 0)
@@ -141,6 +150,7 @@ fun LazyListScope.tonalHome(
     state: WorkspaceState,
     pinned: List<ChatEntry>,
     entries: List<ChatEntry>,
+    folders: List<String>,
     collapsed: Set<String>,
     toggle: (String) -> Unit,
     open: (Bot) -> Unit,
@@ -159,8 +169,7 @@ fun LazyListScope.tonalHome(
             }
         }
     }
-    val loose = entries.filter { it.section == null }
-    val sections = entries.filter { it.section != null }.groupBy { it.section!! }
+    val (loose, sections) = byFolder(entries, folders)
     val rows = buildList<@Composable (top: Boolean, bottom: Boolean) -> Unit> {
         loose.forEach { entry -> add { top, bottom -> EntryRow(entry, state, top, bottom, open, openRoom) } }
         sections.forEach { (name, list) ->
@@ -179,7 +188,7 @@ fun LazyListScope.tonalHome(
     if (rows.isNotEmpty()) item(key = "chats-gap") { Spacer(Modifier.height(10.dp)) }
     rows.forEachIndexed { index, row ->
         item(key = keys[index]) {
-            Box(Modifier.animateItem().padding(horizontal = 12.dp, vertical = 1.dp)) { row(index == 0, index == rows.lastIndex) }
+            Box(homeItem().padding(horizontal = 12.dp, vertical = 1.dp)) { row(index == 0, index == rows.lastIndex) }
         }
     }
 }
@@ -291,7 +300,7 @@ private fun EntryRow(
     val press = remember { MutableInteractionSource() }
     val home = LocalHome.current
     val picked = entry.key in home.selected
-    Segment(top, bottom, Modifier.pressScale(press, 0.97f), picked) {
+    Segment(top, bottom, Modifier.chatBounds(entry.boundsKey).pressScale(press, 0.97f), picked) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(
@@ -404,11 +413,20 @@ private fun androidx.compose.foundation.layout.RowScope.RoomRowBody(room: Room, 
 @Composable
 private fun FolderRow(name: String, entries: List<ChatEntry>, expanded: Boolean, top: Boolean, bottom: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val turn by animateFloatAsState(if (expanded) 180f else 0f, label = "folder")
+    val haptic = rememberHaptic()
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, motion.spatialFast(), label = "folder")
     val unread = entries.count { (it is ChatEntry.OfBot && it.bot.unread) || (it is ChatEntry.OfRoom && it.room.unread) }
+    var menu by remember { mutableStateOf(false) }
+    FolderMenu(name, menu) { menu = false }
     Segment(top, bottom) {
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse $name" else "Expand $name", onClick = onToggle)
+            Modifier.fillMaxWidth().combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "Collapse $name" else "Expand $name",
+                onLongClickLabel = "Folder actions",
+                onLongClick = { haptic(Haptic.LONG); menu = true },
+                onClick = { haptic(Haptic.TAP); onToggle() },
+            )
                 .padding(horizontal = 14.dp, vertical = 12.dp).testTag("folder.$name"),
             verticalAlignment = Alignment.CenterVertically,
         ) {

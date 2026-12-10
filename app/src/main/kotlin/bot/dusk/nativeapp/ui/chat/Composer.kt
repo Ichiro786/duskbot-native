@@ -127,6 +127,7 @@ import bot.dusk.nativeapp.ui.theme.Cookie9
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
+import bot.dusk.nativeapp.ui.theme.motion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -234,7 +235,12 @@ fun ComposerBar(
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AnimatedVisibility(state.picker, enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(), exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()) {
+        val m = motion
+        AnimatedVisibility(
+            state.picker,
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
+        ) {
             Row(
                 Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).padding(10.dp).testTag(ComposerTags.PICKER),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -244,31 +250,55 @@ fun ComposerBar(
                 PickerOption(Icons.Rounded.Description, "Files", "Any document", Cookie4, Modifier.weight(1f)) { state.picker = false; onFiles() }
             }
         }
-        val context = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
+        val live = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
             ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.AutoMirrored.Rounded.Reply }
-        if (context != null) Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), elevated = false, style = LocalDusk.current.chat).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Keep the last banner while it animates out so the text doesn't vanish mid-collapse.
+        var shownContext by remember { mutableStateOf(live) }
+        if (live != null) shownContext = live
+        AnimatedVisibility(
+            live != null,
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
         ) {
-            Icon(context.second, null, Modifier.size(18.dp), tint = scheme.primary)
-            Spacer(Modifier.width(10.dp))
-            Text(context.first, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            SmallIcon(Icons.Rounded.Close, "Cancel") {
-                if (state.editing != null) state.clear() else state.replyTo = null
+            val context = shownContext ?: return@AnimatedVisibility
+            Row(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), elevated = false, style = LocalDusk.current.chat)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("composer.context"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(context.second, null, Modifier.size(18.dp), tint = scheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Text(context.first, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                SmallIcon(Icons.Rounded.Close, "Cancel") {
+                    if (state.editing != null) state.clear() else state.replyTo = null
+                }
             }
         }
-        if (state.uploads.isNotEmpty()) {
+        AnimatedVisibility(
+            state.uploads.isNotEmpty(),
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.uploads, key = { it.id }) { upload ->
                     UploadChip(
                         upload = upload,
                         onRemove = { state.uploads.remove(upload) },
                         onRetry = if (upload.failed != null && upload.sourceUri != null && onRetryUpload != null) ({ onRetryUpload(upload) }) else null,
+                        modifier = if (m.still) Modifier else Modifier.animateItem(fadeInSpec = m.effects(), placementSpec = m.offset, fadeOutSpec = m.effectsFast()),
                     )
                 }
             }
-            val firstFailure = state.uploads.firstOrNull { it.failed != null }
-            if (firstFailure != null) {
+            val failure = state.uploads.firstOrNull { it.failed != null }
+            var firstFailure by remember { mutableStateOf(failure) }
+            if (failure != null) firstFailure = failure
+            AnimatedVisibility(
+                failure != null,
+                enter = expandVertically(m.size) + fadeIn(m.effects()),
+                exit = shrinkVertically(m.sizeFast) + fadeOut(m.effectsFast()),
+            ) {
+                val shown = firstFailure ?: return@AnimatedVisibility
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.errorContainer.copy(alpha = 0.85f))
                         .padding(horizontal = 12.dp, vertical = 8.dp).testTag("composer.uploadError"),
@@ -277,23 +307,25 @@ fun ComposerBar(
                 ) {
                     Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(16.dp), tint = scheme.onErrorContainer)
                     Text(
-                        "${firstFailure.name}: ${firstFailure.failed}",
+                        "${shown.name}: ${shown.failed}",
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onErrorContainer,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (firstFailure.sourceUri != null && onRetryUpload != null) {
+                    if (shown.sourceUri != null && onRetryUpload != null) {
                         Text(
                             "Retry",
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.error,
-                            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onRetryUpload(firstFailure) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onRetryUpload(shown) }.padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("composer.uploadRetry"),
                         )
                     }
                 }
             }
+          }
         }
 
         // Composer card: text field on top, compact action row (+ attachment, model chip, mic, send/stop) below
@@ -461,12 +493,12 @@ private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null) {
+private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val thumb by produceState<ImageBitmap?>(null, upload.preview) { value = upload.preview?.let { runCatching { Images.decode(it, 256) }.getOrNull() } }
     val failed = upload.failed != null
     Box(
-        Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
+        modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
             .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
             .let { if (failed) it.border(1.5.dp, scheme.error, RoundedCornerShape(18.dp)) else it }
             .let { if (failed && onRetry != null) it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry) else it },
@@ -535,24 +567,56 @@ private fun prepareImageBytesForUpload(bytes: ByteArray, mime: String, name: Str
             var sample = 1
             while (maxDim / sample > MAX_IMAGE_DIMENSION) sample *= 2
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?.let { upright(it, bytes) }
         }
     }.getOrNull() ?: return Triple(bytes, mime, name)
 
+    var current: Bitmap = bitmap
     try {
-        for (quality in intArrayOf(88, 76, 62)) {
-            val out = ByteArrayOutputStream()
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                val encoded = out.toByteArray()
-                if (encoded.size.toLong() <= UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES) {
-                    val base = name.substringBeforeLast('.', name)
-                    return Triple(encoded, "image/jpeg", "$base.jpg")
+        // Lower the quality first, then the size: a busy 2560 px photo can still exceed the 10 MB image limit.
+        repeat(3) {
+            for (quality in intArrayOf(88, 76, 62)) {
+                val out = ByteArrayOutputStream()
+                if (current.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    val encoded = out.toByteArray()
+                    if (encoded.size.toLong() <= UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES) {
+                        val base = name.substringBeforeLast('.', name)
+                        return Triple(encoded, "image/jpeg", "$base.jpg")
+                    }
                 }
             }
+            val smaller = Bitmap.createScaledBitmap(current, (current.width * 0.7f).toInt().coerceAtLeast(1), (current.height * 0.7f).toInt().coerceAtLeast(1), true)
+            if (smaller !== current) current.recycle()
+            current = smaller
         }
     } finally {
-        bitmap.recycle()
+        current.recycle()
     }
     return Triple(bytes, mime, name)
+}
+
+/**
+ * BitmapFactory (used below API 28) ignores EXIF orientation, and the JPEG we re-encode carries none, so a portrait
+ * camera photo would arrive sideways. Rotates/flips the decoded bitmap to how the camera meant it.
+ */
+private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        android.media.ExifInterface(bytes.inputStream()).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+    val matrix = android.graphics.Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.preScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.preScale(-1f, 1f) }
+        else -> return bitmap
+    }
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
 }
 
 internal fun uploadErrorMessage(e: Throwable): String = when (e) {

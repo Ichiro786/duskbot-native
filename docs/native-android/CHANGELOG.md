@@ -1,5 +1,56 @@
 # dusk native for Android: changes
 
+## Unreleased
+
+### Home and folders
+
+- Folders can be reordered by dragging (hold a folder → Reorder folders). The order is kept per workspace on the phone
+  and, where the link may write the workspace's UI prefs, synced with the desktop's sidebar order.
+- Organize chats (hold a folder → Organize chats) drags a bot from one folder into another; rooms stay in their own
+  folder because the workspace has no route to move them. Selected bots can be moved to a folder from the selection bar.
+- Folders can be renamed and deleted from their hold menu, and collapsed or expanded one at a time or all at once.
+- Dragged rows lift with a spring and slight scale, the others make room with spring placement, and a haptic tick marks
+  each slot (a stronger one when crossing into another folder).
+- Pull to refresh re-reads the workspace and the synced folder order.
+
+### Motion
+
+- One motion system with the Material 3 Expressive spring tokens: spatial springs for movement and size, effects
+  springs (no bounce) for fades and colour. Reduced motion turns every one of them into a snap.
+- Opening a chat from Home grows the bot or room row into the conversation (shared bounds) and shrinks back on return;
+  other screens move on a shared axis with a fade-through, which removes the double-exposure ghosting on forward
+  navigation.
+- Holding a message or opening a frosted menu scales the screen behind back to 0.97× in the draw phase, with the blur
+  fading in.
+- Folder chevrons, tool-step chips, the streaming reply's growth, the attachment picker, upload chips, the reply/edit
+  banner and the upload error line use the springs; a new message arrives on a spatial spring.
+
+### Attachments
+
+- A photo re-encoded on Android 8–8.1 is turned upright from its EXIF orientation.
+- A photo that is still over 10 MB at the lowest JPEG quality is scaled down step by step instead of being sent as-is
+  and refused.
+
+### Browser
+
+- Return (and Tab) from the key row is never sent in the same batch as the typed text before it, and waits 160 ms after
+  that text: the likely cause of searches that intermittently did nothing.
+
+### Performance
+
+- A baseline profile (with `profileinstaller`) compiles startup, Home and Chat ahead of time on sideloaded installs.
+- Read-only collections are treated as stable by the Compose compiler; every restartable composable is skippable
+  (`-PcomposeReports` writes the reports).
+- Glass blurs a quarter-resolution backdrop while a list scrolls, and phones with less than 4 GB of memory get the
+  styles' opaque tint instead of a live blur.
+- Images already decoded are drawn in a row's first frame when it scrolls back into view, so rows no longer jump.
+
+### Workspace and app
+
+- Presence: the app tells the workspace when you are here and which conversation is open.
+- Phone app updates: Settings → About checks this app's GitHub releases, downloads a newer APK, verifies it against
+  `SHA256SUMS` and opens Android's installer.
+
 ## 0.4.3
 
 ### Glass and surfaces
