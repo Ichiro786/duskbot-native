@@ -22,6 +22,9 @@ import bot.dusk.nativeapp.protocol.Woke
 import bot.dusk.nativeapp.protocol.Flushed
 import bot.dusk.nativeapp.protocol.Outbox
 import bot.dusk.nativeapp.protocol.Outgoing
+import bot.dusk.nativeapp.protocol.QueuedItem
+import bot.dusk.nativeapp.protocol.cancelQueued
+import bot.dusk.nativeapp.protocol.steerQueued
 import bot.dusk.nativeapp.protocol.Power
 import bot.dusk.nativeapp.protocol.Snapshot
 import bot.dusk.nativeapp.protocol.WakeOutcome
@@ -115,6 +118,8 @@ data class WorkspaceState(
     val failedSends: Set<String> = emptySet(),
     val olderLoading: Set<String> = emptySet(),
     val noOlder: Set<String> = emptySet(),
+    /** Messages waiting for a bot's running turn, by thread (the server's steer queue). */
+    val steerQueue: Map<String, List<QueuedItem>> = emptyMap(),
 )
 
 data class Notice(
@@ -511,6 +516,7 @@ class Workspace(
                 bots = nextBots,
                 rooms = nextRooms,
                 sections = connected.snapshot.sections,
+                steerQueue = connected.snapshot.queued,
                 working = emptySet(),
             ).withQueued()
         }
@@ -560,7 +566,7 @@ class Workspace(
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
                     val nextRooms = snapshot.rooms
                     resetLiveFromSnapshot(nextBots, nextRooms)
-                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, working = emptySet()).withQueued() }
+                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, working = emptySet()).withQueued() }
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -612,6 +618,7 @@ class Workspace(
                 ))
             }
             is Frame.PowerOff -> poweredOff = true
+            is Frame.Queued -> _state.update { it.copy(steerQueue = frame.queues) }
             is Frame.Other -> Unit
         }
     }
@@ -751,8 +758,9 @@ class Workspace(
         replyToId: String? = null,
         sendId: String = UUID.randomUUID().toString(),
         mentions: List<String> = emptyList(),
+        followUp: String? = null,
     ) {
-        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions)
+        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, followUp)
         _state.update { it.withMessage(threadId, local(item)).copy(failedSends = it.failedSends - sendId) }
         scope.launch {
             sending.withLock {
@@ -771,7 +779,7 @@ class Workspace(
         val done = sending.withLock {
             val client = client ?: return
             val drained = outbox.flush(
-                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId) },
+                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId, followUp = it.followUp) },
                 report = { result ->
                     if (result is Flushed.Refused) {
                         _state.update { it.copy(failedSends = it.failedSends + result.item.sendId) }
@@ -894,7 +902,7 @@ class Workspace(
             val snapshot = c.snapshot()
             val previous = _state.value.bots.associateBy { it.id }
             val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
-            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections).withQueued() }
+            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections, steerQueue = snapshot.queued).withQueued() }
             true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -1069,6 +1077,15 @@ class Workspace(
 
     fun dismissConnector(botId: String, messageId: String, threadId: String) =
         act { it.dismissConnectorCard(botId, messageId, threadId) }
+
+    /** Takes a waiting message back; it drops from the queue as soon as the server says so. */
+    fun cancelQueued(botId: String, threadId: String, queueId: String) {
+        _state.update { s -> s.copy(steerQueue = s.steerQueue.mapValues { (_, l) -> l.filterNot { it.queueId == queueId } }.filterValues { it.isNotEmpty() }) }
+        act { it.cancelQueued(botId, threadId, queueId) }
+    }
+
+    /** Steers the waiting messages into the running turn now, without stopping it. */
+    fun steerQueued(botId: String, threadId: String, queueId: String) = act { it.steerQueued(botId, threadId, queueId) }
 
     fun sendWidgetAction(botId: String, threadId: String, messageId: String, ref: String, rev: Int, values: JsonObject? = null) =
         act { it.sendWidgetAction(botId, threadId, messageId, ref, rev, values) }

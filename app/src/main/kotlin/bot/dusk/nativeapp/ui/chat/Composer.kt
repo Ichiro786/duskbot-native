@@ -16,6 +16,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import bot.dusk.nativeapp.ui.common.MenuHeader
+import bot.dusk.nativeapp.ui.common.MenuAction
+import bot.dusk.nativeapp.ui.common.GlassDropdown
+import bot.dusk.nativeapp.protocol.FollowUp
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -234,6 +244,7 @@ fun ComposerBar(
     onModel: (() -> Unit)? = null,
     onRetryUpload: ((Upload) -> Unit)? = null,
     onCall: (() -> Unit)? = null,
+    onSendAs: ((String) -> Unit)? = null,
 ) {
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
@@ -369,7 +380,7 @@ fun ComposerBar(
                     if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) {
                         VoiceButton(onVoice, onCall, Modifier.focusProperties { canFocus = false })
                     }
-                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true)
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true, onSendAs = onSendAs)
                 }
             }
         } else {
@@ -393,7 +404,7 @@ fun ComposerBar(
                         )
                     }
                     if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) VoiceButton(onVoice, onCall, Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false })
-                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false)
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false, onSendAs = onSendAs)
                 }
             }
         }
@@ -428,6 +439,10 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     }
 }
 
+/**
+ * Send, or Stop while the bot works with nothing typed. With [onSendAs], a long press on Send while the bot works
+ * chooses how the message meets the running turn: steer it in, queue it for after, or stop and restart.
+ */
 @Composable
 private fun SendOrStopButton(
     state: ComposerState,
@@ -437,23 +452,28 @@ private fun SendOrStopButton(
     onSend: () -> Unit,
     onStop: () -> Unit,
     compact: Boolean,
+    onSendAs: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val showStop = working && !state.canSend
     val lit = showStop || state.canSend
+    val chooses = onSendAs != null && working && state.canSend && state.editing == null
+    var menu by remember { mutableStateOf(false) }
     val sendGround by animateColorAsState(
         if (lit) scheme.primary else if (LocalDusk.current.chat == Preset.Ink) Color.Transparent else scheme.surfaceContainerHighest,
         tween(180), label = "send",
     )
+    val tap = { if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() } }
     Box(
         Modifier
             .let { if (compact) it.size(width = 42.dp, height = 38.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
             .focusProperties { canFocus = false }.clip(CircleShape)
             .background(sendGround)
-            .clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button) {
-                if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() }
+            .let {
+                if (chooses) it.combinedClickable(enabled = enabled, role = Role.Button, onLongClick = { haptic(Haptic.LONG); menu = true }, onClick = tap)
+                else it.clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button, onClick = tap)
             }
-            .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else "Send" }
+            .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else if (chooses) "Send. Hold to steer, queue or restart" else "Send" }
             .testTag(if (showStop) ComposerTags.STOP else ComposerTags.SEND),
         contentAlignment = Alignment.Center,
     ) {
@@ -463,6 +483,14 @@ private fun SendOrStopButton(
                 null,
                 Modifier.size(if (compact) 20.dp else 22.dp),
                 tint = if (lit) scheme.onPrimary else scheme.onSurfaceVariant,
+            )
+        }
+        if (onSendAs != null) GlassDropdown(menu, { menu = false }, tag = "composer.followUp") {
+            listOf(
+                MenuHeader("While it works"),
+                MenuAction("Steer into this turn", Icons.AutoMirrored.Rounded.CallMerge, "followUp.steer") { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.STEER) },
+                MenuAction("Queue for after", Icons.AutoMirrored.Rounded.PlaylistAdd, "followUp.queue") { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.QUEUE) },
+                MenuAction("Stop and restart", Icons.Rounded.RestartAlt, "followUp.restart", destructive = true) { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.RESTART) },
             )
         }
     }
@@ -797,9 +825,30 @@ fun Composer(
     }
     val canDictate = remember { voiceIntent.resolveActivity(context.packageManager) != null }
 
+    fun sendNow(followUp: String?) {
+        val editing = state.editing
+        if (editing != null && botId != null) {
+            val text = state.text.text.trim()
+            val kept = splitAttachments(editing.text)
+            val full = composeMessage(text, kept.images, kept.files)
+            workspace.act { it.edit(botId, threadId, editing.id, full) }
+        } else {
+            val outgoing = state.outgoing()
+            workspace.send(
+                botId, roomId, threadId, outgoing, state.replyTo?.id,
+                mentions = if (roomId != null) mentioned(outgoing, members) else emptyList(),
+                followUp = if (working) followUp else null,
+            )
+        }
+        state.clear()
+        scope.launch { settings.saveDraft(threadId, "") }
+        onSent()
+    }
+
     val query = if (roomId != null) state.mentionQuery() else null
     val matches = query?.let { q -> members.filter { it.name.startsWith(q, ignoreCase = true) || it.name.contains(" $q", ignoreCase = true) } }.orEmpty()
     Column(modifier) {
+        if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
         AnimatedVisibility(matches.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             MentionChips(matches) { state.completeMention(it.name); focus.requestFocus() }
         }
@@ -816,21 +865,8 @@ fun Composer(
                 val rawUri = failedUpload.sourceUri ?: return@ComposerBar
                 scope.attach(context, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)
             },
-            onSend = {
-                val editing = state.editing
-                if (editing != null && botId != null) {
-                    val text = state.text.text.trim()
-                    val kept = splitAttachments(editing.text)
-                    val full = composeMessage(text, kept.images, kept.files)
-                    workspace.act { it.edit(botId, threadId, editing.id, full) }
-                } else {
-                    val outgoing = state.outgoing()
-                    workspace.send(botId, roomId, threadId, outgoing, state.replyTo?.id, mentions = if (roomId != null) mentioned(outgoing, members) else emptyList())
-                }
-                state.clear()
-                scope.launch { settings.saveDraft(threadId, "") }
-                onSent()
-            },
+            onSend = { sendNow(null) },
+            onSendAs = if (botId != null && roomId == null) ({ followUp -> sendNow(followUp) }) else null,
             onStop = { workspace.act { it.interrupt(botId, roomId, threadId) } },
             onPhotos = {
                 val launched = runCatching {
@@ -872,6 +908,37 @@ private fun MentionChips(bots: List<Bot>, onPick: (Bot) -> Unit) {
                 BotAvatar(bot.name, bot.body, bot.color, 30.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("@${bot.name}", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+/**
+ * Messages waiting for the bot's running turn (the server's steer queue): each can be steered in now, or taken back.
+ * They leave the strip when the server drains, steers or cancels them.
+ */
+@Composable
+private fun QueuedStrip(workspace: Workspace, botId: String, threadId: String, working: Boolean) {
+    val queue = workspace.state.collectAsStateWithLifecycle().value.steerQueue[threadId].orEmpty()
+    val scheme = MaterialTheme.colorScheme
+    val haptic = rememberHaptic()
+    AnimatedVisibility(queue.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("composer.queue"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            queue.forEach { item ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerHigh)
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.why ?: "Waiting for this turn", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.text, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (working) TextButton(onClick = { haptic(Haptic.CONFIRM); workspace.steerQueued(botId, threadId, item.queueId) }, modifier = Modifier.testTag("queue.steer")) { Text("Steer now") }
+                    IconButton(onClick = { haptic(Haptic.TAP); workspace.cancelQueued(botId, threadId, item.queueId) }, modifier = Modifier.testTag("queue.cancel")) {
+                        Icon(Icons.Rounded.Close, "Take back", tint = scheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }
