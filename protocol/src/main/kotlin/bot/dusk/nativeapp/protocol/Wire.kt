@@ -221,6 +221,9 @@ data class Message(
     val connector: ConnectorCard? get() = raw.obj("connector")?.let(ConnectorCard::from)
     val widget: WidgetCard? get() = raw.obj("widget")?.let(WidgetCard::from)
     /** An app row (kind "app"): bot HTML or an MCP server's UI, drawn in a sandboxed frame; [text] is its fallback. */
+    /** A `digest` row's turn summary; the row itself stays hidden and the summary shows under the reply it covers. */
+    val digest: TurnDigest? get() = if (kind == "digest") raw.obj("digest")?.let(TurnDigest::from) else null
+    val turnId: String? get() = raw.str("turnId")?.takeIf { it.isNotEmpty() }
     val app: AppPayload? get() = if (kind == "app") raw.obj("app")?.let(AppPayload::from) else null
 
     val failedReply: FailedReplyInfo? get() {

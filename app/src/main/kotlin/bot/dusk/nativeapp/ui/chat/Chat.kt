@@ -264,6 +264,13 @@ private fun Conversation(
     val working = threadId in state.working || bot?.busy == true
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
     val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
+    // Each turn's digest shows under the last reply of that turn.
+    val digestAt = remember(messages) {
+        val all = messages.orEmpty()
+        val digests = all.mapNotNull { it.digest }.associateBy { it.turnId }
+        if (digests.isEmpty()) emptyMap()
+        else all.filter { !it.isUser && it.kind == "text" && it.turnId in digests }.associate { it.turnId!! to it.id }.entries.associate { (turn, id) -> id to digests.getValue(turn) }
+    }
     val reader = rememberReader()
     val hasMore = if (bot != null) bot.hasMore && threadId !in state.noOlder else threadId !in state.noOlder && !messages.isNullOrEmpty()
     val loadingOlder = threadId in state.olderLoading
@@ -383,6 +390,10 @@ private fun Conversation(
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
+                if (bot != null && working) item(key = "thinking") {
+                    val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
+                    thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
+                }
                 val latestReply = if (showLive) null else latestReply(entries)
                 items(entries, key = { it.key }) { entry ->
                     val message = entry.first
@@ -445,6 +456,7 @@ private fun Conversation(
                             onJumpToQuote = { id -> focus = id to (focus?.second ?: 0) + 1 },
                         ) }
                     }
+                    digestAt[message.id]?.let { DigestLine(it) }
                     AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
                         ReplyActions(
                             message, reader,

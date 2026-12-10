@@ -168,6 +168,9 @@ class Workspace(
     val state: StateFlow<WorkspaceState> = _state
     private val _streaming = MutableStateFlow<Map<String, String>>(emptyMap())
     val streaming: StateFlow<Map<String, String>> = _streaming
+    private val _thinking = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** The running turn's reasoning as the engine streams it (`reasoning_text`), by thread; the last 8,000 characters. */
+    val thinking: StateFlow<Map<String, String>> = _thinking
     private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
     val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
     private val streamGuard = StreamGuard()
@@ -636,9 +639,14 @@ class Workspace(
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
+                _thinking.update { it - thread }
                 _state.update { it.copy(working = it.working + thread) }
             }
-            "content.delta" -> if (frame.streamKind == null || frame.streamKind == "assistant_text") {
+            "content.delta" -> if (frame.streamKind == "reasoning_text") {
+                val delta = frame.delta ?: return
+                if (thread !in _state.value.working) return
+                _thinking.update { it + (thread to ((it[thread] ?: "") + delta).takeLast(8_000)) }
+            } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
                 val updated = streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working) ?: return
@@ -652,6 +660,7 @@ class Workspace(
                     delay(1_500)
                     streamGuard.clearLive(thread)
                     _streaming.value = streamGuard.liveSnapshot()
+                    _thinking.update { it - thread }
                 }
             }
         }
