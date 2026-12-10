@@ -145,3 +145,19 @@ suspend fun WorkspaceClient.signOutProvider(id: String) { request("POST", path(i
 
 /** The workspace's own explanation of why a check failed. */
 class ProviderRefusal(override val message: String) : Exception(message)
+
+/** The kinds of account the workspace adds more of (server/routes/instances.ts): each lands signed out, as its own engine. */
+enum class AccountKind(val route: String, val label: String) {
+    Claude("/api/instances/claude-accounts", "Claude account"),
+    ChatGpt("/api/instances/chatgpt-accounts", "ChatGPT account"),
+}
+
+/** Adds another account of [kind] named [displayName]; answers its new instance id, to open and sign in. */
+suspend fun WorkspaceClient.addAccount(kind: AccountKind, displayName: String): String? =
+    (request("POST", kind.route, buildJsonObject { put("displayName", displayName.trim().take(80)) }) as? JsonObject)?.str("instanceId")
+
+/** Only accounts and endpoints added this way can be removed; the workspace refuses one a bot still uses. */
+fun removableAccount(id: String): Boolean =
+    listOf("claude-", "chatgpt-", "antigravity-", "openai-compat-").any { id.startsWith(it) }
+
+suspend fun WorkspaceClient.removeAccount(id: String) { request("DELETE", "/api/instances/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") }

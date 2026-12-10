@@ -89,6 +89,17 @@ import bot.dusk.nativeapp.protocol.signInStatus
 import bot.dusk.nativeapp.protocol.signOutProvider
 import bot.dusk.nativeapp.protocol.startSignIn
 import bot.dusk.nativeapp.ui.common.DialogAction
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Add
+import bot.dusk.nativeapp.ui.LocalSnackbar
+import bot.dusk.nativeapp.ui.common.GlassSheet
+import bot.dusk.nativeapp.protocol.removableAccount
+import bot.dusk.nativeapp.protocol.removeAccount
+import bot.dusk.nativeapp.protocol.addAccount
+import bot.dusk.nativeapp.protocol.AccountKind
 import bot.dusk.nativeapp.ui.common.Empty
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import bot.dusk.nativeapp.ui.common.GlassTopBar
@@ -167,8 +178,11 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
         onPauseOrDispose {}
     }
     val loaded = rememberProviders(ws, reload) { fresh.also { fresh = false } }
+    var adding by remember { mutableStateOf(false) }
+    if (adding) AddAccountSheet(ws, onDismiss = { adding = false }, onAdded = { newId -> reload++; open(newId) })
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("providers")) {
         GlassTopBar("Providers", onBack, subtitle = ws.saved.shown) {
+            IconButton(onClick = { adding = true }, modifier = Modifier.testTag("providers.add")) { Icon(Icons.Rounded.Add, "Add an account") }
             IconButton(onClick = { fresh = true; reload++ }, modifier = Modifier.testTag("providers.refresh")) { Icon(Icons.Rounded.Refresh, "Check again") }
         }
         val all = loaded.list
@@ -223,8 +237,29 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     val loaded = rememberProviders(ws, reload) { false }
     val p = loaded.list?.firstOrNull { it.id == id }
+    var removing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    if (removing && p != null) GlassDialog(
+        "Remove ${p.name}?",
+        "Bots stop being able to use it. The workspace refuses while a bot still answers through it.",
+        onDismiss = { removing = false },
+        confirm = DialogAction("Remove", "provider.remove.confirm", destructive = true) {
+            removing = false
+            scope.launch {
+                try { ws.client?.removeAccount(id); onBack() }
+                catch (e: CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(said(e)) }
+            }
+        },
+        dismiss = DialogAction("Cancel") { removing = false },
+        tag = "provider.remove.dialog",
+    )
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("provider.detail")) {
-        GlassTopBar(p?.name ?: "Provider", onBack, subtitle = ws.saved.shown)
+        GlassTopBar(p?.name ?: "Provider", onBack, subtitle = ws.saved.shown) {
+            if (p != null && removableAccount(id) && !p.readOnly) {
+                IconButton(onClick = { removing = true }, modifier = Modifier.testTag("provider.remove")) { Icon(Icons.Rounded.Delete, "Remove this account") }
+            }
+        }
         when {
             p != null -> ProviderBody(model, ws, p, changed = { reload++ })
             loaded.problem != null -> Empty("Provider unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
@@ -465,5 +500,48 @@ private fun NoteCard(note: Note) {
         Icon(if (note.ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline, null, tint = if (note.ok) scheme.onSecondaryContainer else scheme.onErrorContainer)
         Spacer(Modifier.width(12.dp))
         Text(note.text, style = MaterialTheme.typography.bodyMedium, color = if (note.ok) scheme.onSecondaryContainer else scheme.onErrorContainer)
+    }
+}
+
+/**
+ * Adds another Claude or ChatGPT account to the workspace, each its own engine a bot can pick; it lands signed out, so
+ * its page opens next for the sign-in.
+ */
+@Composable
+private fun AddAccountSheet(ws: Workspace, onDismiss: () -> Unit, onAdded: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+    var kind by remember { mutableStateOf(AccountKind.Claude) }
+    var name by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    GlassSheet(onDismiss, tag = "providers.addSheet") { sheet ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Add an account", style = MaterialTheme.typography.titleLarge)
+            Text("Use more than one subscription: each account is its own engine your bots can pick.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                AccountKind.entries.forEachIndexed { i, k ->
+                    SegmentedButton(kind == k, { kind = k }, SegmentedButtonDefaults.itemShape(i, AccountKind.entries.size), Modifier.testTag("providers.kind.${k.name}")) { Text(k.label) }
+                }
+            }
+            OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth().testTag("providers.accountName"), label = { Text("Account name (for example, Work)") }, singleLine = true)
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            Button(
+                onClick = {
+                    val client = ws.client ?: run { problem = "Not connected"; return@Button }
+                    if (name.isBlank()) { problem = "Give the account a name."; return@Button }
+                    busy = true; problem = null
+                    scope.launch {
+                        try {
+                            val newId = client.addAccount(kind, name) ?: throw IllegalStateException("The workspace didn't say which account it added.")
+                            haptic(Haptic.CONFIRM)
+                            sheet.close { onAdded(newId) }
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = said(e) } finally { busy = false }
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp).testTag("providers.addSave"),
+            ) { Text(if (busy) "Adding…" else "Add and sign in") }
+        }
     }
 }
