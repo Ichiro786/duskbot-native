@@ -84,7 +84,7 @@ object Routes {
     const val HOME = "home"
     const val SEARCH = "search"
     const val CHAT = "chat/{botId}?thread={thread}&message={message}"
-    const val ROOM = "room/{roomId}"
+    const val ROOM = "room/{roomId}?message={message}"
     const val PROFILE = "profile/{botId}"
     const val CREATE = "create"
     const val SETTINGS = "settings"
@@ -115,7 +115,7 @@ object Routes {
 
     fun chat(botId: String, thread: String? = null, message: String? = null) =
         "chat/$botId" + listOfNotNull(thread?.let { "thread=$it" }, message?.let { "message=$it" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
-    fun room(roomId: String) = "room/$roomId"
+    fun room(roomId: String, message: String? = null) = "room/$roomId" + (message?.let { "?message=${android.net.Uri.encode(it)}" } ?: "")
     fun profile(botId: String) = "profile/$botId"
     fun browser(botId: String, thread: String?, url: String? = null): String {
         val params = listOfNotNull(
@@ -240,7 +240,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                     val group = hit.groupId
                     when {
                         bot != null -> nav.navigate(Routes.chat(bot, hit.threadId, hit.messageId))
-                        group != null -> nav.navigate(Routes.room(group))
+                        group != null -> nav.navigate(Routes.room(group, hit.messageId))
                     }
                 },
                 openBot = { nav.navigate(Routes.chat(it)) },
@@ -262,11 +262,11 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             )
             }
         }
-        composable(Routes.ROOM) { entry ->
+        composable(Routes.ROOM, arguments = listOf(navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             val roomId = entry.arguments?.getString("roomId") ?: return@composable
             CompositionLocalProvider(LocalScreenScope provides this) {
                 ChatScreen(
-                    model, botId = null, roomId = roomId, thread = null, focusMessage = null, onBack = { nav.popBackStack() }, openProfile = {},
+                    model, botId = null, roomId = roomId, thread = null, focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
                 )
             }
