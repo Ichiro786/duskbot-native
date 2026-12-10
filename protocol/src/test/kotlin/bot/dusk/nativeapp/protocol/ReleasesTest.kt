@@ -10,7 +10,7 @@ class ReleasesTest {
     private fun release(tag: String, apk: String, draft: Boolean = false, sums: Boolean = true) = """
         {"tag_name":"$tag","draft":$draft,"prerelease":true,"html_url":"https://example.test/$tag","body":"notes $tag",
          "assets":[{"name":"$apk","size":42,"browser_download_url":"https://example.test/$tag/$apk"}
-         ${if (sums) ""","{"name":"SHA256SUMS","browser_download_url":"https://example.test/$tag/SHA256SUMS"}""" else ""}]}
+         ${if (sums) """,{"name":"SHA256SUMS","browser_download_url":"https://example.test/$tag/SHA256SUMS"}""" else ""}]}
     """
 
     private fun list(vararg items: String) = WireJson.parseToJsonElement("[${items.joinToString(",")}]").jsonArray

@@ -261,7 +261,7 @@ private fun Conversation(
     TrackScrolling(list)
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
-    val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(threadId in ws.streaming.value)
+    val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
     val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
     val reader = rememberReader()
     val hasMore = if (bot != null) bot.hasMore && threadId !in state.noOlder else threadId !in state.noOlder && !messages.isNullOrEmpty()
@@ -379,7 +379,7 @@ private fun Conversation(
                 ),
             ) {
                 if (showLive) item(key = "live") {
-                    val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(ws.streaming.value[threadId])
+                    val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
                 val latestReply = if (showLive) null else latestReply(entries)
