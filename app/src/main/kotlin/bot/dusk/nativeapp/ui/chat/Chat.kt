@@ -146,7 +146,13 @@ import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.ui.theme.glass
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -233,7 +239,7 @@ private fun Conversation(
     openDesktop: () -> Unit,
     openCall: (String?) -> Unit,
 ) {
-    val haze = LocalHaze.current
+    val haze = remember { HazeState() }
     val snackbar = LocalSnackbar.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -243,19 +249,31 @@ private fun Conversation(
     val list = rememberLazyListState()
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
-    val live = state.streaming[threadId]
+    val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(threadId in ws.streaming.value)
     val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
     val reader = rememberReader()
     val hasMore = if (bot != null) bot.hasMore && threadId !in state.noOlder else threadId !in state.noOlder && !messages.isNullOrEmpty()
     val loadingOlder = threadId in state.olderLoading
-    val showLive = live != null || working
+    val showLive = hasLiveText || working
     val speakers = remember(state.bots, members) {
         state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.color) }
     }
 
     var composerHeight by remember { mutableIntStateOf(0) }
     val still = LocalDusk.current.reducedMotion
-    val bottomPad by animateDpAsState(with(density) { composerHeight.toDp() } + 8.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "composer")
+    val bottomPadAnim = remember { Animatable(0.dp, Dp.VectorConverter) }
+    var bottomPadSnapped by remember(threadId) { mutableStateOf(false) }
+    LaunchedEffect(composerHeight) {
+        if (composerHeight <= 0) return@LaunchedEffect
+        val target = with(density) { composerHeight.toDp() } + 8.dp
+        if (still || !bottomPadSnapped) {
+            bottomPadSnapped = true
+            bottomPadAnim.snapTo(target)
+        } else {
+            bottomPadAnim.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow))
+        }
+    }
+    val bottomPad = bottomPadAnim.value
     val openedAt = remember(threadId) { System.currentTimeMillis() }
     val initial = remember(threadId, messages == null) { messages?.mapTo(HashSet()) { it.id } }
     val handoff = remember(threadId) { IntArray(1) }
@@ -322,24 +340,22 @@ private fun Conversation(
         } else if (hasMore && !loadingOlder && entries.isNotEmpty()) ws.loadOlder(threadId)
     }
     val newest = messages?.lastOrNull()?.id
-    val bottomOf = remember(threadId) { arrayOfNulls<String>(1) }
-    SideEffect {
-        val now = "$newest/$showLive"
-        if (bottomOf[0] != now) {
-            bottomOf[0] = now
-            if (list.firstVisibleItemIndex == 0) list.requestScrollToItem(0)
-        }
+    LaunchedEffect(newest, showLive) {
+        if (list.firstVisibleItemIndex == 0) list.scrollToItem(0)
     }
     LaunchedEffect(newest) {
         if (list.firstVisibleItemIndex in 1..2) list.animateScrollToItem(0)
     }
     val scrolledUnder by remember { derivedStateOf { list.canScrollForward } }
+    val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
+    val messageById = remember(messages) { messages?.associateBy { it.id }.orEmpty() }
 
+    CompositionLocalProvider(LocalHaze provides haze) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
         when {
             messages == null -> Loading(Modifier.fillMaxSize())
             else -> LazyColumn(
-                Modifier.fillMaxSize().let { if (haze != null) it.hazeSource(haze) else it }.testTag("transcript"),
+                Modifier.fillMaxSize().hazeSource(haze).testTag("transcript"),
                 state = list,
                 reverseLayout = true,
                 contentPadding = PaddingValues(
@@ -348,6 +364,7 @@ private fun Conversation(
                 ),
             ) {
                 if (showLive) item(key = "live") {
+                    val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(ws.streaming.value[threadId])
                     LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
                 val latestReply = if (showLive) null else latestReply(entries)
@@ -356,7 +373,7 @@ private fun Conversation(
                     val isNew = remember(entry.key) { message.id in arrived && played.add(entry.key) }
                     val takesOver = remember(entry.key) { if (isNew && !message.isUser && entry is Entry.One) handoff[0].also { handoff[0] = 0 } else 0 }
                     Column(
-                        Modifier.listMotion(this, still).let { if (entry === entries.firstOrNull()) it.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)) else it }
+                        Modifier.listMotion(this, still)
                             .arrive(isNew && takesOver == 0, rise = if (message.isUser) 18.dp else 10.dp, origin = if (message.isUser) TransformOrigin(1f, 1f) else TransformOrigin(0f, 1f)),
                     ) {
                     entry.opensAt?.let { SessionLabel(it) }
@@ -367,8 +384,7 @@ private fun Conversation(
                             HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                         }
                     }
-                    val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
-                    val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap) }
+                    val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap, messageById) }
                     when {
                         entry is Entry.Steps -> StepsChip(entry.steps, running = working && entry === entries.firstOrNull())
                         message.card != null -> CardView(message, ws, bot?.id, threadId)
@@ -484,39 +500,23 @@ private fun Conversation(
                 }
             }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
-            val slashMatches = remember(composer.text.text) { SlashCommands.match(composer.text.text) }
-            if (slashMatches.isNotEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)
-                        .testTag("chat.slashPopup"),
-                ) {
-                    slashMatches.forEach { cmd ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                composer.text = androidx.compose.ui.text.input.TextFieldValue("")
-                                when (cmd.name) {
-                                    "/new" -> bot?.let { ws.newTask(it.id) }
-                                    "/model" -> if (bot != null) modelOpen = true
-                                    "/find" -> findOpen = true
-                                    "/copy" -> {
-                                        val md = ChatSearch.toMarkdown(messages.orEmpty(), bot?.name)
-                                        clipboard.setText(AnnotatedString(md))
-                                        scope.launch { snackbar.showSnackbar("Copied chat as Markdown") }
-                                    }
-                                    "/call" -> if (bot != null) openCall(threadId)
-                                    "/profile" -> if (bot != null) openProfile()
-                                }
-                            }.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(cmd.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SlashCommandPopup(
+                composer = composer,
+                onCommand = { name ->
+                    when (name) {
+                        "/new" -> bot?.let { ws.newTask(it.id) }
+                        "/model" -> if (bot != null) modelOpen = true
+                        "/find" -> findOpen = true
+                        "/copy" -> {
+                            val md = ChatSearch.toMarkdown(messages.orEmpty(), bot?.name)
+                            clipboard.setText(AnnotatedString(md))
+                            scope.launch { snackbar.showSnackbar("Copied chat as Markdown") }
                         }
+                        "/call" -> if (bot != null) openCall(threadId)
+                        "/profile" -> if (bot != null) openProfile()
                     }
-                }
-            }
+                },
+            )
             Composer(
                 composer, ws, model.settings, bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
@@ -592,6 +592,7 @@ private fun Conversation(
         val room = if (bot == null) state.rooms.firstOrNull { it.threadId == threadId } else null
         if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
     }
+    }
 
     deleting?.let { message ->
         GlassDialog(
@@ -604,6 +605,31 @@ private fun Conversation(
         )
     }
 
+}
+
+@Composable
+private fun SlashCommandPopup(composer: ComposerState, onCommand: (String) -> Unit) {
+    val slashMatches = remember(composer.text.text) { SlashCommands.match(composer.text.text) }
+    if (slashMatches.isEmpty()) return
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(vertical = 4.dp)
+            .testTag("chat.slashPopup"),
+    ) {
+        slashMatches.forEach { cmd ->
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    composer.text = androidx.compose.ui.text.input.TextFieldValue("")
+                    onCommand(cmd.name)
+                }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(cmd.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Text(cmd.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

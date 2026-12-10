@@ -273,7 +273,7 @@ fun ConnectionLogScreen(model: AppModel, onBack: () -> Unit) {
         }
         if (entries.isEmpty()) Empty("Nothing yet", "Steps this phone takes to reach ${ws.saved.shown} show here.", Modifier.fillMaxWidth())
         else LazyColumn(Modifier.weight(1f), reverseLayout = true) {
-            items(entries.asReversed()) { e ->
+            items(entries.asReversed(), key = { e -> "${e.at}:${System.identityHashCode(e)}" }) { e ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
                     Text(time.format(Date(e.at)), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.padding(start = 12.dp))

@@ -27,9 +27,13 @@ data class QuotedReply(
 
 private val ATTACHED = Regex("""^\s*<attached-(image|file)\s+path="([^"]*)"(?:\s+name="([^"]*)")?\s*/>\s*$""")
 private val PASTE_OPEN = Regex("""^\s*<pasted-text(?:\s+index="\d+")?>\s*$""")
+private val DECODE_ATTR = Regex("&(quot|lt|gt|amp);|&#(9|10|13);")
+private val WHITESPACE = Regex("\\s+")
+private val FENCE_START = Regex("^(`{3,}|~{3,})")
+private val PREVIEW_MARKUP = Regex("[#>*_`~]+")
 
 /** src/lib/composer-attachments.ts decodeAttachmentAttribute: one pass only, so encoded markup stays text. */
-fun decodeAttribute(value: String): String = Regex("&(quot|lt|gt|amp);|&#(9|10|13);").replace(value) { m ->
+fun decodeAttribute(value: String): String = DECODE_ATTR.replace(value) { m ->
     when (m.groupValues[1].ifEmpty { m.groupValues[2] }) {
         "quot" -> "\""; "lt" -> "<"; "gt" -> ">"; "amp" -> "&"; "9" -> "\t"; "10" -> "\n"; "13" -> "\r"; else -> m.value
     }
@@ -43,7 +47,7 @@ private fun cleanName(path: String, supplied: String?): String {
     val decoded = supplied?.let(::decodeAttribute) ?: path
     val base = decoded.substringAfterLast('/').substringAfterLast('\\')
     val safe = base.map { c -> if (c.code <= 31 || c.code in 127..159 || c.code in 0x202A..0x202E || c.code in 0x2066..0x2069) ' ' else c }
-        .joinToString("").replace(Regex("\\s+"), " ").trim()
+        .joinToString("").replace(WHITESPACE, " ").trim()
     return safe.ifEmpty { "Attached file" }.take(180)
 }
 
@@ -59,7 +63,7 @@ fun splitAttachments(text: String): Split {
     while (i < lines.size) {
         val line = lines[i]
         val trimmed = line.trimStart()
-        val marker = Regex("^(`{3,}|~{3,})").find(trimmed)?.value
+        val marker = FENCE_START.find(trimmed)?.value
         if (fence == null && marker != null) fence = marker
         else if (fence != null && marker != null && trimmed.startsWith(fence) && trimmed.trim().all { it == fence!![0] }) fence = null
         if (fence == null) {
@@ -112,9 +116,10 @@ fun quotedReply(
     messages: List<Message>?,
     botName: String? = null,
     memberNames: Map<String, String> = emptyMap(),
+    byId: Map<String, Message>? = null,
 ): QuotedReply? {
     val targetId = message.replyToId ?: return null
-    val target = messages?.firstOrNull { it.id == targetId }
+    val target = byId?.get(targetId) ?: messages?.firstOrNull { it.id == targetId }
         ?: return QuotedReply(targetId = targetId, author = null, snippet = "Original message unavailable", found = false)
     val author = when {
         target.isUser -> "You"
@@ -127,7 +132,7 @@ fun quotedReply(
 
 fun preview(message: Message): String {
     val media = messageMedia(message)
-    val text = media.text.replace(Regex("[#>*_`~]+"), "").replace(Regex("\\s+"), " ").trim()
+    val text = media.text.replace(PREVIEW_MARKUP, "").replace(WHITESPACE, " ").trim()
     return when {
         message.card != null -> message.card?.str("title") ?: "Asked a question"
         message.secret != null -> "Requested ${message.secret!!.label.ifBlank { "a credential" }}"

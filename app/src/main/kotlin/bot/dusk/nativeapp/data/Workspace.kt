@@ -100,7 +100,6 @@ data class WorkspaceState(
     val bots: List<Bot> = emptyList(),
     val rooms: List<Room> = emptyList(),
     val sections: List<String> = emptyList(),
-    val streaming: Map<String, String> = emptyMap(),
     val working: Set<String> = emptySet(),
     val failedSends: Set<String> = emptySet(),
     val olderLoading: Set<String> = emptySet(),
@@ -151,6 +150,8 @@ class Workspace(
         private set
     private val _state = MutableStateFlow(WorkspaceState())
     val state: StateFlow<WorkspaceState> = _state
+    private val _streaming = MutableStateFlow<Map<String, String>>(emptyMap())
+    val streaming: StateFlow<Map<String, String>> = _streaming
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -555,7 +556,7 @@ class Workspace(
             is Frame.MessageAdded -> {
                 _state.update { s -> s.withMessage(frame.threadId, frame.message) }
                 if (!frame.patch && !frame.message.isUser && frame.message.kind != "activity") {
-                    _state.update { s -> s.copy(streaming = s.streaming - frame.threadId) }
+                    _streaming.update { it - frame.threadId }
                 }
             }
             is Frame.Runtime -> runtime(frame)
@@ -586,18 +587,19 @@ class Workspace(
         when (frame.type) {
             "turn.started" -> {
                 clearing.remove(thread)?.cancel()
-                _state.update { it.copy(streaming = it.streaming - thread, working = it.working + thread) }
+                _streaming.update { it - thread }
+                _state.update { it.copy(working = it.working + thread) }
             }
             "content.delta" -> if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
-                _state.update { it.copy(streaming = it.streaming + (thread to (it.streaming[thread].orEmpty() + delta))) }
+                _streaming.update { it + (thread to (it[thread].orEmpty() + delta)) }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
                 _state.update { it.copy(working = it.working - thread) }
                 clearing.remove(thread)?.cancel()
                 clearing[thread] = scope.launch {
                     delay(1_500)
-                    _state.update { it.copy(streaming = it.streaming - thread) }
+                    _streaming.update { it - thread }
                 }
             }
         }

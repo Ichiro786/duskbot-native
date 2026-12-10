@@ -144,43 +144,82 @@ fun StepsChip(steps: List<Message>, running: Boolean = false) {
     }
 }
 
+private val TTS_STRIP = Regex("[#>*_`~|]+")
+
 /** Reads one message at a time through the phone's text-to-speech engine; [speaking] is the id being read. */
 @Stable
-class Reader(private val tts: TextToSpeech) {
+class Reader(private val appContext: android.content.Context) {
     var speaking by mutableStateOf<String?>(null)
         private set
+    private var tts: TextToSpeech? = null
+    private var ready = false
+    private var pending: Message? = null
+
+    private fun ensureTts(): TextToSpeech {
+        tts?.let { return it }
+        var created: TextToSpeech? = null
+        val engine = TextToSpeech(appContext) { status ->
+            val current = created ?: return@TextToSpeech
+            if (tts !== current) return@TextToSpeech
+            if (status == TextToSpeech.SUCCESS) {
+                ready = true
+                val queued = pending
+                pending = null
+                if (queued != null && speaking == queued.id) speakNow(current, queued)
+            } else {
+                ready = false
+                if (speaking == pending?.id) speaking = null
+                pending = null
+                tts = null
+                current.shutdown()
+            }
+        }
+        created = engine
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) { finished(utteranceId) }
+            @Deprecated("Required by the abstract class on API 21+")
+            override fun onError(utteranceId: String?) { finished(utteranceId) }
+        })
+        tts = engine
+        return engine
+    }
+
+    private fun speakNow(engine: TextToSpeech, message: Message) {
+        engine.speak(splitAttachments(message.text).text.replace(TTS_STRIP, " "), TextToSpeech.QUEUE_FLUSH, null, message.id)
+    }
 
     fun toggle(message: Message) {
         if (speaking == message.id) {
-            tts.stop()
+            pending = null
+            tts?.stop()
             speaking = null
             return
         }
         speaking = message.id
-        tts.speak(splitAttachments(message.text).text.replace(Regex("[#>*_`~|]+"), " "), TextToSpeech.QUEUE_FLUSH, null, message.id)
+        val engine = ensureTts()
+        if (ready) speakNow(engine, message) else pending = message
     }
 
     internal fun finished(id: String?) {
         if (speaking == id) speaking = null
     }
+
+    internal fun shutdown() {
+        pending = null
+        ready = false
+        speaking = null
+        tts?.shutdown()
+        tts = null
+    }
 }
 
 @Composable
 fun rememberReader(): Reader {
-    val context = LocalContext.current
-    val reader = remember {
-        var ref: Reader? = null
-        val tts = TextToSpeech(context.applicationContext) {}
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
-            override fun onDone(utteranceId: String?) { ref?.finished(utteranceId) }
-            @Deprecated("Required by the abstract class on API 21+")
-            override fun onError(utteranceId: String?) { ref?.finished(utteranceId) }
-        })
-        Reader(tts).also { ref = it } to tts
-    }
-    DisposableEffect(Unit) { onDispose { reader.second.shutdown() } }
-    return reader.first
+    val context = LocalContext.current.applicationContext
+    val reader = remember(context) { Reader(context) }
+    DisposableEffect(reader) { onDispose { reader.shutdown() } }
+    return reader
 }
 
 @Composable

@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -53,7 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.glass
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -73,7 +76,7 @@ data class MenuHeader(val label: String) : MenuEntry
 
 data object MenuDivider : MenuEntry
 
-internal data class OpenMenu(val anchor: Rect, val entries: List<MenuEntry>, val tag: String, val id: Long)
+internal data class OpenMenu(val anchor: Rect, val entries: List<MenuEntry>, val tag: String, val id: Long, val haze: HazeState? = null)
 
 /** The app's one menu layer: [show] opens a frosted menu by the given anchor, drawn in the window so it blurs what is behind it. */
 @Stable
@@ -82,8 +85,8 @@ class Menus {
     internal var open by mutableStateOf<OpenMenu?>(null)
         private set
 
-    fun show(anchor: Rect, entries: List<MenuEntry>, tag: String = "menu.glass") {
-        open = OpenMenu(anchor, entries, tag, ++counter)
+    fun show(anchor: Rect, entries: List<MenuEntry>, tag: String = "menu.glass", haze: HazeState? = null) {
+        open = OpenMenu(anchor, entries, tag, ++counter, haze)
     }
 
     internal fun clear(id: Long) {
@@ -103,11 +106,12 @@ fun Modifier.menuAnchor(onBounds: (Rect) -> Unit): Modifier = onGloballyPosition
 @Composable
 fun GlassDropdown(expanded: Boolean, onDismiss: () -> Unit, tag: String = "menu.glass", entries: () -> List<MenuEntry>) {
     val menus = LocalMenus.current
+    val haze = LocalHaze.current
     var bounds by remember { mutableStateOf(Rect.Zero) }
     Spacer(Modifier.size(0.dp).onGloballyPositioned { bounds = (it.parentLayoutCoordinates ?: it).boundsInRoot() })
     LaunchedEffect(expanded) {
         if (expanded) {
-            menus.show(bounds, entries(), tag)
+            menus.show(bounds, entries(), tag, haze)
             onDismiss()
         }
     }
@@ -140,6 +144,7 @@ fun MenuLayer(menus: Menus) {
     val gap = with(density) { 6.dp.toPx() }
     val anchor = open.anchor
     var origin by remember(open.id) { mutableStateOf(TransformOrigin(1f, 0f)) }
+    CompositionLocalProvider(LocalHaze provides open.haze) {
     Box(Modifier.fillMaxSize().pointerInput(open.id) { detectTapGestures { close() } }.testTag("menu.scrim")) {
         Layout(
             content = {
@@ -159,9 +164,14 @@ fun MenuLayer(menus: Menus) {
                         .testTag(open.tag),
                 ) {
                     open.entries.forEachIndexed { index, entry ->
-                        val enter = (shown.value * 1.4f - index * 0.05f).coerceIn(0f, 1f)
                         when (entry) {
-                            is MenuAction -> MenuRow(entry, Modifier.graphicsLayer { alpha = if (still) 1f else enter; translationY = if (still) 0f else (1f - enter) * 18f }) {
+                            is MenuAction -> MenuRow(entry, Modifier.graphicsLayer {
+                                if (!still) {
+                                    val enter = (shown.value * 1.4f - index * 0.05f).coerceIn(0f, 1f)
+                                    alpha = enter
+                                    translationY = (1f - enter) * 18f
+                                }
+                            }) {
                                 haptic(Haptic.TAP)
                                 close(entry.onClick)
                             }
@@ -187,6 +197,7 @@ fun MenuLayer(menus: Menus) {
             origin = TransformOrigin(if (rightSide) 1f else 0f, if (fitsBelow) 0f else 1f)
             layout(constraints.maxWidth, constraints.maxHeight) { card.place(x.roundToInt(), y.roundToInt()) }
         }
+    }
     }
 }
 

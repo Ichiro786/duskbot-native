@@ -67,8 +67,6 @@ import bot.dusk.nativeapp.ui.settings.TemplatesScreen
 import bot.dusk.nativeapp.ui.settings.UpdatesScreen
 import bot.dusk.nativeapp.ui.settings.VaultScreen
 import bot.dusk.nativeapp.ui.theme.DuskTheme
-import bot.dusk.nativeapp.ui.theme.LocalHaze
-import dev.chrisbanes.haze.HazeState
 
 object Routes {
     const val PAIR = "pair"
@@ -136,10 +134,9 @@ fun AppRoot(model: AppModel) {
     val vault = places ?: return
     DuskTheme(settled) {
         val snackbar = remember { SnackbarHostState() }
-        val haze = remember { HazeState() }
         val menus = remember { Menus() }
         val nav = rememberNavController()
-        CompositionLocalProvider(LocalSnackbar provides snackbar, LocalModel provides model, LocalHaze provides haze, LocalMenus provides menus) {
+        CompositionLocalProvider(LocalSnackbar provides snackbar, LocalModel provides model, LocalMenus provides menus) {
             Surface(Modifier.fillMaxSize().testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
                 Graph(nav, model, settled, start = if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
@@ -193,15 +190,17 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
 
 @Composable
 private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearance, start: String) {
-    val motion = if (appearance.reducedMotion) 0 else 420
+    val motion = if (appearance.reducedMotion) 0 else 350
     val emphasized = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
     val slide = tween<IntOffset>(motion, easing = emphasized)
+    val fadeInSpec = tween<Float>(motion * 2 / 3, delayMillis = motion / 10)
+    val fadeOutSpec = tween<Float>(motion * 2 / 3)
     NavHost(
         nav, startDestination = start,
-        enterTransition = { slideInHorizontally(slide) { it / 3 } + fadeIn(tween(motion / 2, delayMillis = motion / 8)) },
-        exitTransition = { slideOutHorizontally(slide) { -it / 8 } + fadeOut(tween(motion / 3)) },
-        popEnterTransition = { slideInHorizontally(slide) { -it / 8 } + fadeIn(tween(motion / 2, delayMillis = motion / 8)) },
-        popExitTransition = { slideOutHorizontally(slide) { it / 3 } + fadeOut(tween(motion / 3)) },
+        enterTransition = { slideInHorizontally(slide) { it / 3 } + fadeIn(fadeInSpec) },
+        exitTransition = { slideOutHorizontally(slide) { -it / 8 } + fadeOut(fadeOutSpec) },
+        popEnterTransition = { slideInHorizontally(slide) { -it / 8 } + fadeIn(fadeInSpec) },
+        popExitTransition = { slideOutHorizontally(slide) { it / 3 } + fadeOut(fadeOutSpec) },
     ) {
         composable(Routes.PAIR) { PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
         composable(Routes.SCAN) { ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }

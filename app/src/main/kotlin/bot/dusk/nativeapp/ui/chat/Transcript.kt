@@ -88,6 +88,7 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -205,9 +206,14 @@ fun inline(text: String, base: Color): AnnotatedString {
 
 @Composable
 fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, cursor: Boolean = false) {
-    val cut = Markdown.settled(text)
-    val head = remember(text.substring(0, cut)) { Markdown.blocks(text.substring(0, cut)) }
-    val blocks = remember(head, text) { head + Markdown.blocks(text.substring(cut)) }
+    val blocks = if (!cursor) {
+        remember(text) { Markdown.blocks(text) }
+    } else {
+        val cut = Markdown.settled(text)
+        val settledText = text.substring(0, cut)
+        val head = remember(settledText) { Markdown.blocks(settledText) }
+        remember(head, text) { head + Markdown.blocks(text.substring(cut)) }
+    }
     val type = MaterialTheme.typography
     val endsInText = blocks.lastOrNull() is Block.Paragraph
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -385,7 +391,7 @@ fun TypingDots(color: Color, dot: Int = 8) {
     val still = LocalDusk.current.reducedMotion
     Row(horizontalArrangement = Arrangement.spacedBy((dot * 0.6f).dp), modifier = Modifier.padding(vertical = (dot * 0.75f).dp)) {
         repeat(3) { index ->
-            val lift by transition.animateFloat(
+            val lift = transition.animateFloat(
                 0f, 0f,
                 infiniteRepeatable(keyframes {
                     durationMillis = 1_150
@@ -397,8 +403,8 @@ fun TypingDots(color: Color, dot: Int = 8) {
             )
             Box(
                 Modifier.size(dot.dp)
-                    .graphicsLayer { translationY = if (still) 0f else -lift * dot.dp.toPx() * 0.75f }
-                    .background(color.copy(alpha = if (still) 0.6f else 0.4f + 0.6f * lift), CircleShape),
+                    .graphicsLayer { translationY = if (still) 0f else -lift.value * dot.dp.toPx() * 0.75f }
+                    .drawBehind { drawCircle(color.copy(alpha = if (still) 0.6f else 0.4f + 0.6f * lift.value)) },
             )
         }
     }
