@@ -147,6 +147,8 @@ object Images {
     /** The decoded image if it is already in memory: lets a row scrolled back into view draw it in its first frame. */
     fun cached(path: String): ImageBitmap? = cache.get(path)
 
+    fun put(key: String, image: ImageBitmap) { cache.put(key, image) }
+
     suspend fun load(workspace: Workspace, path: String, maxSide: Int = 1440): ImageBitmap? {
         cache.get(path)?.let { return it }
         val bytes = workspace.client?.attachmentBytes(path) ?: return null
