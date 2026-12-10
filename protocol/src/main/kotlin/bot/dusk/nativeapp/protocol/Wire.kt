@@ -21,7 +21,7 @@ fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 
 @Serializable
-data class ModelSelection(val instanceId: String? = null, val model: String? = null, val effort: String? = null)
+data class ModelSelection(val instanceId: String? = null, val model: String? = null, val effort: String? = null, val variant: String? = null)
 
 @Serializable
 data class Attachment(val kind: String, val path: String, val mime: String = "", val name: String? = null, val bytes: Long? = null, val durationMs: Long? = null, val text: String? = null)
@@ -404,24 +404,112 @@ data class Room(
 
 val Room.pinnedMessageId get() = raw.str("pinnedMessageId")?.takeIf { it.isNotEmpty() }
 
-data class ModelOption(val id: String, val label: String, val provider: String?, val efforts: List<String>)
+data class ModelVariant(val id: String, val label: String, val description: String? = null) {
+    companion object {
+        fun from(o: JsonObject): ModelVariant? {
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return null
+            return ModelVariant(id, o.str("label")?.takeIf { it.isNotBlank() } ?: id, o.str("description"))
+        }
+    }
+}
+
+data class ModelOption(
+    val id: String,
+    val label: String,
+    val provider: String? = null,
+    val efforts: List<String> = emptyList(),
+    val variants: List<ModelVariant> = emptyList(),
+    val orgBlocked: Boolean = false,
+    val custom: Boolean = false,
+)
 
 /** An AI engine the workspace can run bots on (src/state/instance-info.ts), with the models it lists. */
-data class Instance(val id: String, val name: String, val kind: String, val available: Boolean, val reason: String?, val defaultModel: String?, val models: List<ModelOption>, val efforts: List<String>) {
+data class Instance(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val available: Boolean,
+    val reason: String?,
+    val defaultModel: String?,
+    val models: List<ModelOption>,
+    val efforts: List<String>,
+    val providerId: String? = null,
+    val authenticated: Boolean? = null,
+    val freeFallback: Boolean = false,
+    val accountEmail: String? = null,
+    val accountOrg: String? = null,
+    val accountMethod: String? = null,
+    val billing: String? = null,
+    val warningTitle: String? = null,
+    val warningMessage: String? = null,
+    val aiTestError: String? = null,
+    val modelsProblem: String? = null,
+    val modelsUnconfirmed: Boolean = false,
+    val found: Boolean = false,
+    val unknownDriver: Boolean = false,
+    val effortByModel: Boolean = false,
+    val modelVariants: Boolean = false,
+) {
+    val usableModels: List<ModelOption> get() = models.filter { !it.orgBlocked }
+
+    val accountSubtitle: String?
+        get() = accountEmail?.takeIf { it.isNotBlank() }
+            ?: accountOrg?.takeIf { it.isNotBlank() }
+            ?: when (accountMethod) {
+                "api-key" -> "API key"
+                "login" -> "Signed in"
+                else -> null
+            }
+
     companion object {
         private fun strings(a: JsonArray?) = a?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        private fun variantsOf(a: JsonArray?) = a?.mapNotNull { (it as? JsonObject)?.let(ModelVariant::from) }.orEmpty()
         fun from(o: JsonObject): Instance? {
             val id = o.str("instanceId") ?: return null
             val models = o.obj("models")
             val snapshot = o.obj("snapshot")
+            val account = snapshot?.obj("account")
+            val warning = snapshot?.obj("warning")
+            val caps = o.obj("capabilities")
+            val problem = o.obj("modelsProblem")
+            val state = snapshot?.str("state")
             return Instance(
-                id, o.str("displayName") ?: id, o.str("driverKind").orEmpty(),
-                snapshot?.str("state") != "unavailable", snapshot?.str("reason"),
-                models?.str("default"),
-                models?.arr("options")?.mapNotNull { (it as? JsonObject)?.let { m ->
-                    m.str("id")?.let { mid -> ModelOption(mid, m.str("label") ?: mid, m.str("provider"), strings(m.arr("effortLevels"))) }
+                id = id,
+                name = o.str("displayName") ?: id,
+                kind = o.str("driverKind").orEmpty(),
+                available = if (state != null) state == "available" else true,
+                reason = snapshot?.str("reason"),
+                defaultModel = models?.str("default"),
+                models = models?.arr("options")?.mapNotNull { (it as? JsonObject)?.let { m ->
+                    m.str("id")?.let { mid ->
+                        ModelOption(
+                            id = mid,
+                            label = m.str("label") ?: mid,
+                            provider = m.str("provider"),
+                            efforts = strings(m.arr("effortLevels")),
+                            variants = variantsOf(m.arr("variants")),
+                            orgBlocked = m.bool("orgBlocked") == true,
+                            custom = m.bool("custom") == true,
+                        )
+                    }
                 } }.orEmpty(),
-                strings(o.obj("capabilities")?.arr("effortLevels")),
+                efforts = strings(caps?.arr("effortLevels")),
+                providerId = o.str("providerId"),
+                authenticated = snapshot?.bool("authenticated"),
+                freeFallback = snapshot?.bool("freeFallback") == true,
+                accountEmail = account?.str("email"),
+                accountOrg = account?.str("organization"),
+                accountMethod = account?.str("method"),
+                billing = snapshot?.str("billing"),
+                warningTitle = warning?.str("title"),
+                warningMessage = warning?.str("message"),
+                aiTestError = o.str("aiTestError"),
+                modelsProblem = problem?.str("message") ?: problem?.str("detail") ?: problem?.str("reason"),
+                modelsUnconfirmed = o.bool("modelsUnconfirmed") == true,
+                found = o.bool("found") == true,
+                unknownDriver = o.bool("unknownDriver") == true,
+                effortByModel = caps?.bool("effortByModel") == true,
+                modelVariants = caps?.bool("modelVariants") == true,
             )
         }
     }
@@ -465,7 +553,16 @@ sealed interface Frame {
     data class RoomChanged(val room: JsonObject) : Frame
     data class RoomDeleted(val roomId: String) : Frame
     data class MessageAdded(val threadId: String, val message: Message, val patch: Boolean) : Frame
-    data class Runtime(val threadId: String, val type: String, val streamKind: String?, val delta: String?, val event: JsonObject) : Frame
+    data class Runtime(val threadId: String, val type: String, val streamKind: String?, val delta: String?, val event: JsonObject) : Frame {
+        val turnId: String? get() = event.str("turnId")?.takeIf { it.isNotEmpty() }
+        val messageId: String? get() = event.str("messageId")?.takeIf { it.isNotEmpty() }
+        val instanceId: String? get() = event.str("instanceId")?.takeIf { it.isNotEmpty() }
+        val model: String? get() = event.str("model")?.takeIf { it.isNotEmpty() }
+        fun variants(): List<ModelVariant> {
+            val arr = event.obj("variants")?.arr("options") ?: event.arr("options") ?: return emptyList()
+            return arr.mapNotNull { (it as? JsonObject)?.let(ModelVariant::from) }
+        }
+    }
     data class Notify(val notification: JsonObject) : Frame
     data class Sections(val sections: List<String>) : Frame
     /** The home is going to sleep; [byOwner] when its owner paused it. */

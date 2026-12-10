@@ -9,6 +9,7 @@ import bot.dusk.nativeapp.protocol.Connector
 import bot.dusk.nativeapp.protocol.Frame
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Message
+import bot.dusk.nativeapp.protocol.ModelVariant
 import bot.dusk.nativeapp.protocol.CloudWake
 import bot.dusk.nativeapp.protocol.ConnectionLog
 import bot.dusk.nativeapp.protocol.InstaBoxClient
@@ -92,6 +93,13 @@ data class Upload(
     val image: Boolean = false,
     val failed: String? = null,
     val preview: ByteArray? = null,
+    val sourceUri: String? = null,
+)
+
+data class SessionModelVariants(
+    val instanceId: String,
+    val model: String,
+    val variants: List<ModelVariant>,
 )
 
 data class WorkspaceState(
@@ -152,6 +160,9 @@ class Workspace(
     val state: StateFlow<WorkspaceState> = _state
     private val _streaming = MutableStateFlow<Map<String, String>>(emptyMap())
     val streaming: StateFlow<Map<String, String>> = _streaming
+    private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
+    val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
+    private val streamGuard = StreamGuard()
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -468,6 +479,17 @@ class Workspace(
         }
     }
 
+    private fun resetLiveFromSnapshot(bots: List<Bot>, rooms: List<Room>) {
+        clearing.values.forEach { it.cancel() }
+        clearing.clear()
+        val threads = buildMap<String, List<Message>> {
+            bots.forEach { b -> b.messages?.let { put(b.threadId, it) } }
+            rooms.forEach { r -> r.messages?.let { put(r.threadId, it) } }
+        }
+        streamGuard.onSnapshot(threads)
+        _streaming.value = emptyMap()
+    }
+
     private fun adopt(connected: Connected) {
         client?.transport?.close()
         client = connected.client
@@ -475,14 +497,18 @@ class Workspace(
         route = connected.route
         poweredOff = false
         val previous = _state.value.bots.associateBy { it.id }
+        val nextBots = connected.snapshot.bots.map { bot -> keepTranscript(bot, previous[bot.id]) }
+        val nextRooms = connected.snapshot.rooms
+        resetLiveFromSnapshot(nextBots, nextRooms)
         heard = true
         _state.update {
             it.copy(
                 link = Link.Syncing,
                 loaded = true,
-                bots = connected.snapshot.bots.map { bot -> keepTranscript(bot, previous[bot.id]) },
-                rooms = connected.snapshot.rooms,
+                bots = nextBots,
+                rooms = nextRooms,
                 sections = connected.snapshot.sections,
+                working = emptySet(),
             ).withQueued()
         }
     }
@@ -524,11 +550,14 @@ class Workspace(
     private suspend fun apply(frame: Frame, client: WorkspaceClient) {
         when (frame) {
             is Frame.Hello -> {
-                if (frame.cursor != null) cursor = frame.cursor
+                if (!frame.resumed && frame.cursor != null) cursor = frame.cursor
                 if (!frame.resumed && _state.value.loaded) {
                     val snapshot = client.snapshot()
                     val previous = _state.value.bots.associateBy { it.id }
-                    _state.update { it.copy(bots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }, rooms = snapshot.rooms, sections = snapshot.sections).withQueued() }
+                    val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
+                    val nextRooms = snapshot.rooms
+                    resetLiveFromSnapshot(nextBots, nextRooms)
+                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, working = emptySet()).withQueued() }
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -555,8 +584,10 @@ class Workspace(
             is Frame.Sections -> _state.update { it.copy(sections = frame.sections) }
             is Frame.MessageAdded -> {
                 _state.update { s -> s.withMessage(frame.threadId, frame.message) }
-                if (!frame.patch && !frame.message.isUser && frame.message.kind != "activity") {
-                    _streaming.update { it - frame.threadId }
+                val cleared = streamGuard.onMessageAdded(frame.threadId, frame.message, frame.patch)
+                if (cleared || (!frame.patch && !frame.message.isUser && frame.message.kind != "activity")) {
+                    clearing.remove(frame.threadId)?.cancel()
+                    _streaming.value = streamGuard.liveSnapshot()
                 }
             }
             is Frame.Runtime -> runtime(frame)
@@ -585,21 +616,32 @@ class Workspace(
     private fun runtime(frame: Frame.Runtime) {
         val thread = frame.threadId.ifEmpty { return }
         when (frame.type) {
+            "session.model-variants" -> {
+                val inst = frame.instanceId ?: return
+                val model = frame.model ?: return
+                val variants = frame.variants()
+                _modelVariants.update { it + (thread to SessionModelVariants(inst, model, variants)) }
+            }
             "turn.started" -> {
+                if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
                 clearing.remove(thread)?.cancel()
-                _streaming.update { it - thread }
+                _streaming.value = streamGuard.liveSnapshot()
                 _state.update { it.copy(working = it.working + thread) }
             }
             "content.delta" -> if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
-                _streaming.update { it + (thread to (it[thread].orEmpty() + delta)) }
+                val working = thread in _state.value.working
+                val updated = streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working) ?: return
+                _streaming.update { it + (thread to updated) }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
+                streamGuard.onTurnEnded(thread, frame.turnId)
                 _state.update { it.copy(working = it.working - thread) }
                 clearing.remove(thread)?.cancel()
                 clearing[thread] = scope.launch {
                     delay(1_500)
-                    _streaming.update { it - thread }
+                    streamGuard.clearLive(thread)
+                    _streaming.value = streamGuard.liveSnapshot()
                 }
             }
         }
@@ -712,11 +754,17 @@ class Workspace(
 
     fun loadThread(botId: String, threadId: String) = act { client ->
         val bot = client.switchTask(botId, threadId) ?: return@act
+        bot.messages?.let { msgs ->
+            streamGuard.onThreadLoaded(bot.threadId, msgs, isWorking = bot.busy || bot.threadId in _state.value.working)
+            _streaming.value = streamGuard.liveSnapshot()
+        }
         _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) bot else it }) }
     }
 
     fun loadRoom(roomId: String, threadId: String) = act { client ->
         val page = client.older(threadId, null)
+        streamGuard.onThreadLoaded(threadId, page.messages, isWorking = threadId in _state.value.working)
+        _streaming.value = streamGuard.liveSnapshot()
         _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }) }
     }
 

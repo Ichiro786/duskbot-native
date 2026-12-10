@@ -243,6 +243,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
                 openDesktop = { nav.navigate(Routes.desktopViewer(botId)) },
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
+                openProviders = { nav.navigate(Routes.PROVIDERS) },
             )
         }
         composable(Routes.ROOM) { entry ->

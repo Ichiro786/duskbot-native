@@ -119,6 +119,7 @@ import bot.dusk.nativeapp.data.takesMessages
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.data.WorkspaceState
 import bot.dusk.nativeapp.protocol.Bot
+import bot.dusk.nativeapp.protocol.Instance
 import bot.dusk.nativeapp.protocol.Message
 import bot.dusk.nativeapp.protocol.ChatSearch
 import bot.dusk.nativeapp.protocol.SlashCommands
@@ -174,6 +175,7 @@ fun ChatScreen(
     openPlugin: (String) -> Unit = {},
     openDesktop: () -> Unit = {},
     openCall: (String?) -> Unit = {},
+    openProviders: () -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -216,7 +218,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -238,6 +240,7 @@ private fun Conversation(
     openPlugin: (String) -> Unit,
     openDesktop: () -> Unit,
     openCall: (String?) -> Unit,
+    openProviders: () -> Unit,
 ) {
     val haze = remember { HazeState() }
     val snackbar = LocalSnackbar.current
@@ -299,6 +302,9 @@ private fun Conversation(
     val findMatches = remember(messages, findQuery) { ChatSearch.findMatches(messages.orEmpty(), findQuery) }
     val unreadDividerId = remember(messages, bot?.raw) { ChatSearch.unreadDividerId(messages.orEmpty(), bot?.raw?.str("lastReadMessageId")) }
     val cloudHome by produceState(false, ws.client) { value = runCatching { ws.client?.cloudHome() == true }.getOrDefault(false) }
+    val instances by produceState<List<Instance>?>(null, ws.client, bot?.model?.instanceId) {
+        value = if (bot != null) runCatching { ws.client?.instances() }.getOrNull() else null
+    }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
         { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
     }
@@ -420,7 +426,7 @@ private fun Conversation(
                             onRetry = { m -> ws.retryFailed(bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId, m) },
                             onDiscard = { m -> m.sendId?.let { ws.discardFailed(threadId, it) } },
                             highlighted = highlighted == message.id,
-                            revealFrom = if (isNew && !message.isUser) takesOver else null,
+                            revealFrom = if (isNew && !message.isUser && takesOver > 0) takesOver else null,
                             held = held?.first?.id == message.id,
                             onReact = if (online && !message.id.startsWith(Workspace.LOCAL)) { emoji -> haptic(Haptic.CONFIRM); ws.react(threadId, message, emoji) } else null,
                             places = places,
@@ -524,6 +530,7 @@ private fun Conversation(
                 onSent = { scope.launch { list.animateScrollToItem(0) } },
                 members = memberBots,
                 model = bot?.model,
+                instances = instances,
                 onModel = if (bot != null) ({ modelOpen = true }) else null,
             )
         }
@@ -588,7 +595,7 @@ private fun Conversation(
         selecting?.let { text -> SelectTextPage(text) { selecting = null } }
         if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) })
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
-        if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false })
+        if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false }, settings = model.settings, onManageProviders = openProviders)
         val room = if (bot == null) state.rooms.firstOrNull { it.threadId == threadId } else null
         if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
     }

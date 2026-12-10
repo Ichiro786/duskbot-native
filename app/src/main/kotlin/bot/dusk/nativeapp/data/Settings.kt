@@ -72,6 +72,7 @@ private object K {
     fun collapsedFolders(placeId: String) = stringPreferencesKey("home.collapsed.$placeId")
     fun recentBots(placeId: String) = stringPreferencesKey("home.recentBots.$placeId")
     fun lastChat(placeId: String) = stringPreferencesKey("home.lastChat.$placeId")
+    fun starredModels(placeId: String) = stringPreferencesKey("model.starred.$placeId")
     val voiceSpeed = floatPreferencesKey("p3.voiceSpeed")
     val voiceLanguage = stringPreferencesKey("p3.voiceLanguage")
     val voiceAutoRead = booleanPreferencesKey("p3.voiceAutoRead")
@@ -191,4 +192,13 @@ class Settings(private val context: Context) {
 
     suspend fun lastChat(placeId: String): String? = context.store.data.first()[K.lastChat(placeId)]?.takeIf { it.isNotBlank() }
     suspend fun saveLastChat(placeId: String, target: String) = context.store.edit { it[K.lastChat(placeId)] = target }
+
+    fun starredModels(placeId: String): Flow<Set<String>> = context.store.data.map { p ->
+        p[K.starredModels(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }.toSet()
+    }
+    suspend fun toggleStarredModel(placeId: String, modelKey: String) = context.store.edit { p ->
+        val cur = p[K.starredModels(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }.toMutableSet()
+        if (!cur.add(modelKey)) cur.remove(modelKey)
+        p[K.starredModels(placeId)] = cur.joinToString("\n")
+    }
 }
