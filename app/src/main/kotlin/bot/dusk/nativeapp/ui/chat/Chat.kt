@@ -249,6 +249,7 @@ private fun Conversation(
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
 ) {
+    val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
     val haze = remember { HazeState() }
     val backdrop = LocalBackdrop.current
     val snackbar = LocalSnackbar.current
@@ -542,6 +543,7 @@ private fun Conversation(
                 model = bot?.model,
                 instances = instances,
                 onModel = if (bot != null) ({ modelOpen = true }) else null,
+                onCall = if (bot != null && voiceReady) ({ openCall(threadId) }) else null,
             )
         }
 

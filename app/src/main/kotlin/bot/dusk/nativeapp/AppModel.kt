@@ -208,6 +208,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private suspend fun save(change: (VaultContents) -> VaultContents): VaultContents? =
         try { vault.update(change).also { _vault.value = it } } catch (e: java.io.IOException) { _problems.tryEmit("This phone couldn't save that. Try again."); null }
 
+    /** The phone's own voice-call setup (a Gemini key), or null when calls aren't set up on this phone. */
+    val voiceCall: StateFlow<bot.dusk.nativeapp.data.VoiceCallConfig?> =
+        _vault.map { it?.voiceCall }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
+
+    fun saveVoiceCall(config: bot.dusk.nativeapp.data.VoiceCallConfig?) {
+        viewModelScope.launch { save { it.copy(voiceCall = config) } }
+    }
+
     private val _problems = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** One-line problems the app says once, in a snackbar. */
     val problems = _problems.asSharedFlow()

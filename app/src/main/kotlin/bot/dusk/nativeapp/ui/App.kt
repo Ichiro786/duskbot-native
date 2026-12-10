@@ -69,7 +69,8 @@ import bot.dusk.nativeapp.ui.settings.PluginsScreen
 import bot.dusk.nativeapp.ui.settings.SettingsScreen
 import bot.dusk.nativeapp.ui.settings.AdvancedSettingsScreen
 import bot.dusk.nativeapp.ui.settings.FeedbackScreen
-import bot.dusk.nativeapp.ui.settings.LiveCallScreen
+import bot.dusk.nativeapp.ui.call.LiveCallScreen
+import bot.dusk.nativeapp.ui.call.VoiceCallSettingsScreen
 import bot.dusk.nativeapp.ui.settings.NotificationsInboxScreen
 import bot.dusk.nativeapp.ui.settings.TemplatesScreen
 import bot.dusk.nativeapp.ui.settings.UpdatesScreen
@@ -107,6 +108,7 @@ object Routes {
     const val FEEDBACK = "settings/feedback"
     const val UPDATES = "settings/updates"
     const val LIVE_CALL = "call/{botId}?thread={thread}"
+    const val VOICE_CALLS = "settings/voice-calls"
     const val DESKTOP_VIEWER = "desktop?bot={bot}"
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
@@ -357,7 +359,10 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         composable(Routes.UPDATES) { UpdatesScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.LIVE_CALL, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
-            LiveCallScreen(model, botId, entry.arguments?.getString("thread"), onBack = { nav.popBackStack() })
+            LiveCallScreen(model, botId, onBack = { nav.popBackStack() }, openSetup = { nav.navigate(Routes.VOICE_CALLS) })
+        }
+        composable(Routes.VOICE_CALLS) {
+            VoiceCallSettingsScreen(model, onBack = { nav.popBackStack() })
         }
         composable(Routes.DESKTOP_VIEWER, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             DesktopViewerScreen(model, entry.arguments?.getString("bot"), onBack = { nav.popBackStack() })

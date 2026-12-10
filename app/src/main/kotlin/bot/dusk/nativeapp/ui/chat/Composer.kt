@@ -15,6 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -231,6 +233,7 @@ fun ComposerBar(
     instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
     onRetryUpload: ((Upload) -> Unit)? = null,
+    onCall: (() -> Unit)? = null,
 ) {
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
@@ -363,8 +366,8 @@ fun ComposerBar(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.weight(1f))
-                    if (onVoice != null && state.text.text.isEmpty() && !working) {
-                        SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.focusProperties { canFocus = false }, onVoice)
+                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) {
+                        VoiceButton(onVoice, onCall, Modifier.focusProperties { canFocus = false })
                     }
                     SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true)
                 }
@@ -389,7 +392,7 @@ fun ComposerBar(
                             modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(ComposerTags.FIELD),
                         )
                     }
-                    if (onVoice != null && state.text.text.isEmpty() && !working) SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false }, onVoice)
+                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) VoiceButton(onVoice, onCall, Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false })
                     SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false)
                 }
             }
@@ -481,6 +484,35 @@ private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: 
         Spacer(Modifier.size(10.dp))
         Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
         Text(hint, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * The composer's voice button. With voice calls set up ([onCall]), a tap calls the bot and a long press dictates;
+ * otherwise a tap dictates, as before.
+ */
+@Composable
+private fun VoiceButton(onVoice: (() -> Unit)?, onCall: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val haptic = rememberHaptic()
+    val label = when {
+        onCall != null && onVoice != null -> "Voice call. Hold to dictate"
+        onCall != null -> "Voice call"
+        else -> "Dictate"
+    }
+    Box(
+        modifier.size(38.dp).clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (onCall != null) "Call" else "Dictate",
+                onLongClickLabel = if (onCall != null && onVoice != null) "Dictate" else null,
+                onLongClick = if (onCall != null && onVoice != null) ({ haptic(android.view.HapticFeedbackConstants.LONG_PRESS); onVoice() }) else null,
+                onClick = { (onCall ?: onVoice)?.invoke() },
+            )
+            .semantics { contentDescription = label }
+            .testTag(if (onCall != null) "composer.call" else "composer.dictate"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(if (onCall != null) Icons.Rounded.GraphicEq else Icons.Rounded.Mic, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -711,6 +743,7 @@ fun Composer(
     model: ModelSelection? = null,
     instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
+    onCall: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -817,6 +850,7 @@ fun Composer(
                     .onFailure { scope.launch { snackbar.showSnackbar("Couldn't open file picker") } }
             },
             onVoice = if (canDictate) ({ voice.launch(voiceIntent) }) else null,
+            onCall = onCall,
         )
     }
 }

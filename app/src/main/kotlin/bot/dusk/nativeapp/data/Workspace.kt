@@ -33,6 +33,7 @@ import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.reordered
 import bot.dusk.nativeapp.protocol.moveBotsToSection
 import bot.dusk.nativeapp.protocol.presence
+import kotlinx.coroutines.flow.first
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.arr
@@ -672,6 +673,38 @@ class Workspace(
             else -> e.message ?: "Something went wrong"
         }
         _errors.tryEmit(text)
+    }
+
+    /**
+     * Sends [text] to [botId]'s current conversation as the person, and waits for the bot's turn to end: its reply as
+     * text (a card it is waiting on is described), for a voice call to speak. Throws when the send is refused or the
+     * bot takes longer than [timeoutMs].
+     */
+    suspend fun askAndWait(botId: String, text: String, timeoutMs: Long = 180_000): String {
+        val start = _state.value.bots.firstOrNull { it.id == botId } ?: throw IllegalStateException("That bot is gone")
+        val threadId = start.threadId
+        if (start.messages == null) loadThread(botId, threadId)
+        val sendId = UUID.randomUUID().toString()
+        send(botId, null, threadId, text, sendId = sendId)
+        val settled = kotlinx.coroutines.withTimeout(timeoutMs) {
+            _state.first { s ->
+                if (sendId in s.failedSends) throw IllegalStateException("${start.name} didn't get that: the send was refused")
+                val bot = s.bots.firstOrNull { it.id == botId } ?: return@first false
+                val messages = bot.messages ?: return@first false
+                val at = messages.indexOfLast { it.sendId == sendId && !it.id.startsWith(LOCAL) }
+                at >= 0 && threadId !in s.working && (!bot.busy || bot.waitingOnYou) &&
+                    (bot.waitingOnYou || messages.drop(at + 1).any { !it.isUser && !it.hidden && it.text.isNotBlank() })
+            }
+        }
+        val bot = settled.bots.first { it.id == botId }
+        val messages = bot.messages.orEmpty()
+        val at = messages.indexOfLast { it.sendId == sendId }
+        val reply = messages.drop(at + 1).filter { !it.isUser && !it.hidden && it.text.isNotBlank() }.joinToString("\n\n") { it.text }
+        return when {
+            bot.waitingOnYou && reply.isBlank() -> "${bot.name} needs the person to answer something in the chat before it can go on."
+            bot.waitingOnYou -> "$reply\n\n(${bot.name} is waiting for the person to answer in the chat.)"
+            else -> reply
+        }.take(6_000)
     }
 
     private val presenceGate = bot.dusk.nativeapp.protocol.PresenceGate()

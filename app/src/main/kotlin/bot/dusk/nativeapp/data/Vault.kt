@@ -39,7 +39,15 @@ data class VaultContents(
     val active: String? = null,
     val account: AccountGrant? = null,
     val pendingSignIn: PendingSignIn? = null,
+    val voiceCall: VoiceCallConfig? = null,
 )
+
+/**
+ * Live voice calls through the person's own Gemini API key: the key stays in this sealed vault and goes only to
+ * Gemini. [model] is one the key was shown to support (`bidiGenerateContent`); [voice] null is the model's default.
+ */
+@Serializable
+data class VoiceCallConfig(val geminiKey: String, val model: String, val voice: String? = null)
 
 /** Session tokens and relay private keys, sealed with an AES key that never leaves the Android Keystore. */
 class Vault(context: Context) {

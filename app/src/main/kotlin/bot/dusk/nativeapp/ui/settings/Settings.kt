@@ -100,6 +100,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.BuildConfig
+import androidx.compose.material.icons.rounded.Call
 import bot.dusk.nativeapp.ui.common.LoadingIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -160,6 +161,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             SettingRow("Send feedback", "Report an issue or share ideas with dusk bot", Icons.Rounded.Feedback, onClick = { open(Routes.FEEDBACK) })
             SettingRow("Paired phones", "Phones that can reach ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, onClick = { open(Routes.PHONES) })
         }
+        val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
+        SettingRow(
+            "Voice calls", voiceCall?.let { "Gemini Live · ${it.model}" } ?: "Talk with your bots: add a Gemini API key",
+            Icons.Rounded.Call, onClick = { open(Routes.VOICE_CALLS) }, modifier = Modifier.testTag("settings.voiceCalls"),
+        )
         SettingRow(
             "Notifications",
             if (granted) "On while the app is open in the background" else "Off: allow them to hear when a bot needs you",
