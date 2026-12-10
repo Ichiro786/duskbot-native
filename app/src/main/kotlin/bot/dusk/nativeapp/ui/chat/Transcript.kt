@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.motion
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -111,6 +112,23 @@ import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.CardReply
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.verticalScroll
+import bot.dusk.nativeapp.protocol.CardFacts
+import bot.dusk.nativeapp.protocol.CardKind
+import bot.dusk.nativeapp.protocol.undoCard
+import androidx.compose.material.icons.rounded.Webhook
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Groups
 import android.media.MediaPlayer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
@@ -143,6 +161,11 @@ object Images {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
+    /** The decoded image if it is already in memory: lets a row scrolled back into view draw it in its first frame. */
+    fun cached(path: String): ImageBitmap? = cache.get(path)
+
+    fun put(key: String, image: ImageBitmap) { cache.put(key, image) }
+
     suspend fun load(workspace: Workspace, path: String, maxSide: Int = 1440): ImageBitmap? {
         cache.get(path)?.let { return it }
         val bytes = workspace.client?.attachmentBytes(path) ?: return null
@@ -160,7 +183,7 @@ object Images {
 
 @Composable
 fun AttachmentImage(workspace: Workspace, path: String, name: String, modifier: Modifier = Modifier, onOpen: (String) -> Unit) {
-    val image by produceState<ImageBitmap?>(null, path, workspace.client) { value = runCatching { Images.load(workspace, path) }.getOrNull() }
+    val image by produceState(Images.cached(path), path, workspace.client) { if (value == null) value = runCatching { Images.load(workspace, path) }.getOrNull() }
     Box(
         modifier.sizeIn(maxWidth = 260.dp, maxHeight = 320.dp).clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable { onOpen(path) },
@@ -336,25 +359,75 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
     val options = card["options"]?.let { it as? kotlinx.serialization.json.JsonArray }?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
     val answered = card.str("answeredText") ?: card.str("answered")
     val closed = card.bool("expired") == true || card.bool("stopped") == true || card.bool("dismissed") == true
-    val permission = card.str("tool") != null || card.str("requestType") == "permission"
+    val facts = remember(card) { CardFacts.of(card) }
+    val permission = facts.kind != CardKind.Question
+    val fixed = card.bool("fixedOptions") == true
     var reply by rememberSaveable(message.id) { mutableStateOf("") }
     var sent by remember(message.id) { mutableStateOf<String?>(null) }
+    var showPreview by rememberSaveable(message.id) { mutableStateOf(false) }
+    var undoSent by remember(message.id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
+    val warn = facts.kind == CardKind.Purchase
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
             .clip(RoundedCornerShape(28.dp)).background(scheme.surfaceContainerHigh).padding(18.dp).testTag("card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).background(if (permission) scheme.tertiaryContainer else scheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(if (permission) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.HelpOutline, null, tint = if (permission) scheme.onTertiaryContainer else scheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
+            val bg = when { warn -> scheme.errorContainer; permission -> scheme.tertiaryContainer; else -> scheme.primaryContainer }
+            val fg = when { warn -> scheme.onErrorContainer; permission -> scheme.onTertiaryContainer; else -> scheme.onPrimaryContainer }
+            Box(Modifier.size(36.dp).background(bg, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(cardIcon(facts.kind), null, tint = fg, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                if (facts.kind != CardKind.Question && facts.kind != CardKind.Permission) {
+                    Text(facts.kind.label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, modifier = Modifier.testTag("card.kind"))
+                }
+                Text(title, style = MaterialTheme.typography.titleMedium)
+            }
         }
         if (subtitle.isNotBlank()) MarkdownText(subtitle, scheme.onSurfaceVariant)
-        val settled = answered ?: sent
+        facts.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("card.fact")) }
+        facts.warnings.forEach { w ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(scheme.errorContainer.copy(alpha = 0.6f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.ErrorOutline, null, tint = scheme.onErrorContainer, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(w, style = MaterialTheme.typography.labelMedium, color = scheme.onErrorContainer)
+            }
+        }
+        facts.preview?.let { text ->
+            TextButton(onClick = { showPreview = !showPreview }, modifier = Modifier.testTag("card.preview")) {
+                Text(if (showPreview) "Hide SKILL.md" else "Show SKILL.md")
+            }
+            AnimatedVisibility(showPreview) {
+                SelectionContainer {
+                    Text(
+                        text,
+                        style = TextStyle(fontFamily = DuskType.mono, fontSize = MaterialTheme.typography.bodySmall.fontSize, lineHeight = MaterialTheme.typography.bodySmall.lineHeight),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(14.dp))
+                            .background(scheme.surfaceContainerHighest).verticalScroll(rememberScrollState()).padding(12.dp),
+                    )
+                }
+            }
+        }
+        val settled = facts.result ?: answered ?: sent
         when {
+            facts.autoApplied -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (facts.undone || undoSent) "Undone" else "Applied automatically",
+                    style = MaterialTheme.typography.labelLarge, color = scheme.primary, modifier = Modifier.weight(1f),
+                )
+                val requestId = card.str("requestId")
+                if (facts.undoable && !facts.undone && !undoSent && requestId != null) {
+                    TextButton(onClick = { undoSent = true; workspace.act { it.undoCard(threadId, requestId) } }, modifier = Modifier.testTag("card.undo")) { Text("Undo") }
+                }
+            }
             settled != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.CheckCircle, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -372,7 +445,7 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
                         else -> FilledTonalButton(onClick = choose, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("card.option")) { Text(option) }
                     }
                 }
-                if (!permission) {
+                if (facts.kind == CardKind.Question && !fixed) {
                     OutlinedTextField(
                         reply, { reply = it }, Modifier.fillMaxWidth(), placeholder = { Text("Or answer in your own words") },
                         shape = RoundedCornerShape(20.dp), maxLines = 4,
@@ -383,6 +456,24 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
             }
         }
     }
+}
+
+private fun cardIcon(kind: CardKind): androidx.compose.ui.graphics.vector.ImageVector = when (kind) {
+    CardKind.Question -> Icons.AutoMirrored.Rounded.HelpOutline
+    CardKind.Permission -> Icons.Rounded.Lock
+    CardKind.Routine -> Icons.Rounded.Schedule
+    CardKind.Webhook -> Icons.Rounded.Webhook
+    CardKind.Automation -> Icons.Rounded.Bolt
+    CardKind.Model -> Icons.Rounded.Tune
+    CardKind.Skill -> Icons.Rounded.AutoAwesome
+    CardKind.Mcp -> Icons.Rounded.Hub
+    CardKind.Profile -> Icons.Rounded.Badge
+    CardKind.Purchase -> Icons.Rounded.ShoppingCart
+    CardKind.Send -> Icons.AutoMirrored.Rounded.Send
+    CardKind.AppAction -> Icons.Rounded.Apps
+    CardKind.Computer -> Icons.Rounded.Computer
+    CardKind.Quota -> Icons.Rounded.SwapHoriz
+    CardKind.Setup -> Icons.Rounded.Groups
 }
 
 @Composable
@@ -532,11 +623,11 @@ fun LiveBubble(text: String?, body: String?, color: String?, onShown: (Int) -> U
         Box(
             Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp))
                 .background(if (dusk.chat == Preset.Tonal) Color.Transparent else dusk.botBubble)
-                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                .animateContentSize(motion.size)
                 .padding(horizontal = 16.dp, vertical = 11.dp),
         ) {
             if (shown.isBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                PixelSprite(body, BotColors.of(color), Modifier.size(20.dp), Mood.Working)
+                PixelSprite(body, BotColors.of(color), Modifier.size(20.dp), Mood.Thinking)
                 Spacer(Modifier.width(10.dp))
                 TypingDots(dusk.onBotBubble)
             } else MarkdownText(shown, dusk.onBotBubble, cursor = true)

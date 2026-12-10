@@ -309,13 +309,21 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
     fun inputs(bodies: List<JsonObject>): Boolean = bodies.all(::input)
 
     private suspend fun drain() {
+        var typedAt = 0L
         for (signal in wake) {
             while (true) {
                 val id = viewerId ?: break
                 val next = synchronized(queue) { BrowserInput.take(queue, batch) } ?: break
                 val client = workspace.client ?: break
+                // Return or Tab right after text: let the page take the text in first (see BrowserInput.commitKey)
+                val events = ((next as? JsonObject)?.get("events") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? JsonObject } ?: listOfNotNull(next as? JsonObject)
+                if (events.firstOrNull()?.let(BrowserInput::commitKey) == true) {
+                    val wait = typedAt + BrowserInput.COMMIT_SETTLE_MS - android.os.SystemClock.uptimeMillis()
+                    if (wait > 0) kotlinx.coroutines.delay(wait)
+                }
                 try {
                     val reply = client.browserAction(botId, id, next)
+                    if (events.any(BrowserInput::typing)) typedAt = android.os.SystemClock.uptimeMillis()
                     val notice = reply?.str("notice")?.takeIf { it.isNotEmpty() }
                     if (BuildConfig.DEBUG) Log.i(LOG_TAG, "sent ${BrowserInput.describe(next)}${notice?.let { ": $it" }.orEmpty()}")
                     notice?.let { _notices.tryEmit(it) }

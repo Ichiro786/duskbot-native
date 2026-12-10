@@ -398,6 +398,12 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
         ) {
             Text("Notification permission: ${if (permGranted) "Granted" else "Denied"}", style = MaterialTheme.typography.bodyMedium)
             Text("Messages channel importance: $channelImportance (high = 4)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (bot.dusk.nativeapp.data.Push.configured) "Push: built in. Notifications arrive while the app is closed."
+                else "Push: not in this build. Notifications arrive while the app is running.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings.pushStatus"),
+            )
             Text("Delivery mode: In-process SSE stream while app process is alive", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Background FCM push: Blocked (no google-services.json or server FCM token registration endpoint in repository)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }

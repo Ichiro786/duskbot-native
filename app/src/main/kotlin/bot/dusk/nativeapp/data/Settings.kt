@@ -70,6 +70,8 @@ private object K {
     fun pinnedRooms(placeId: String) = stringPreferencesKey("home.pinnedRooms.$placeId")
     fun order(placeId: String) = stringPreferencesKey("home.order.$placeId")
     fun collapsedFolders(placeId: String) = stringPreferencesKey("home.collapsed.$placeId")
+    fun folderOrder(placeId: String) = stringPreferencesKey("home.folderOrder.$placeId")
+    fun folderOrderSynced(placeId: String) = stringPreferencesKey("home.folderOrder.synced.$placeId")
     fun recentBots(placeId: String) = stringPreferencesKey("home.recentBots.$placeId")
     fun lastChat(placeId: String) = stringPreferencesKey("home.lastChat.$placeId")
     fun starredModels(placeId: String) = stringPreferencesKey("model.starred.$placeId")
@@ -179,6 +181,19 @@ class Settings(private val context: Context) {
         val cur = p[K.collapsedFolders(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }.toMutableSet()
         if (!cur.add(folder)) cur.remove(folder)
         p[K.collapsedFolders(placeId)] = cur.joinToString("\n")
+    }
+
+    /** The folders' order on this phone's home, as the workspace's synced preference last had it or as it was dragged here. */
+    fun folderOrder(placeId: String): Flow<List<String>> = context.store.data.map { p ->
+        p[K.folderOrder(placeId)].orEmpty().split("\n").filter { it.isNotBlank() }
+    }
+    suspend fun saveFolderOrder(placeId: String, names: List<String>) = context.store.edit { p ->
+        p[K.folderOrder(placeId)] = names.filter { it.isNotBlank() && '\n' !in it }.joinToString("\n")
+    }
+    /** The synced value this phone last read or wrote, so a write keeps the desktop's own groups where they were. */
+    suspend fun folderOrderSynced(placeId: String): String? = context.store.data.first()[K.folderOrderSynced(placeId)]
+    suspend fun saveFolderOrderSynced(placeId: String, value: String?) = context.store.edit { p ->
+        if (value == null) p.remove(K.folderOrderSynced(placeId)) else p[K.folderOrderSynced(placeId)] = value
     }
 
     fun recentBots(placeId: String): Flow<List<String>> = context.store.data.map { p ->

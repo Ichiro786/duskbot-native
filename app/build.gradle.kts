@@ -18,6 +18,13 @@ android {
             ?: (1100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
         versionName = "0.4.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Push (FCM) is opt-in: a build given its Firebase app's public identifiers registers for pushes; one without
+        // them has no push and keeps the in-app notices. Gradle properties first, then the environment.
+        fun fcm(name: String, env: String) = (providers.gradleProperty(name).orNull ?: System.getenv(env)).orEmpty().replace("\"", "")
+        buildConfigField("String", "FCM_APP_ID", "\"${fcm("duskFcmAppId", "DUSK_FCM_APP_ID")}\"")
+        buildConfigField("String", "FCM_API_KEY", "\"${fcm("duskFcmApiKey", "DUSK_FCM_API_KEY")}\"")
+        buildConfigField("String", "FCM_PROJECT_ID", "\"${fcm("duskFcmProjectId", "DUSK_FCM_PROJECT_ID")}\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"${fcm("duskFcmSenderId", "DUSK_FCM_SENDER_ID")}\"")
     }
 
     signingConfigs {
@@ -75,6 +82,11 @@ android {
 
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+    // ./gradlew :app:assembleRelease -PcomposeReports writes stability reports to app/build/compose_compiler.
+    if (project.hasProperty("composeReports")) {
+        reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+        metricsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+    }
 }
 
 kotlin {
@@ -102,6 +114,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.9.2")
     implementation("androidx.navigation:navigation-compose:2.9.3")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
+    // Installs src/main/baseline-prof.txt (plus Compose's own library profiles) on sideloaded APKs, which Play would otherwise do.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("androidx.webkit:webkit:1.14.0")
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
 
     implementation("androidx.compose.ui:ui:$compose")
     implementation("androidx.compose.ui:ui-graphics:$compose")

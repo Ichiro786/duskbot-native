@@ -17,6 +17,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import android.app.ActivityManager
+import android.content.Context
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import bot.dusk.nativeapp.data.Preset
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeEffectScope
@@ -37,6 +47,46 @@ private val FullResolution: HazeEffectScope.() -> Unit = {}
 private val SoftEdge: HazeEffectScope.() -> Unit = {
     inputScale = HazeInputScale.Auto
     mask = Brush.verticalGradient(0f to Color.Black, 0.84f to Color.Black, 1f to Color.Transparent)
+}
+
+/** While a list scrolls, the blur samples a quarter-resolution backdrop: it is moving too fast to read, and flings stay at 120 Hz. */
+@OptIn(ExperimentalHazeApi::class)
+private val Scrolling: HazeEffectScope.() -> Unit = { inputScale = HazeInputScale.Fixed(0.25f) }
+
+@OptIn(ExperimentalHazeApi::class)
+private val ScrollingSoftEdge: HazeEffectScope.() -> Unit = {
+    inputScale = HazeInputScale.Fixed(0.25f)
+    mask = Brush.verticalGradient(0f to Color.Black, 0.84f to Color.Black, 1f to Color.Transparent)
+}
+
+/**
+ * How much backdrop blur the phone can afford. [lowTier] phones (low-RAM, or under 4 GB) skip the blur and paint
+ * the style's opaque fallback tint, the same as phones below API 31; [scrolling] lowers the blur's resolution mid-fling.
+ */
+@Stable
+class GlassBudget(val lowTier: Boolean) {
+    var scrolling by mutableStateOf(false)
+
+    companion object {
+        fun of(context: Context): GlassBudget {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memory = ActivityManager.MemoryInfo().also { manager?.getMemoryInfo(it) }
+            val low = manager == null || manager.isLowRamDevice || (memory.totalMem in 1 until 4L * 1024 * 1024 * 1024)
+            return GlassBudget(low)
+        }
+    }
+}
+
+val LocalGlassBudget = staticCompositionLocalOf { GlassBudget(false) }
+
+/** Reports [state]'s scrolling to the glass budget, so the bars over it blur cheaply while it moves. */
+@Composable
+fun TrackScrolling(state: ScrollableState) {
+    val budget = LocalGlassBudget.current
+    LaunchedEffect(state, budget) {
+        snapshotFlow { state.isScrollInProgress }.collect { budget.scrolling = it }
+    }
+    DisposableEffect(budget) { onDispose { budget.scrolling = false } }
 }
 
 val LocalHaze = staticCompositionLocalOf<HazeState?> { null }
@@ -134,7 +184,8 @@ fun glassSpec(style: Preset, surface: Surface, scheme: ColorScheme, dark: Boolea
 @Composable
 fun Modifier.glass(shape: Shape, elevated: Boolean = true, surface: Surface = Surface.Floating, style: Preset? = null): Modifier {
     val tokens = LocalDusk.current
-    val haze = LocalHaze.current
+    val budget = LocalGlassBudget.current
+    val haze = LocalHaze.current.takeUnless { budget.lowTier }
     val live = LocalLiveBackdrop.current
     val scheme = MaterialTheme.colorScheme
     val family = style ?: tokens.theme.family
@@ -147,7 +198,12 @@ fun Modifier.glass(shape: Shape, elevated: Boolean = true, surface: Surface = Su
     val blurred = if (haze != null) clipped.hazeEffect(
         state = haze,
         style = hazeStyle,
-        block = when { live -> FullResolution; spec.softEdge -> SoftEdge; else -> LowResolution },
+        block = when {
+            live -> FullResolution
+            budget.scrolling -> if (spec.softEdge) ScrollingSoftEdge else Scrolling
+            spec.softEdge -> SoftEdge
+            else -> LowResolution
+        },
     ) else clipped.background(spec.fallback)
     return if (spec.edge != null) blurred.border(1.dp, spec.edge, shape) else blurred
 }

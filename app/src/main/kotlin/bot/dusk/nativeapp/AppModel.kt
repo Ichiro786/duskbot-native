@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp
 
+import bot.dusk.nativeapp.protocol.registerPush
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -24,6 +25,9 @@ import bot.dusk.nativeapp.data.VaultContents
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.AccountClient
 import bot.dusk.nativeapp.protocol.HomeLayout
+import bot.dusk.nativeapp.protocol.FolderOrder
+import bot.dusk.nativeapp.protocol.putSyncedPref
+import bot.dusk.nativeapp.protocol.syncedPrefs
 import bot.dusk.nativeapp.protocol.AccountDevice
 import bot.dusk.nativeapp.protocol.Codec
 import bot.dusk.nativeapp.protocol.DeviceInfo
@@ -111,6 +115,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun onStart(owner: LifecycleOwner) {
             inFront = true
             _workspace.value?.nudge(networkChanged = false)
+            _workspace.value?.present()
         }
 
         override fun onStop(owner: LifecycleOwner) { inFront = false }
@@ -130,6 +135,36 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun homeLayout(placeId: String): Flow<HomeLayout> = settings.homeLayout(placeId)
     fun saveHomeLayout(placeId: String, layout: HomeLayout) {
         viewModelScope.launch { settings.setHomeLayout(placeId, layout) }
+    }
+
+    /** The home's folder order for [placeId], as this phone keeps it. */
+    fun folderOrder(placeId: String): Flow<List<String>> = settings.folderOrder(placeId)
+
+    /**
+     * Reads the person's synced folder order (`duskbot.sidebarSectionOrder.v1`, the one the desktop sidebar keeps) and
+     * keeps it on the phone. A workspace that keeps no synced preferences for this session (403 or 404) leaves the phone's
+     * own order as it is.
+     */
+    suspend fun pullFolderOrder(ws: Workspace) {
+        val client = ws.client ?: return
+        val placeId = ws.saved.place.id
+        val prefs = runCatching { client.syncedPrefs() }.getOrNull() ?: return
+        val (value, _) = FolderOrder.fromPrefs(prefs) ?: return
+        val names = FolderOrder.names(value)
+        settings.saveFolderOrderSynced(placeId, value)
+        if (names.isNotEmpty()) settings.saveFolderOrder(placeId, names)
+    }
+
+    /** Keeps [names] as the folder order on this phone at once, then on the workspace where it keeps one, so the desktop follows. */
+    fun saveFolderOrder(ws: Workspace, names: List<String>) {
+        val placeId = ws.saved.place.id
+        viewModelScope.launch {
+            settings.saveFolderOrder(placeId, names)
+            val client = ws.client ?: return@launch
+            val value = FolderOrder.synced(settings.folderOrderSynced(placeId), names)
+            val kept = runCatching { client.putSyncedPref(FolderOrder.PREF, value, System.currentTimeMillis()) }.getOrNull()
+            if (kept == true) settings.saveFolderOrderSynced(placeId, value)
+        }
     }
 
     init {
@@ -168,11 +203,40 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             setting.collect { _wakeOnOpen.value = it }
         }
         viewModelScope.launch { save { it.copy(active = saved.place.id) } }
+        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration?.cancel()
+        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
+    }
+
+    private var pushRegistration: kotlinx.coroutines.Job? = null
+
+    /**
+     * Each time the workspace comes online, and whenever Firebase refreshes the token, tells it where this phone's
+     * pushes go. Only in a build with a Firebase app (Push.configured); a refusal is left for the next time.
+     */
+    private suspend fun registerPush(workspace: Workspace) {
+        val app = getApplication<Application>()
+        kotlinx.coroutines.flow.combine(
+            workspace.state.map { it.link is bot.dusk.nativeapp.data.Link.Online }.distinctUntilChanged(),
+            bot.dusk.nativeapp.data.Push.token,
+        ) { online, token -> online to token }.collect { (online, token) ->
+            if (!online) return@collect
+            val current = token ?: bot.dusk.nativeapp.data.Push.fetchToken(app) ?: return@collect
+            if (token == null) return@collect // fetchToken set it; the next emission registers
+            runCatching { workspace.client?.registerPush(current) }
+        }
     }
 
     /** A vault change; one that cannot be written is said instead of crashing the app, and the pairings stay as they were. */
     private suspend fun save(change: (VaultContents) -> VaultContents): VaultContents? =
         try { vault.update(change).also { _vault.value = it } } catch (e: java.io.IOException) { _problems.tryEmit("This phone couldn't save that. Try again."); null }
+
+    /** The phone's own voice-call setup (a Gemini key), or null when calls aren't set up on this phone. */
+    val voiceCall: StateFlow<bot.dusk.nativeapp.data.VoiceCallConfig?> =
+        _vault.map { it?.voiceCall }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
+
+    fun saveVoiceCall(config: bot.dusk.nativeapp.data.VoiceCallConfig?) {
+        viewModelScope.launch { save { it.copy(voiceCall = config) } }
+    }
 
     private val _problems = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** One-line problems the app says once, in a snackbar. */

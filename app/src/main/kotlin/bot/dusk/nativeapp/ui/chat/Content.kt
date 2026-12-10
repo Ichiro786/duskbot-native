@@ -138,6 +138,7 @@ fun preview(message: Message): String {
         message.secret != null -> "Requested ${message.secret!!.label.ifBlank { "a credential" }}"
         message.signIn != null -> "Sign in to ${message.signIn!!.site.ifBlank { "a site" }}"
         message.connector != null -> "Connect ${message.connector!!.label}"
+        message.app != null -> text.ifEmpty { message.app!!.title }
         message.failedReply != null -> message.failedReply!!.title
         message.kind == "activity" -> message.tool?.str("spoken") ?: message.tool?.str("summary") ?: "Used a tool"
         text.isNotEmpty() -> (if (message.isUser) "You: " else "") + text

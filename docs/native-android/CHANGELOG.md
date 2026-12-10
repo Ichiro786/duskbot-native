@@ -1,5 +1,99 @@
 # dusk native for Android: changes
 
+## Unreleased
+
+### Home and folders
+
+- Folders can be reordered by dragging (hold a folder → Reorder folders). The order is kept per workspace on the phone
+  and, where the link may write the workspace's UI prefs, synced with the desktop's sidebar order.
+- Organize chats (hold a folder → Organize chats) drags a bot from one folder into another; rooms stay in their own
+  folder because the workspace has no route to move them. Selected bots can be moved to a folder from the selection bar.
+- Folders can be renamed and deleted from their hold menu, and collapsed or expanded one at a time or all at once.
+- Dragged rows lift with a spring and slight scale, the others make room with spring placement, and a haptic tick marks
+  each slot (a stronger one when crossing into another folder).
+- Pull to refresh re-reads the workspace and the synced folder order.
+
+### Motion
+
+- One motion system with the Material 3 Expressive spring tokens: spatial springs for movement and size, effects
+  springs (no bounce) for fades and colour. Reduced motion turns every one of them into a snap.
+- Opening a chat from Home grows the bot or room row into the conversation (shared bounds) and shrinks back on return;
+  other screens move on a shared axis with a fade-through, which removes the double-exposure ghosting on forward
+  navigation.
+- Holding a message or opening a frosted menu scales the screen behind back to 0.97× in the draw phase, with the blur
+  fading in.
+- Folder chevrons, tool-step chips, the streaming reply's growth, the attachment picker, upload chips, the reply/edit
+  banner and the upload error line use the springs; a new message arrives on a spatial spring.
+
+### Attachments
+
+- A photo re-encoded on Android 8–8.1 is turned upright from its EXIF orientation.
+- A photo that is still over 10 MB at the lowest JPEG quality is scaled down step by step instead of being sent as-is
+  and refused.
+
+### Browser
+
+- Return (and Tab) from the key row is never sent in the same batch as the typed text before it, and waits 160 ms after
+  that text: the likely cause of searches that intermittently did nothing.
+
+### Performance
+
+- A baseline profile (with `profileinstaller`) compiles startup, Home and Chat ahead of time on sideloaded installs.
+- Read-only collections are treated as stable by the Compose compiler; every restartable composable is skippable
+  (`-PcomposeReports` writes the reports).
+- Glass blurs a quarter-resolution backdrop while a list scrolls, and phones with less than 4 GB of memory get the
+  styles' opaque tint instead of a live blur.
+- Images already decoded are drawn in a row's first frame when it scrolls back into view, so rows no longer jump.
+
+### Workspace and app
+
+- Presence: the app tells the workspace when you are here and which conversation is open.
+- Phone app updates: Settings → About checks this app's GitHub releases, downloads a newer APK, verifies it against
+  `SHA256SUMS` and opens Android's installer.
+- Push through FCM, opt-in per build: a build made with its Firebase app's public identifiers (`duskFcm*` Gradle
+  properties or `DUSK_FCM_*`) registers its token with the workspace and draws its data-only pushes while the app is
+  closed. A build without them (CI's, today: the workspace's Firebase project lists only the Capacitor app) keeps the
+  in-app notices, and Advanced settings says which this build is. Never received on a real device yet.
+
+### Pixel avatars
+
+- Every bot body now has eight states, the same on Home, the chat header, rooms, the profile and calls: idle (blink and
+  breath), listening (while you type to it), thinking, working, needs you, happy (one bounce when work finishes),
+  error or blocked, and sleeping (asleep Cloud or parked computer). They step at 12 frames a second only while on
+  screen, and stand still under Reduced Motion.
+
+### Voice calls
+
+- Settings → Voice calls takes your own Gemini API key (sealed in the vault), checks it and lists the live models and
+  voices. The composer's voice button then calls the bot; a long press still dictates.
+- The call screen shows the bot's large avatar reacting to listening, thinking and speaking, a live waveform, mute,
+  speaker and end, and lets you talk over the bot. Gemini Live is the voice and the bot is the brain: what the call
+  can't answer goes to the bot as a real message in its conversation, and its reply is spoken.
+- The workspace's own OpenAI or Azure live session needs WebRTC, which this app doesn't bundle. The Gemini wire format
+  is covered by unit tests only: **calls have not been tried against the real Gemini Live service.**
+
+### Chat
+
+- **Apps in messages** run live: bot HTML, JSX pages and MCP server UIs load in the server's own sandboxed host page,
+  with their calls on the real routes, every request checked against the app's network policy, links opened outside
+  only when allowed, and the app's theme. When one can't run, its text shows with the reason.
+- **Widgets** draw charts (bar, line, area, stacked), images, tables, progress, icons, radio groups and date, time and
+  day pickers, which showed as text before.
+- **Cards** name what they ask (routine, webhook, automation, model change, skill, MCP server, profile change,
+  purchase, outside send, app action, your computer, usage limit, team setup) with the request's facts; skill cards
+  show the exact SKILL.md on request; a change that applied without you reads as a receipt with Undo where the server
+  allows it.
+- **While the bot works**: hold Send to steer your message into the running turn, queue it for after, or stop and
+  restart. Queued messages show above the composer with Steer now and Take back.
+- **Thinking** streams into a collapsible block above the live reply, and each reply gets a one-line digest of what its
+  turn did (time, tool calls, files) that opens to the model, tokens, tools, files and memory.
+
+### Skills and providers
+
+- A bot's Skills page can write a skill (saved as a SKILL.md, on at once if you like), import skills from GitHub or
+  skills.sh (they land off until you read them) and remove one.
+- Providers can add another Claude or ChatGPT account, each its own engine, and remove an added account or endpoint.
+
 ## 0.4.3
 
 ### Glass and surfaces

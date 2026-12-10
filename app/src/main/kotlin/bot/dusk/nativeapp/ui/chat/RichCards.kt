@@ -82,7 +82,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 
 @Composable
-private fun CardShell(
+internal fun CardShell(
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
@@ -635,6 +635,7 @@ private fun WidgetNodeView(
                 }
             }
         }
+        in WidgetNodes.handled -> WidgetExtraNode(node, values) { WidgetNodeView(it, values, onAction, depth + 1) }
         else -> {
             val fallback = node.str("value") ?: node.str("label")
             if (!fallback.isNullOrBlank()) Text(fallback, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Default)

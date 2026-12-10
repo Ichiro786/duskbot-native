@@ -249,9 +249,10 @@ class WorkspaceClient(val transport: Transport) {
 
     private fun owner(botId: String?, roomId: String?) = if (roomId != null) "/api/groups/$roomId" else "/api/bots/$botId"
 
-    suspend fun send(botId: String?, roomId: String?, threadId: String, text: String, replyToId: String? = null, mentions: List<String> = emptyList(), sendId: String = UUID.randomUUID().toString()): JsonObject =
+    suspend fun send(botId: String?, roomId: String?, threadId: String, text: String, replyToId: String? = null, mentions: List<String> = emptyList(), sendId: String = UUID.randomUUID().toString(), followUp: String? = null): JsonObject =
         obj("POST", owner(botId, roomId) + "/messages", buildJsonObject {
             put("text", text); put("threadId", threadId); put("sendId", sendId)
+            if (followUp != null && botId != null) put("followUp", followUp)
             if (replyToId != null) put("replyToId", replyToId)
             if (mentions.isNotEmpty()) put("mentions", buildJsonArray { mentions.forEach { add(JsonPrimitive(it)) } })
         })

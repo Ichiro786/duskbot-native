@@ -220,6 +220,11 @@ data class Message(
     val signIn: SignInCard? get() = raw.obj("signIn")?.let(SignInCard::from)
     val connector: ConnectorCard? get() = raw.obj("connector")?.let(ConnectorCard::from)
     val widget: WidgetCard? get() = raw.obj("widget")?.let(WidgetCard::from)
+    /** An app row (kind "app"): bot HTML or an MCP server's UI, drawn in a sandboxed frame; [text] is its fallback. */
+    /** A `digest` row's turn summary; the row itself stays hidden and the summary shows under the reply it covers. */
+    val digest: TurnDigest? get() = if (kind == "digest") raw.obj("digest")?.let(TurnDigest::from) else null
+    val turnId: String? get() = raw.str("turnId")?.takeIf { it.isNotEmpty() }
+    val app: AppPayload? get() = if (kind == "app") raw.obj("app")?.let(AppPayload::from) else null
 
     val failedReply: FailedReplyInfo? get() {
         val t = tool
@@ -245,7 +250,7 @@ data class Message(
         )
     }
 
-    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || failedReply != null
+    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || app != null || failedReply != null
 
     val reactions: List<Reaction> get() = raw.arr("reactions")?.mapNotNull { (it as? JsonObject)?.let(Reaction::from) }.orEmpty()
 
@@ -525,7 +530,7 @@ data class Skill(val name: String, val description: String, val enabled: Boolean
 /** The bot's standing instructions, its soul (GET /api/bots/:id/soul). */
 data class Soul(val text: String, val limit: Long?)
 
-data class Snapshot(val bots: List<Bot>, val rooms: List<Room>, val sections: List<String>, val cursor: String?) {
+data class Snapshot(val bots: List<Bot>, val rooms: List<Room>, val sections: List<String>, val cursor: String?, val queued: Map<String, List<QueuedItem>> = emptyMap()) {
     /** As `GET /api/bots` answers, each conversation cut to its last [messages], for keeping on the phone. */
     fun toJson(messages: Int = 60): JsonObject = buildJsonObject {
         fun withMessages(raw: JsonObject, list: List<Message>?) = JsonObject(raw - "messages" + (list?.let { mapOf("messages" to JsonArray(it.takeLast(messages).map { m -> m.raw })) } ?: emptyMap()))
@@ -539,7 +544,7 @@ data class Snapshot(val bots: List<Bot>, val rooms: List<Room>, val sections: Li
             val bots = o.arr("bots")?.mapNotNull { (it as? JsonObject)?.let { b -> Bot.from(b) } }.orEmpty()
             val rooms = o.arr("groups")?.mapNotNull { (it as? JsonObject)?.let { g -> Room.from(g) } }.orEmpty()
             val sections = o.arr("sections")?.mapNotNull { s -> (s as? JsonPrimitive)?.contentOrNull ?: (s as? JsonObject)?.str("name") }.orEmpty()
-            return Snapshot(bots, rooms, sections, o.str("cursor"))
+            return Snapshot(bots, rooms, sections, o.str("cursor"), QueuedItem.parse(o.obj("botQueuedMessages")))
         }
     }
 }
@@ -567,6 +572,8 @@ sealed interface Frame {
     data class Sections(val sections: List<String>) : Frame
     /** The home is going to sleep; [byOwner] when its owner paused it. */
     data class PowerOff(val byOwner: Boolean) : Frame
+    /** Every thread's pending steer-queue items, whole (`bot.queued`). */
+    data class Queued(val queues: Map<String, List<QueuedItem>>) : Frame
     data class Other(val kind: String, val raw: JsonObject) : Frame
 
     companion object {
@@ -586,6 +593,7 @@ sealed interface Frame {
             "runtime" -> o.obj("event")?.let { e -> Runtime(e.str("threadId").orEmpty(), e.str("type").orEmpty(), e.str("streamKind"), e.str("delta"), e) }
             "notify" -> o.obj("notification")?.let(::Notify)
             "power" -> if (o.str("state") == "sleeping") PowerOff(o.str("by") == "owner") else Other(kind, o)
+            "bot.queued" -> Queued(QueuedItem.parse(o.obj("queues")))
             "sections" -> Sections(o.arr("sections")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
             else -> Other(kind, o)
         }

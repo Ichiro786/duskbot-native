@@ -15,6 +15,8 @@ data class Outgoing(
     val sendId: String,
     val at: Long,
     val mentions: List<String> = emptyList(),
+    /** How a message sent while the bot works meets the running turn: steer, queue or restart (shared/follow-up.ts). */
+    val followUp: String? = null,
 )
 
 sealed interface Flushed {

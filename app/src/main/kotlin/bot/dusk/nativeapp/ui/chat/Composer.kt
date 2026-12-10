@@ -15,6 +15,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import bot.dusk.nativeapp.ui.common.MenuHeader
+import bot.dusk.nativeapp.ui.common.MenuAction
+import bot.dusk.nativeapp.ui.common.GlassDropdown
+import bot.dusk.nativeapp.protocol.FollowUp
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -127,6 +139,7 @@ import bot.dusk.nativeapp.ui.theme.Cookie9
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
+import bot.dusk.nativeapp.ui.theme.motion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -230,11 +243,18 @@ fun ComposerBar(
     instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
     onRetryUpload: ((Upload) -> Unit)? = null,
+    onCall: (() -> Unit)? = null,
+    onSendAs: ((String) -> Unit)? = null,
 ) {
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AnimatedVisibility(state.picker, enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(), exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()) {
+        val m = motion
+        AnimatedVisibility(
+            state.picker,
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
+        ) {
             Row(
                 Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).padding(10.dp).testTag(ComposerTags.PICKER),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -244,31 +264,55 @@ fun ComposerBar(
                 PickerOption(Icons.Rounded.Description, "Files", "Any document", Cookie4, Modifier.weight(1f)) { state.picker = false; onFiles() }
             }
         }
-        val context = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
+        val live = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
             ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.AutoMirrored.Rounded.Reply }
-        if (context != null) Row(
-            Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), elevated = false, style = LocalDusk.current.chat).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Keep the last banner while it animates out so the text doesn't vanish mid-collapse.
+        var shownContext by remember { mutableStateOf(live) }
+        if (live != null) shownContext = live
+        AnimatedVisibility(
+            live != null,
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
         ) {
-            Icon(context.second, null, Modifier.size(18.dp), tint = scheme.primary)
-            Spacer(Modifier.width(10.dp))
-            Text(context.first, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            SmallIcon(Icons.Rounded.Close, "Cancel") {
-                if (state.editing != null) state.clear() else state.replyTo = null
+            val context = shownContext ?: return@AnimatedVisibility
+            Row(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp), elevated = false, style = LocalDusk.current.chat)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("composer.context"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(context.second, null, Modifier.size(18.dp), tint = scheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Text(context.first, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                SmallIcon(Icons.Rounded.Close, "Cancel") {
+                    if (state.editing != null) state.clear() else state.replyTo = null
+                }
             }
         }
-        if (state.uploads.isNotEmpty()) {
+        AnimatedVisibility(
+            state.uploads.isNotEmpty(),
+            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.uploads, key = { it.id }) { upload ->
                     UploadChip(
                         upload = upload,
                         onRemove = { state.uploads.remove(upload) },
                         onRetry = if (upload.failed != null && upload.sourceUri != null && onRetryUpload != null) ({ onRetryUpload(upload) }) else null,
+                        modifier = if (m.still) Modifier else Modifier.animateItem(fadeInSpec = m.effects(), placementSpec = m.offset, fadeOutSpec = m.effectsFast()),
                     )
                 }
             }
-            val firstFailure = state.uploads.firstOrNull { it.failed != null }
-            if (firstFailure != null) {
+            val failure = state.uploads.firstOrNull { it.failed != null }
+            var firstFailure by remember { mutableStateOf(failure) }
+            if (failure != null) firstFailure = failure
+            AnimatedVisibility(
+                failure != null,
+                enter = expandVertically(m.size) + fadeIn(m.effects()),
+                exit = shrinkVertically(m.sizeFast) + fadeOut(m.effectsFast()),
+            ) {
+                val shown = firstFailure ?: return@AnimatedVisibility
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(scheme.errorContainer.copy(alpha = 0.85f))
                         .padding(horizontal = 12.dp, vertical = 8.dp).testTag("composer.uploadError"),
@@ -277,23 +321,25 @@ fun ComposerBar(
                 ) {
                     Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(16.dp), tint = scheme.onErrorContainer)
                     Text(
-                        "${firstFailure.name}: ${firstFailure.failed}",
+                        "${shown.name}: ${shown.failed}",
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onErrorContainer,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (firstFailure.sourceUri != null && onRetryUpload != null) {
+                    if (shown.sourceUri != null && onRetryUpload != null) {
                         Text(
                             "Retry",
                             style = MaterialTheme.typography.labelMedium,
                             color = scheme.error,
-                            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onRetryUpload(firstFailure) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { onRetryUpload(shown) }.padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("composer.uploadRetry"),
                         )
                     }
                 }
             }
+          }
         }
 
         // Composer card: text field on top, compact action row (+ attachment, model chip, mic, send/stop) below
@@ -331,10 +377,10 @@ fun ComposerBar(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.weight(1f))
-                    if (onVoice != null && state.text.text.isEmpty() && !working) {
-                        SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.focusProperties { canFocus = false }, onVoice)
+                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) {
+                        VoiceButton(onVoice, onCall, Modifier.focusProperties { canFocus = false })
                     }
-                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true)
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true, onSendAs = onSendAs)
                 }
             }
         } else {
@@ -357,8 +403,8 @@ fun ComposerBar(
                             modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(ComposerTags.FIELD),
                         )
                     }
-                    if (onVoice != null && state.text.text.isEmpty() && !working) SmallIcon(Icons.Rounded.Mic, "Dictate", Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false }, onVoice)
-                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false)
+                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) VoiceButton(onVoice, onCall, Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false })
+                    SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false, onSendAs = onSendAs)
                 }
             }
         }
@@ -393,6 +439,10 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     }
 }
 
+/**
+ * Send, or Stop while the bot works with nothing typed. With [onSendAs], a long press on Send while the bot works
+ * chooses how the message meets the running turn: steer it in, queue it for after, or stop and restart.
+ */
 @Composable
 private fun SendOrStopButton(
     state: ComposerState,
@@ -402,23 +452,28 @@ private fun SendOrStopButton(
     onSend: () -> Unit,
     onStop: () -> Unit,
     compact: Boolean,
+    onSendAs: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val showStop = working && !state.canSend
     val lit = showStop || state.canSend
+    val chooses = onSendAs != null && working && state.canSend && state.editing == null
+    var menu by remember { mutableStateOf(false) }
     val sendGround by animateColorAsState(
         if (lit) scheme.primary else if (LocalDusk.current.chat == Preset.Ink) Color.Transparent else scheme.surfaceContainerHighest,
         tween(180), label = "send",
     )
+    val tap = { if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() } }
     Box(
         Modifier
             .let { if (compact) it.size(width = 42.dp, height = 38.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
             .focusProperties { canFocus = false }.clip(CircleShape)
             .background(sendGround)
-            .clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button) {
-                if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() }
+            .let {
+                if (chooses) it.combinedClickable(enabled = enabled, role = Role.Button, onLongClick = { haptic(Haptic.LONG); menu = true }, onClick = tap)
+                else it.clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button, onClick = tap)
             }
-            .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else "Send" }
+            .semantics { contentDescription = if (showStop) "Stop" else if (state.editing != null) "Save edit" else if (chooses) "Send. Hold to steer, queue or restart" else "Send" }
             .testTag(if (showStop) ComposerTags.STOP else ComposerTags.SEND),
         contentAlignment = Alignment.Center,
     ) {
@@ -428,6 +483,14 @@ private fun SendOrStopButton(
                 null,
                 Modifier.size(if (compact) 20.dp else 22.dp),
                 tint = if (lit) scheme.onPrimary else scheme.onSurfaceVariant,
+            )
+        }
+        if (onSendAs != null) GlassDropdown(menu, { menu = false }, tag = "composer.followUp") {
+            listOf(
+                MenuHeader("While it works"),
+                MenuAction("Steer into this turn", Icons.AutoMirrored.Rounded.CallMerge, "followUp.steer") { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.STEER) },
+                MenuAction("Queue for after", Icons.AutoMirrored.Rounded.PlaylistAdd, "followUp.queue") { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.QUEUE) },
+                MenuAction("Stop and restart", Icons.Rounded.RestartAlt, "followUp.restart", destructive = true) { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.RESTART) },
             )
         }
     }
@@ -452,6 +515,35 @@ private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: 
     }
 }
 
+/**
+ * The composer's voice button. With voice calls set up ([onCall]), a tap calls the bot and a long press dictates;
+ * otherwise a tap dictates, as before.
+ */
+@Composable
+private fun VoiceButton(onVoice: (() -> Unit)?, onCall: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val haptic = rememberHaptic()
+    val label = when {
+        onCall != null && onVoice != null -> "Voice call. Hold to dictate"
+        onCall != null -> "Voice call"
+        else -> "Dictate"
+    }
+    Box(
+        modifier.size(38.dp).clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (onCall != null) "Call" else "Dictate",
+                onLongClickLabel = if (onCall != null && onVoice != null) "Dictate" else null,
+                onLongClick = if (onCall != null && onVoice != null) ({ haptic(android.view.HapticFeedbackConstants.LONG_PRESS); onVoice() }) else null,
+                onClick = { (onCall ?: onVoice)?.invoke() },
+            )
+            .semantics { contentDescription = label }
+            .testTag(if (onCall != null) "composer.call" else "composer.dictate"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(if (onCall != null) Icons.Rounded.GraphicEq else Icons.Rounded.Mic, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
@@ -461,12 +553,12 @@ private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null) {
+private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val thumb by produceState<ImageBitmap?>(null, upload.preview) { value = upload.preview?.let { runCatching { Images.decode(it, 256) }.getOrNull() } }
     val failed = upload.failed != null
     Box(
-        Modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
+        modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
             .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
             .let { if (failed) it.border(1.5.dp, scheme.error, RoundedCornerShape(18.dp)) else it }
             .let { if (failed && onRetry != null) it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry) else it },
@@ -535,24 +627,56 @@ private fun prepareImageBytesForUpload(bytes: ByteArray, mime: String, name: Str
             var sample = 1
             while (maxDim / sample > MAX_IMAGE_DIMENSION) sample *= 2
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?.let { upright(it, bytes) }
         }
     }.getOrNull() ?: return Triple(bytes, mime, name)
 
+    var current: Bitmap = bitmap
     try {
-        for (quality in intArrayOf(88, 76, 62)) {
-            val out = ByteArrayOutputStream()
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                val encoded = out.toByteArray()
-                if (encoded.size.toLong() <= UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES) {
-                    val base = name.substringBeforeLast('.', name)
-                    return Triple(encoded, "image/jpeg", "$base.jpg")
+        // Lower the quality first, then the size: a busy 2560 px photo can still exceed the 10 MB image limit.
+        repeat(3) {
+            for (quality in intArrayOf(88, 76, 62)) {
+                val out = ByteArrayOutputStream()
+                if (current.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    val encoded = out.toByteArray()
+                    if (encoded.size.toLong() <= UploadMedia.IMAGE_ATTACHMENT_MAX_BYTES) {
+                        val base = name.substringBeforeLast('.', name)
+                        return Triple(encoded, "image/jpeg", "$base.jpg")
+                    }
                 }
             }
+            val smaller = Bitmap.createScaledBitmap(current, (current.width * 0.7f).toInt().coerceAtLeast(1), (current.height * 0.7f).toInt().coerceAtLeast(1), true)
+            if (smaller !== current) current.recycle()
+            current = smaller
         }
     } finally {
-        bitmap.recycle()
+        current.recycle()
     }
     return Triple(bytes, mime, name)
+}
+
+/**
+ * BitmapFactory (used below API 28) ignores EXIF orientation, and the JPEG we re-encode carries none, so a portrait
+ * camera photo would arrive sideways. Rotates/flips the decoded bitmap to how the camera meant it.
+ */
+private fun upright(bitmap: Bitmap, bytes: ByteArray): Bitmap {
+    val orientation = runCatching {
+        android.media.ExifInterface(bytes.inputStream()).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+    val matrix = android.graphics.Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.preScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.preScale(-1f, 1f) }
+        else -> return bitmap
+    }
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
 }
 
 internal fun uploadErrorMessage(e: Throwable): String = when (e) {
@@ -647,6 +771,7 @@ fun Composer(
     model: ModelSelection? = null,
     instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
+    onCall: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -700,9 +825,30 @@ fun Composer(
     }
     val canDictate = remember { voiceIntent.resolveActivity(context.packageManager) != null }
 
+    fun sendNow(followUp: String?) {
+        val editing = state.editing
+        if (editing != null && botId != null) {
+            val text = state.text.text.trim()
+            val kept = splitAttachments(editing.text)
+            val full = composeMessage(text, kept.images, kept.files)
+            workspace.act { it.edit(botId, threadId, editing.id, full) }
+        } else {
+            val outgoing = state.outgoing()
+            workspace.send(
+                botId, roomId, threadId, outgoing, state.replyTo?.id,
+                mentions = if (roomId != null) mentioned(outgoing, members) else emptyList(),
+                followUp = if (working) followUp else null,
+            )
+        }
+        state.clear()
+        scope.launch { settings.saveDraft(threadId, "") }
+        onSent()
+    }
+
     val query = if (roomId != null) state.mentionQuery() else null
     val matches = query?.let { q -> members.filter { it.name.startsWith(q, ignoreCase = true) || it.name.contains(" $q", ignoreCase = true) } }.orEmpty()
     Column(modifier) {
+        if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
         AnimatedVisibility(matches.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             MentionChips(matches) { state.completeMention(it.name); focus.requestFocus() }
         }
@@ -719,21 +865,8 @@ fun Composer(
                 val rawUri = failedUpload.sourceUri ?: return@ComposerBar
                 scope.attach(context, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)
             },
-            onSend = {
-                val editing = state.editing
-                if (editing != null && botId != null) {
-                    val text = state.text.text.trim()
-                    val kept = splitAttachments(editing.text)
-                    val full = composeMessage(text, kept.images, kept.files)
-                    workspace.act { it.edit(botId, threadId, editing.id, full) }
-                } else {
-                    val outgoing = state.outgoing()
-                    workspace.send(botId, roomId, threadId, outgoing, state.replyTo?.id, mentions = if (roomId != null) mentioned(outgoing, members) else emptyList())
-                }
-                state.clear()
-                scope.launch { settings.saveDraft(threadId, "") }
-                onSent()
-            },
+            onSend = { sendNow(null) },
+            onSendAs = if (botId != null && roomId == null) ({ followUp -> sendNow(followUp) }) else null,
             onStop = { workspace.act { it.interrupt(botId, roomId, threadId) } },
             onPhotos = {
                 val launched = runCatching {
@@ -753,6 +886,7 @@ fun Composer(
                     .onFailure { scope.launch { snackbar.showSnackbar("Couldn't open file picker") } }
             },
             onVoice = if (canDictate) ({ voice.launch(voiceIntent) }) else null,
+            onCall = onCall,
         )
     }
 }
@@ -774,6 +908,37 @@ private fun MentionChips(bots: List<Bot>, onPick: (Bot) -> Unit) {
                 BotAvatar(bot.name, bot.body, bot.color, 30.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("@${bot.name}", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+/**
+ * Messages waiting for the bot's running turn (the server's steer queue): each can be steered in now, or taken back.
+ * They leave the strip when the server drains, steers or cancels them.
+ */
+@Composable
+private fun QueuedStrip(workspace: Workspace, botId: String, threadId: String, working: Boolean) {
+    val queue = workspace.state.collectAsStateWithLifecycle().value.steerQueue[threadId].orEmpty()
+    val scheme = MaterialTheme.colorScheme
+    val haptic = rememberHaptic()
+    AnimatedVisibility(queue.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("composer.queue"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            queue.forEach { item ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surfaceContainerHigh)
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.why ?: "Waiting for this turn", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.text, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (working) TextButton(onClick = { haptic(Haptic.CONFIRM); workspace.steerQueued(botId, threadId, item.queueId) }, modifier = Modifier.testTag("queue.steer")) { Text("Steer now") }
+                    IconButton(onClick = { haptic(Haptic.TAP); workspace.cancelQueued(botId, threadId, item.queueId) }, modifier = Modifier.testTag("queue.cancel")) {
+                        Icon(Icons.Rounded.Close, "Take back", tint = scheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }

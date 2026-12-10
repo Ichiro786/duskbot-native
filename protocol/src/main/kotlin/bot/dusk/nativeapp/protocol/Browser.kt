@@ -144,6 +144,19 @@ object BrowserInput {
     private fun movement(o: JsonObject) = o.str("type") == "input_mouse" && (o.str("eventType") == "mouseMoved" || o.str("eventType") == "mouseWheel")
     fun batchable(o: JsonObject) = o.str("type") == "input_mouse" || o.str("type") == "input_keyboard"
 
+    /**
+     * A key a page acts on with what was typed before it: Return submits a search or form, Tab moves on. The workspace
+     * turns its key-down into one press, which can reach the page in the same task as the text before it; a page that
+     * reads its own model of the field (Google's search box does) then sees the field as it was before the text, and does
+     * nothing. So a commit key never rides in a batch behind text, and waits [COMMIT_SETTLE_MS] after it.
+     */
+    fun commitKey(o: JsonObject) = o.str("type") == "input_keyboard" && o.str("eventType") == "keyDown" && o.str("key") in COMMIT_KEYS
+
+    fun typing(o: JsonObject) = o.str("type") == "input_keyboard" && o.str("eventType") == "char"
+
+    private val COMMIT_KEYS = setOf("Enter", "Tab")
+    const val COMMIT_SETTLE_MS = 160L
+
     /** A newer move replaces a queued one of the same kind, so a drag never lags behind a slow link. */
     fun coalesce(queue: MutableList<JsonObject>, next: JsonObject) {
         val last = queue.lastOrNull()
@@ -165,6 +178,8 @@ object BrowserInput {
         while (taken.size < limit && queue.isNotEmpty() && batchable(queue[0])) {
             val size = queue[0].toString().length + 1
             if (taken.isNotEmpty() && bytes + size > BATCH_BYTES) break
+            // a commit key starts a request of its own when anything came before it
+            if (taken.isNotEmpty() && commitKey(queue[0])) break
             bytes += size
             taken.add(queue.removeAt(0))
         }

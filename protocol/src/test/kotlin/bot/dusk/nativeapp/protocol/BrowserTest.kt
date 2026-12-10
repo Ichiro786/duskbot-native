@@ -56,7 +56,10 @@ class BrowserTest {
         queue.add(BrowserInput.simple("reload"))
         val batch = BrowserInput.take(queue, 64)!!.jsonObject
         assertEquals("\"input_batch\"", batch["type"].toString())
-        assertEquals(4, batch["events"]!!.jsonArray.size)
+        assertEquals(2, batch["events"]!!.jsonArray.size)
+        // A commit key (Return) starts its own batch so the page settles on preceding input first.
+        val commit = BrowserInput.take(queue, 64)!!.jsonObject
+        assertEquals(2, commit["events"]!!.jsonArray.size)
         assertEquals("\"reload\"", BrowserInput.take(queue, 64)!!.jsonObject["type"].toString())
         assertNull(BrowserInput.take(queue, 64))
     }

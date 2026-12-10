@@ -1,6 +1,14 @@
 package bot.dusk.nativeapp.ui.profile
 
 import bot.dusk.nativeapp.ui.common.DialogAction
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.Add
+import bot.dusk.nativeapp.ui.common.GlassSheet
+import bot.dusk.nativeapp.protocol.arr
+import bot.dusk.nativeapp.protocol.removeSkill
+import bot.dusk.nativeapp.protocol.importSkills
+import bot.dusk.nativeapp.protocol.writeSkill
+import bot.dusk.nativeapp.protocol.SkillDraft
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
@@ -397,13 +405,16 @@ private fun SkillsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptic()
     var reading by remember { mutableStateOf<Skill?>(null) }
+    var adding by remember { mutableStateOf(false) }
     val skill = reading
-    if (skill != null) return SkillText(ws, bot, skill, onBack = { reading = null })
+    if (skill != null) return SkillText(ws, bot, skill, onBack = { reading = null }, onRemoved = { reading = null; retry() })
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("agent.skills")) {
-        GlassTopBar("Skills", onBack, subtitle = bot.name)
+        GlassTopBar("Skills", onBack, subtitle = bot.name) {
+            GlassIconButton(Icons.Rounded.Add, "Add a skill", { haptic(Haptic.TAP); adding = true }, Modifier.testTag("skills.add"))
+        }
         Loaded(load, retry) { skills: List<Skill> ->
             var switched by remember(skills) { mutableStateOf(skills.associate { it.name to it.enabled }) }
-            if (skills.isEmpty()) Empty("No skills yet", "Skills are playbooks ${bot.name} can follow. Add them on the computer.", Modifier.fillMaxWidth())
+            if (skills.isEmpty()) Empty("No skills yet", "Skills are playbooks ${bot.name} can follow. Write one, or import one from GitHub.", Modifier.fillMaxWidth())
             LazyColumn(Modifier.fillMaxSize()) {
                 items(skills, key = { it.name }) { s ->
                     val on = switched[s.name] ?: s.enabled
@@ -431,20 +442,108 @@ private fun SkillsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
             }
         }
     }
+    if (adding) AddSkillSheet(ws, bot, onDismiss = { adding = false }, onAdded = { message -> retry(); scope.launch { snackbar.showSnackbar(message) } })
+}
+
+/**
+ * Adds a skill: written here as a SKILL.md (the skill-template route, on at once if asked), or imported from a GitHub
+ * or skills.sh source (the import route; imports land off until someone reads them and turns them on).
+ */
+@Composable
+private fun AddSkillSheet(ws: Workspace, bot: Bot, onDismiss: () -> Unit, onAdded: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+    var importing by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    var turnOn by remember { mutableStateOf(true) }
+    var source by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val name = SkillDraft.slug(title)
+    GlassSheet(onDismiss, tag = "skills.sheet") { sheet ->
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Add a skill", style = MaterialTheme.typography.titleLarge)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(!importing, { importing = false; problem = null }, SegmentedButtonDefaults.itemShape(0, 2), Modifier.testTag("skills.write")) { Text("Write one") }
+                SegmentedButton(importing, { importing = true; problem = null }, SegmentedButtonDefaults.itemShape(1, 2), Modifier.testTag("skills.import")) { Text("Import") }
+            }
+            if (importing) {
+                OutlinedTextField(source, { source = it }, Modifier.fillMaxWidth().testTag("skills.source"), label = { Text("GitHub or skills.sh URL, or owner/repo") }, singleLine = true, shape = RoundedCornerShape(20.dp))
+                Text("Imported skills start off. Read each one, then turn it on.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth().testTag("skills.name"), label = { Text("Name") }, singleLine = true, shape = RoundedCornerShape(20.dp),
+                    supportingText = { if (name.isNotEmpty() && name != title) Text("Saved as $name") })
+                OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth().testTag("skills.description"), label = { Text("When ${bot.name} should use it") }, maxLines = 3, shape = RoundedCornerShape(20.dp))
+                OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp).testTag("skills.body"), label = { Text("Steps to follow (Markdown)") }, shape = RoundedCornerShape(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Turn it on now", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Switch(turnOn, { turnOn = it }, Modifier.testTag("skills.on"))
+                }
+            }
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("skills.problem")) }
+            Button(
+                onClick = {
+                    val client = ws.client ?: run { problem = "Not connected"; return@Button }
+                    val local = if (importing) (if (source.isBlank()) "Paste where the skill lives." else null) else SkillDraft.problem(name, description, body)
+                    if (local != null) { problem = local; return@Button }
+                    busy = true; problem = null
+                    scope.launch {
+                        try {
+                            val message = if (importing) {
+                                val answer = client.importSkills(bot.id, source)
+                                val count = answer.arr("installed")?.size ?: 0
+                                "Imported $count ${if (count == 1) "skill" else "skills"}. Turn them on after reading them."
+                            } else {
+                                client.writeSkill(bot.id, name, description, body, turnOn)
+                                "Added $name"
+                            }
+                            haptic(Haptic.CONFIRM)
+                            sheet.close { onAdded(message) }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                            problem = reason(e)
+                        } finally { busy = false }
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp).testTag("skills.save"),
+            ) { Text(if (busy) "Saving…" else if (importing) "Import" else "Add skill") }
+        }
+    }
 }
 
 @Composable
-private fun SkillText(ws: Workspace, bot: Bot, skill: Skill, onBack: () -> Unit) {
+private fun SkillText(ws: Workspace, bot: Bot, skill: Skill, onBack: () -> Unit, onRemoved: () -> Unit) {
     val (load, retry) = rememberLoad(ws, bot.id + skill.name) { it.skillText(bot.id, skill.name) }
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("skill.text")) {
-        GlassTopBar(skill.name, onBack, subtitle = if (skill.enabled) "On" else "Off")
+        GlassTopBar(skill.name, onBack, subtitle = if (skill.enabled) "On" else "Off") {
+            GlassIconButton(Icons.Rounded.Delete, "Remove skill", { deleting = true }, Modifier.testTag("skill.remove"))
+        }
         Loaded(load, retry) { text: String ->
             SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
                 MarkdownText(text, MaterialTheme.colorScheme.onSurface)
             }
         }
     }
+    if (deleting) GlassDialog(
+        "Remove ${skill.name}?",
+        "${bot.name} stops using it, and its files are deleted from the computer.",
+        onDismiss = { deleting = false },
+        confirm = DialogAction("Remove", "skill.remove.confirm", destructive = true) {
+            deleting = false
+            scope.launch {
+                try { ws.client?.removeSkill(bot.id, skill.name); onRemoved() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e)) }
+            }
+        },
+        dismiss = DialogAction("Cancel") { deleting = false },
+        tag = "skill.remove.dialog",
+    )
 }
 
 /** A row that opens one of the agent's settings pages. */

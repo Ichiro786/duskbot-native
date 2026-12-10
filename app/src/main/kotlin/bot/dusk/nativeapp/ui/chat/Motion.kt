@@ -60,7 +60,7 @@ fun Modifier.arrive(enabled: Boolean, rise: Dp = 14.dp, origin: TransformOrigin 
     if (!enabled || still) return this
     val progress = remember { Animatable(0f) }
     val distance = with(LocalDensity.current) { rise.toPx() }
-    LaunchedEffect(Unit) { launch { progress.animateTo(1f, tween(420, easing = Emphasized)) } }
+    LaunchedEffect(Unit) { launch { progress.animateTo(1f, bot.dusk.nativeapp.ui.theme.Motion.spatial(false, 0.001f)) } }
     return graphicsLayer {
         val p = progress.value
         alpha = (p * 1.6f).coerceAtMost(1f)

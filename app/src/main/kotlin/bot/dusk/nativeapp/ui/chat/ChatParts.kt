@@ -1,5 +1,12 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.avatar.Mood
+import androidx.compose.runtime.derivedStateOf
+import bot.dusk.nativeapp.ui.theme.motion
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import bot.dusk.nativeapp.ui.avatar.RoomAvatar
 import bot.dusk.nativeapp.ui.common.MenuAction
 import bot.dusk.nativeapp.ui.common.GlassDropdown
@@ -110,7 +117,8 @@ private fun stepName(message: Message): String =
 fun StepsChip(steps: List<Message>, running: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     var open by rememberSaveable(steps.first().id) { mutableStateOf(false) }
-    val turn by animateFloatAsState(if (open) 180f else 0f, label = "steps")
+    val m = motion
+    val turn by animateFloatAsState(if (open) 180f else 0f, m.spatialFast(), label = "steps")
     val failed = steps.count { it.tool?.bool("ok") == false }
     val seconds = ((steps.last().at - steps.first().at) / 1000).takeIf { steps.size > 1 && it > 0 }
     val title = if (steps.size == 1) stepName(steps.first()) else "${steps.size} steps · ${stepName(steps.last())}"
@@ -136,7 +144,11 @@ fun StepsChip(steps: List<Message>, running: Boolean = false) {
             }
             Icon(Icons.Rounded.ExpandMore, null, Modifier.padding(start = 4.dp).size(18.dp).rotate(turn), tint = scheme.onSurfaceVariant)
         }
-        AnimatedVisibility(open) {
+        AnimatedVisibility(
+            open,
+            enter = expandVertically(m.size, expandFrom = Alignment.Top) + fadeIn(m.effects()),
+            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Top) + fadeOut(m.effectsFast()),
+        ) {
             Column(Modifier.padding(start = 8.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 steps.forEach { ToolLine(it) }
             }
@@ -251,6 +263,7 @@ fun ChatBar(
     openComputer: (() -> Unit)? = null,
     shareChat: (() -> Unit)? = null,
     scrolledUnder: () -> Boolean = { false },
+    listening: () -> Boolean = { false },
 ) {
     val scheme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -267,7 +280,7 @@ fun ChatBar(
         IconButton(onClick = onBack, modifier = Modifier.testTag("back")) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
         if (bot != null) Box(
             Modifier.clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Open profile", onClick = openProfile).testTag("chat.header"),
-        ) { RoundFace(bot, state) }
+        ) { RoundFace(bot, state, listening) }
         else Box(Modifier.clip(RoundedCornerShape(15.dp)).clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile).testTag("chat.header")) {
             RoomAvatar(members, 44.dp)
         }
@@ -314,11 +327,13 @@ fun ChatBar(
 }
 
 @Composable
-private fun RoundFace(bot: Bot, state: WorkspaceState) {
+private fun RoundFace(bot: Bot, state: WorkspaceState, listening: () -> Boolean) {
     val tint = BotColors.of(bot.color)
     val ground = if (LocalDusk.current.dark) mix(tint, MaterialTheme.colorScheme.surface, 0.28f) else mix(tint, Color.White, 0.16f)
     Box(Modifier.size(44.dp).background(ground, CircleShape), contentAlignment = Alignment.Center) {
-        PixelSprite(bot.body, tint, Modifier.size(26.dp), bot.mood(state))
+        val typing by remember(listening) { derivedStateOf(listening) }
+        val mood = bot.mood(state).let { if (it == Mood.Idle && typing) Mood.Listening else it }
+        PixelSprite(bot.body, tint, Modifier.size(26.dp), mood)
     }
 }
 

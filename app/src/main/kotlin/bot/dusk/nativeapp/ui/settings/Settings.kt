@@ -100,6 +100,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.BuildConfig
+import androidx.compose.material.icons.rounded.Call
+import bot.dusk.nativeapp.ui.common.LoadingIndicator
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.InstallMobile
+import bot.dusk.nativeapp.data.UpdateState
+import bot.dusk.nativeapp.data.Updater
 import bot.dusk.nativeapp.data.Appearance
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.ThemeMode
@@ -153,6 +161,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             SettingRow("Send feedback", "Report an issue or share ideas with dusk bot", Icons.Rounded.Feedback, onClick = { open(Routes.FEEDBACK) })
             SettingRow("Paired phones", "Phones that can reach ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, onClick = { open(Routes.PHONES) })
         }
+        val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
+        SettingRow(
+            "Voice calls", voiceCall?.let { "Gemini Live · ${it.model}" } ?: "Talk with your bots: add a Gemini API key",
+            Icons.Rounded.Call, onClick = { open(Routes.VOICE_CALLS) }, modifier = Modifier.testTag("settings.voiceCalls"),
+        )
         SettingRow(
             "Notifications",
             if (granted) "On while the app is open in the background" else "Off: allow them to hear when a bot needs you",
@@ -441,6 +454,7 @@ fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(REQUIRED_NOTICE, style = MaterialTheme.typography.bodyMedium)
         }
+        UpdateRows()
         SectionLabel("Licences")
         SettingRow("dusk bot", "PolyForm Noncommercial 1.0.0", onClick = { reading = "LICENSE" })
         SettingRow("Google Sans Flex", "SIL Open Font License 1.1", onClick = { reading = "google-sans-flex-OFL.txt" })
@@ -451,3 +465,52 @@ fun AboutScreen(onBack: () -> Unit) {
 }
 
 const val REQUIRED_NOTICE = "Required Notice: Copyright 2026 dusk bot. Commercial use requires a separate license: https://dusk.bot/license"
+
+/** Checks this app's GitHub releases for a newer APK of the installed build type, and installs it once verified. */
+@Composable
+private fun UpdateRows() {
+    val context = LocalContext.current
+    val state by Updater.state.collectAsStateWithLifecycle()
+    SectionLabel("Phone app updates")
+    when (val s = state) {
+        UpdateState.Idle -> SettingRow("Check for updates", "From GitHub releases", Icons.Rounded.SystemUpdate, onClick = Updater::check, modifier = Modifier.testTag("update.check"))
+        UpdateState.Checking -> SettingRow("Checking for updates…", "From GitHub releases", Icons.Rounded.SystemUpdate) {
+            LoadingIndicator(Modifier.size(28.dp))
+        }
+        is UpdateState.UpToDate -> SettingRow(
+            "You're up to date",
+            "Version ${Updater.installed}" + (s.newest?.let { " · newest published: $it" } ?: " · no ${BuildConfig.BUILD_TYPE} APK published yet"),
+            Icons.Rounded.CheckCircle, onClick = Updater::check, modifier = Modifier.testTag("update.current"),
+        )
+        is UpdateState.Available -> {
+            SettingRow(
+                "Version ${s.release.version} is available",
+                "You have ${Updater.installed}" + (if (s.release.prerelease) " · prerelease" else "") + " · ${s.release.apkSize / (1024 * 1024)} MB · tap to download",
+                Icons.Rounded.SystemUpdate, onClick = { Updater.download(context, s.release) }, modifier = Modifier.testTag("update.available"),
+            )
+            SettingRow("Release notes", s.release.tag, Icons.Rounded.Info, onClick = { openUrl(context, s.release.page) })
+        }
+        is UpdateState.Downloading -> SettingRow(
+            "Downloading ${s.release.version}…", "${(s.progress * 100).toInt()}% · tap to cancel", Icons.Rounded.SystemUpdate,
+            onClick = Updater::cancel, modifier = Modifier.testTag("update.downloading"),
+        ) {
+            CircularProgressIndicator(progress = { s.progress }, modifier = Modifier.size(28.dp))
+        }
+        is UpdateState.Ready -> SettingRow(
+            "Install ${s.release.version}",
+            if (Updater.canInstall(context)) "Checksum verified · Android will ask you to confirm"
+            else "Allow dusk native to install apps first, then tap again",
+            Icons.Rounded.InstallMobile,
+            onClick = { if (Updater.canInstall(context)) Updater.install(context, s.apk) else Updater.allowInstalls(context) },
+            modifier = Modifier.testTag("update.install"),
+        )
+        is UpdateState.Failed -> SettingRow(
+            "Update failed", s.message + " · tap to try again", Icons.Rounded.ErrorOutline,
+            onClick = { s.release?.let { Updater.download(context, it) } ?: Updater.check() }, modifier = Modifier.testTag("update.failed"),
+        )
+    }
+}
+
+private fun openUrl(context: android.content.Context, url: String) {
+    runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+}

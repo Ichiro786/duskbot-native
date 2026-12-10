@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
                         .setContentIntent(open)
                         .setAutoCancel(true)
                         .build()
-                    runCatching { NotificationManagerCompat.from(this@MainActivity).notify(notice.hashCode(), built) }
+                    bot.dusk.nativeapp.data.Push.notify(this@MainActivity, notice.threadId, notice.hashCode(), built)
                 }
             }
         }

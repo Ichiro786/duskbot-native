@@ -22,6 +22,9 @@ import bot.dusk.nativeapp.protocol.Woke
 import bot.dusk.nativeapp.protocol.Flushed
 import bot.dusk.nativeapp.protocol.Outbox
 import bot.dusk.nativeapp.protocol.Outgoing
+import bot.dusk.nativeapp.protocol.QueuedItem
+import bot.dusk.nativeapp.protocol.cancelQueued
+import bot.dusk.nativeapp.protocol.steerQueued
 import bot.dusk.nativeapp.protocol.Power
 import bot.dusk.nativeapp.protocol.Snapshot
 import bot.dusk.nativeapp.protocol.WakeOutcome
@@ -31,6 +34,9 @@ import bot.dusk.nativeapp.protocol.RelayGoneException
 import bot.dusk.nativeapp.protocol.Room
 import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.reordered
+import bot.dusk.nativeapp.protocol.moveBotsToSection
+import bot.dusk.nativeapp.protocol.presence
+import kotlinx.coroutines.flow.first
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.arr
@@ -112,6 +118,8 @@ data class WorkspaceState(
     val failedSends: Set<String> = emptySet(),
     val olderLoading: Set<String> = emptySet(),
     val noOlder: Set<String> = emptySet(),
+    /** Messages waiting for a bot's running turn, by thread (the server's steer queue). */
+    val steerQueue: Map<String, List<QueuedItem>> = emptyMap(),
 )
 
 data class Notice(
@@ -160,6 +168,9 @@ class Workspace(
     val state: StateFlow<WorkspaceState> = _state
     private val _streaming = MutableStateFlow<Map<String, String>>(emptyMap())
     val streaming: StateFlow<Map<String, String>> = _streaming
+    private val _thinking = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** The running turn's reasoning as the engine streams it (`reasoning_text`), by thread; the last 8,000 characters. */
+    val thinking: StateFlow<Map<String, String>> = _thinking
     private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
     val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
     private val streamGuard = StreamGuard()
@@ -508,6 +519,7 @@ class Workspace(
                 bots = nextBots,
                 rooms = nextRooms,
                 sections = connected.snapshot.sections,
+                steerQueue = connected.snapshot.queued,
                 working = emptySet(),
             ).withQueued()
         }
@@ -557,7 +569,7 @@ class Workspace(
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
                     val nextRooms = snapshot.rooms
                     resetLiveFromSnapshot(nextBots, nextRooms)
-                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, working = emptySet()).withQueued() }
+                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, working = emptySet()).withQueued() }
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -609,6 +621,7 @@ class Workspace(
                 ))
             }
             is Frame.PowerOff -> poweredOff = true
+            is Frame.Queued -> _state.update { it.copy(steerQueue = frame.queues) }
             is Frame.Other -> Unit
         }
     }
@@ -626,9 +639,14 @@ class Workspace(
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
+                _thinking.update { it - thread }
                 _state.update { it.copy(working = it.working + thread) }
             }
-            "content.delta" -> if (frame.streamKind == null || frame.streamKind == "assistant_text") {
+            "content.delta" -> if (frame.streamKind == "reasoning_text") {
+                val delta = frame.delta ?: return
+                if (thread !in _state.value.working) return
+                _thinking.update { it + (thread to ((it[thread] ?: "") + delta).takeLast(8_000)) }
+            } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
                 val updated = streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working) ?: return
@@ -642,6 +660,7 @@ class Workspace(
                     delay(1_500)
                     streamGuard.clearLive(thread)
                     _streaming.value = streamGuard.liveSnapshot()
+                    _thinking.update { it - thread }
                 }
             }
         }
@@ -672,6 +691,54 @@ class Workspace(
         _errors.tryEmit(text)
     }
 
+    /**
+     * Sends [text] to [botId]'s current conversation as the person, and waits for the bot's turn to end: its reply as
+     * text (a card it is waiting on is described), for a voice call to speak. Throws when the send is refused or the
+     * bot takes longer than [timeoutMs].
+     */
+    suspend fun askAndWait(botId: String, text: String, timeoutMs: Long = 180_000): String {
+        val start = _state.value.bots.firstOrNull { it.id == botId } ?: throw IllegalStateException("That bot is gone")
+        val threadId = start.threadId
+        if (start.messages == null) loadThread(botId, threadId)
+        val sendId = UUID.randomUUID().toString()
+        send(botId, null, threadId, text, sendId = sendId)
+        val settled = kotlinx.coroutines.withTimeout(timeoutMs) {
+            _state.first { s ->
+                if (sendId in s.failedSends) throw IllegalStateException("${start.name} didn't get that: the send was refused")
+                val bot = s.bots.firstOrNull { it.id == botId } ?: return@first false
+                val messages = bot.messages ?: return@first false
+                val at = messages.indexOfLast { it.sendId == sendId && !it.id.startsWith(LOCAL) }
+                at >= 0 && threadId !in s.working && (!bot.busy || bot.waitingOnYou) &&
+                    (bot.waitingOnYou || messages.drop(at + 1).any { !it.isUser && !it.hidden && it.text.isNotBlank() })
+            }
+        }
+        val bot = settled.bots.first { it.id == botId }
+        val messages = bot.messages.orEmpty()
+        val at = messages.indexOfLast { it.sendId == sendId }
+        val reply = messages.drop(at + 1).filter { !it.isUser && !it.hidden && it.text.isNotBlank() }.joinToString("\n\n") { it.text }
+        return when {
+            bot.waitingOnYou && reply.isBlank() -> "${bot.name} needs the person to answer something in the chat before it can go on."
+            bot.waitingOnYou -> "$reply\n\n(${bot.name} is waiting for the person to answer in the chat.)"
+            else -> reply
+        }.take(6_000)
+    }
+
+    private val presenceGate = bot.dusk.nativeapp.protocol.PresenceGate()
+
+    /**
+     * Tells the workspace the person is here (app in front, [threadId] open), throttled by [presenceGate]. Best effort:
+     * an older workspace without the route, or a dropped link, is not worth an error on screen.
+     */
+    fun present(threadId: String? = null) {
+        val linked = client ?: return
+        if (!presenceGate.due(threadId, System.currentTimeMillis())) return
+        scope.launch {
+            runCatching {
+                linked.presence(java.util.TimeZone.getDefault().id, java.util.Locale.getDefault().toLanguageTag(), threadId)
+            }
+        }
+    }
+
     fun act(block: suspend (WorkspaceClient) -> Unit) {
         scope.launch {
             try { block(need()) } catch (e: Exception) { report(e) }
@@ -700,8 +767,9 @@ class Workspace(
         replyToId: String? = null,
         sendId: String = UUID.randomUUID().toString(),
         mentions: List<String> = emptyList(),
+        followUp: String? = null,
     ) {
-        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions)
+        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, followUp)
         _state.update { it.withMessage(threadId, local(item)).copy(failedSends = it.failedSends - sendId) }
         scope.launch {
             sending.withLock {
@@ -720,7 +788,7 @@ class Workspace(
         val done = sending.withLock {
             val client = client ?: return
             val drained = outbox.flush(
-                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId) },
+                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId, followUp = it.followUp) },
                 report = { result ->
                     if (result is Flushed.Refused) {
                         _state.update { it.copy(failedSends = it.failedSends + result.item.sendId) }
@@ -827,6 +895,52 @@ class Workspace(
             try { need().orderBots(botIds) } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _state.update { s -> s.copy(bots = before.mapNotNull { b -> s.bots.firstOrNull { it.id == b.id } } + s.bots.filter { b -> before.none { it.id == b.id } }) }
+                report(e)
+            }
+        }
+    }
+
+    /**
+     * Pull to refresh: reads the workspace's bots, rooms and folders again and keeps the transcripts already here. When
+     * it isn't reachable, tries to connect now instead of waiting for the next backoff. Returns false when nothing was read.
+     */
+    suspend fun refresh(): Boolean {
+        val c = client
+        if (c == null || _state.value.link !is Link.Online) { retry(); return false }
+        return try {
+            val snapshot = c.snapshot()
+            val previous = _state.value.bots.associateBy { it.id }
+            val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
+            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections, steerQueue = snapshot.queued).withQueued() }
+            true
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            report(e)
+            false
+        }
+    }
+
+    /**
+     * Puts [botIds] in [folder] (null: in no folder) at once and tells the workspace (`POST /api/sidebar-sections`), which
+     * answers with the bots it moved; a refusal puts every bot back where it was.
+     */
+    fun moveToFolder(botIds: List<String>, folder: String?) {
+        if (botIds.isEmpty()) return
+        val before = _state.value.bots.filter { it.id in botIds }.associate { it.id to it.section }
+        val target = folder?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { s ->
+            s.copy(
+                bots = s.bots.map { if (it.id in botIds) it.copy(section = target) else it },
+                sections = if (target != null && target !in s.sections) s.sections + target else s.sections,
+            )
+        }
+        scope.launch {
+            try {
+                val sections = need().moveBotsToSection(target.orEmpty(), botIds)
+                if (sections.isNotEmpty()) _state.update { it.copy(sections = sections) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update { s -> s.copy(bots = s.bots.map { b -> if (b.id in before) b.copy(section = before[b.id]) else b }) }
                 report(e)
             }
         }
@@ -972,6 +1086,15 @@ class Workspace(
 
     fun dismissConnector(botId: String, messageId: String, threadId: String) =
         act { it.dismissConnectorCard(botId, messageId, threadId) }
+
+    /** Takes a waiting message back; it drops from the queue as soon as the server says so. */
+    fun cancelQueued(botId: String, threadId: String, queueId: String) {
+        _state.update { s -> s.copy(steerQueue = s.steerQueue.mapValues { (_, l) -> l.filterNot { it.queueId == queueId } }.filterValues { it.isNotEmpty() }) }
+        act { it.cancelQueued(botId, threadId, queueId) }
+    }
+
+    /** Steers the waiting messages into the running turn now, without stopping it. */
+    fun steerQueued(botId: String, threadId: String, queueId: String) = act { it.steerQueued(botId, threadId, queueId) }
 
     fun sendWidgetAction(botId: String, threadId: String, messageId: String, ref: String, rev: Int, values: JsonObject? = null) =
         act { it.sendWidgetAction(botId, threadId, messageId, ref, rev, values) }

@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.recede
+import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.core.content.FileProvider
 import bot.dusk.nativeapp.ui.rooms.RoomSheet
 import java.io.File
@@ -145,6 +149,8 @@ import bot.dusk.nativeapp.ui.home.mood
 import bot.dusk.nativeapp.ui.home.status
 import bot.dusk.nativeapp.ui.theme.LocalHaze
 import bot.dusk.nativeapp.ui.theme.LocalDusk
+import bot.dusk.nativeapp.ui.theme.Motion
+import bot.dusk.nativeapp.ui.theme.TrackScrolling
 import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.ui.theme.glass
 import dev.chrisbanes.haze.HazeState
@@ -214,6 +220,7 @@ fun ChatScreen(
         }
     }
     val unread = bot?.unread ?: room?.unread ?: false
+    LaunchedEffect(threadId, online) { if (online) ws.present(threadId) }
     LaunchedEffect(threadId, unread, online) {
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
@@ -242,7 +249,9 @@ private fun Conversation(
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
 ) {
+    val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
     val haze = remember { HazeState() }
+    val backdrop = LocalBackdrop.current
     val snackbar = LocalSnackbar.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -250,10 +259,18 @@ private fun Conversation(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val list = rememberLazyListState()
+    TrackScrolling(list)
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
-    val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(threadId in ws.streaming.value)
+    val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
     val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
+    // Each turn's digest shows under the last reply of that turn.
+    val digestAt = remember(messages) {
+        val all = messages.orEmpty()
+        val digests = all.mapNotNull { it.digest }.associateBy { it.turnId }
+        if (digests.isEmpty()) emptyMap()
+        else all.filter { !it.isUser && it.kind == "text" && it.turnId in digests }.associate { it.turnId!! to it.id }.entries.associate { (turn, id) -> id to digests.getValue(turn) }
+    }
     val reader = rememberReader()
     val hasMore = if (bot != null) bot.hasMore && threadId !in state.noOlder else threadId !in state.noOlder && !messages.isNullOrEmpty()
     val loadingOlder = threadId in state.olderLoading
@@ -357,11 +374,11 @@ private fun Conversation(
     val messageById = remember(messages) { messages?.associateBy { it.id }.orEmpty() }
 
     CompositionLocalProvider(LocalHaze provides haze) {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
+    Box(Modifier.fillMaxSize().chatBounds(chatBoundsKey(bot?.id, roomId), screen = true).background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
         when {
             messages == null -> Loading(Modifier.fillMaxSize())
             else -> LazyColumn(
-                Modifier.fillMaxSize().hazeSource(haze).testTag("transcript"),
+                Modifier.fillMaxSize().hazeSource(haze).recede(backdrop).testTag("transcript"),
                 state = list,
                 reverseLayout = true,
                 contentPadding = PaddingValues(
@@ -370,8 +387,12 @@ private fun Conversation(
                 ),
             ) {
                 if (showLive) item(key = "live") {
-                    val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(ws.streaming.value[threadId])
+                    val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
+                }
+                if (bot != null && working) item(key = "thinking") {
+                    val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
+                    thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
                 }
                 val latestReply = if (showLive) null else latestReply(entries)
                 items(entries, key = { it.key }) { entry ->
@@ -405,6 +426,7 @@ private fun Conversation(
                         message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
                         message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
+                        message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.failedReply != null -> FailedReplyCardView(
                             info = message.failedReply!!,
                             onRetry = if (bot != null && !working) ({
@@ -434,6 +456,7 @@ private fun Conversation(
                             onJumpToQuote = { id -> focus = id to (focus?.second ?: 0) + 1 },
                         ) }
                     }
+                    digestAt[message.id]?.let { DigestLine(it) }
                     AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
                         ReplyActions(
                             message, reader,
@@ -457,6 +480,7 @@ private fun Conversation(
                 openTasks = { tasksOpen = true }, newTask = { bot?.let { ws.newTask(it.id) } }, openComputer = openComputer,
                 shareChat = messages?.takeIf { list -> list.any { !it.hidden && it.text.isNotBlank() } }?.let { list -> { shareText(context, transcript(list, bot?.name, memberBots)) } },
                 scrolledUnder = { scrolledUnder },
+                listening = { composer.text.text.isNotBlank() },
             )
             ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake)
             AnimatedVisibility(pinnedId != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
@@ -532,6 +556,7 @@ private fun Conversation(
                 model = bot?.model,
                 instances = instances,
                 onModel = if (bot != null) ({ modelOpen = true }) else null,
+                onCall = if (bot != null && voiceReady) ({ openCall(threadId) }) else null,
             )
         }
 
@@ -643,9 +668,9 @@ private fun SlashCommandPopup(composer: ComposerState, onCommand: (String) -> Un
 private fun Modifier.listMotion(scope: LazyItemScope, still: Boolean): Modifier = with(scope) {
     if (still) this@listMotion
     else animateItem(
-        fadeInSpec = tween(240),
-        placementSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold),
-        fadeOutSpec = tween(160),
+        fadeInSpec = Motion.effects(false),
+        placementSpec = Motion.offset(false),
+        fadeOutSpec = Motion.effectsFast(false),
     )
 }
 

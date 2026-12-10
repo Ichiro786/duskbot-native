@@ -1,5 +1,13 @@
 package bot.dusk.nativeapp.ui
 
+import bot.dusk.nativeapp.ui.theme.Backdrop
+import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import androidx.compose.animation.SharedTransitionLayout
+import bot.dusk.nativeapp.ui.common.LocalScreenScope
+import bot.dusk.nativeapp.ui.common.LocalSharedScope
+import bot.dusk.nativeapp.ui.common.ScreenMotion
+import bot.dusk.nativeapp.ui.common.chatToHome
+import bot.dusk.nativeapp.ui.common.homeToChat
 import bot.dusk.nativeapp.ui.computer.BrowserScreen
 import bot.dusk.nativeapp.ui.computer.DesktopViewerScreen
 import bot.dusk.nativeapp.ui.common.LocalMenus
@@ -61,7 +69,8 @@ import bot.dusk.nativeapp.ui.settings.PluginsScreen
 import bot.dusk.nativeapp.ui.settings.SettingsScreen
 import bot.dusk.nativeapp.ui.settings.AdvancedSettingsScreen
 import bot.dusk.nativeapp.ui.settings.FeedbackScreen
-import bot.dusk.nativeapp.ui.settings.LiveCallScreen
+import bot.dusk.nativeapp.ui.call.LiveCallScreen
+import bot.dusk.nativeapp.ui.call.VoiceCallSettingsScreen
 import bot.dusk.nativeapp.ui.settings.NotificationsInboxScreen
 import bot.dusk.nativeapp.ui.settings.TemplatesScreen
 import bot.dusk.nativeapp.ui.settings.UpdatesScreen
@@ -99,6 +108,7 @@ object Routes {
     const val FEEDBACK = "settings/feedback"
     const val UPDATES = "settings/updates"
     const val LIVE_CALL = "call/{botId}?thread={thread}"
+    const val VOICE_CALLS = "settings/voice-calls"
     const val DESKTOP_VIEWER = "desktop?bot={bot}"
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
@@ -135,8 +145,11 @@ fun AppRoot(model: AppModel) {
     DuskTheme(settled) {
         val snackbar = remember { SnackbarHostState() }
         val menus = remember { Menus() }
+        val backdrop = remember { Backdrop() }
+        val appContext = androidx.compose.ui.platform.LocalContext.current
+        val budget = remember { bot.dusk.nativeapp.ui.theme.GlassBudget.of(appContext) }
         val nav = rememberNavController()
-        CompositionLocalProvider(LocalSnackbar provides snackbar, LocalModel provides model, LocalMenus provides menus) {
+        CompositionLocalProvider(LocalSnackbar provides snackbar, LocalModel provides model, LocalMenus provides menus, LocalBackdrop provides backdrop, bot.dusk.nativeapp.ui.theme.LocalGlassBudget provides budget) {
             Surface(Modifier.fillMaxSize().testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
                 Graph(nav, model, settled, start = if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
@@ -188,24 +201,24 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     }
 }
 
+@OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearance, start: String) {
-    val motion = if (appearance.reducedMotion) 0 else 350
-    val emphasized = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-    val slide = tween<IntOffset>(motion, easing = emphasized)
-    val fadeInSpec = tween<Float>(motion * 2 / 3, delayMillis = motion / 10)
-    val fadeOutSpec = tween<Float>(motion * 2 / 3)
+    val still = appearance.reducedMotion
+    SharedTransitionLayout {
+    CompositionLocalProvider(LocalSharedScope provides this) {
     NavHost(
         nav, startDestination = start,
-        enterTransition = { slideInHorizontally(slide) { it / 3 } + fadeIn(fadeInSpec) },
-        exitTransition = { slideOutHorizontally(slide) { -it / 8 } + fadeOut(fadeOutSpec) },
-        popEnterTransition = { slideInHorizontally(slide) { -it / 8 } + fadeIn(fadeInSpec) },
-        popExitTransition = { slideOutHorizontally(slide) { it / 3 } + fadeOut(fadeOutSpec) },
+        enterTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still) },
+        exitTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still) },
+        popEnterTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.homePopEnter(still) else ScreenMotion.popEnter(still) },
+        popExitTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.chatPopExit(still) else ScreenMotion.popExit(still) },
     ) {
         composable(Routes.PAIR) { PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
         composable(Routes.SCAN) { ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }
         composable(Routes.CODE) { CodeScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.HOME) {
+            CompositionLocalProvider(LocalScreenScope provides this) {
             HomeScreen(
                 model,
                 openBot = { nav.navigate(Routes.chat(it)) },
@@ -216,6 +229,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 addPlace = { nav.navigate(Routes.PAIR) },
                 openProfile = { nav.navigate(Routes.profile(it)) },
             )
+            }
         }
         composable(Routes.SEARCH) {
             SearchScreen(
@@ -235,6 +249,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         }
         composable(Routes.CHAT, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null }, navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
+            CompositionLocalProvider(LocalScreenScope provides this) {
             ChatScreen(
                 model, botId = botId, roomId = null,
                 thread = entry.arguments?.getString("thread"), focusMessage = entry.arguments?.getString("message"),
@@ -245,10 +260,13 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
                 openProviders = { nav.navigate(Routes.PROVIDERS) },
             )
+            }
         }
         composable(Routes.ROOM) { entry ->
             val roomId = entry.arguments?.getString("roomId") ?: return@composable
-            ChatScreen(model, botId = null, roomId = roomId, thread = null, focusMessage = null, onBack = { nav.popBackStack() }, openProfile = {})
+            CompositionLocalProvider(LocalScreenScope provides this) {
+                ChatScreen(model, botId = null, roomId = roomId, thread = null, focusMessage = null, onBack = { nav.popBackStack() }, openProfile = {})
+            }
         }
         composable(Routes.PROFILE) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
@@ -341,7 +359,10 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
         composable(Routes.UPDATES) { UpdatesScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.LIVE_CALL, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             val botId = entry.arguments?.getString("botId") ?: return@composable
-            LiveCallScreen(model, botId, entry.arguments?.getString("thread"), onBack = { nav.popBackStack() })
+            LiveCallScreen(model, botId, onBack = { nav.popBackStack() }, openSetup = { nav.navigate(Routes.VOICE_CALLS) })
+        }
+        composable(Routes.VOICE_CALLS) {
+            VoiceCallSettingsScreen(model, onBack = { nav.popBackStack() })
         }
         composable(Routes.DESKTOP_VIEWER, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
             DesktopViewerScreen(model, entry.arguments?.getString("bot"), onBack = { nav.popBackStack() })
@@ -367,5 +388,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             val botId = entry.arguments?.getString("botId") ?: return@composable
             AgentPage(model, botId, entry.arguments?.getString("page").orEmpty(), onBack = { nav.popBackStack() })
         }
+    }
+    }
     }
 }
