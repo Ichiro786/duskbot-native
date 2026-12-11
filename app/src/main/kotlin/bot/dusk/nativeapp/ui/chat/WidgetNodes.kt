@@ -170,7 +170,7 @@ internal fun WidgetExtraNode(
                 if (row) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items() } else Column { items() }
             }
         }
-        "ListView" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { children.forEach { child(it) } }
+        "ListView" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { (children.ifEmpty { node.arr("items")?.mapNotNull { it as? JsonObject }.orEmpty() }).forEach { child(it) } }
         "Transition" -> children.firstOrNull()?.let { child(it) }
         "DatePicker", "TimePicker", "DayPicker" -> WidgetPicker(node, values)
     }
