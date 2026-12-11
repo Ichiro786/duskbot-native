@@ -24,12 +24,22 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resumeWithException
 
-class Reply(val status: Int, headers: Map<String, String>, val body: InputStream) : Closeable {
+class Reply(val status: Int, headers: Map<String, String>, val body: InputStream, private val onAbort: (() -> Unit)? = null) : Closeable {
     val headers: Map<String, String> = headers.mapKeys { it.key.lowercase() }
     val ok get() = status in 200..299
     fun text(): String = body.use { String(it.readBytes()) }
     fun json(): JsonElement? = runCatching { WireJson.parseToJsonElement(text()) }.getOrNull()
     override fun close() = runCatching { body.close() }.let { }
+
+    /**
+     * Ends a reply the caller leaves before its end, so the workspace sees it go: closing the body alone doesn't. OkHttp
+     * keeps the socket of a chunked stream it couldn't drain open, and the relay never told its agent, so a live view the
+     * phone left stayed registered until a third was refused "Too many browser views are open" (InteropTest).
+     */
+    fun abort() {
+        runCatching { onAbort?.invoke() }
+        close()
+    }
 }
 
 /**
@@ -38,18 +48,20 @@ class Reply(val status: Int, headers: Map<String, String>, val body: InputStream
  * timeout, a minute later (StreamCancelTest). Always closes the reply when [block] ends.
  */
 suspend fun <T> Reply.closingOnCancel(block: suspend () -> T): T = kotlinx.coroutines.coroutineScope {
+    var ended = false
     val closer = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-        try { kotlinx.coroutines.awaitCancellation() } finally { close() }
+        try { kotlinx.coroutines.awaitCancellation() } finally { if (ended) close() else abort() }
     }
     try {
-        block()
+        block().also { ended = true }
     } catch (e: IOException) {
         // the read failed because the caller left and the reply was closed under it: that is the cancellation, not an error
         currentCoroutineContext().ensureActive()
+        ended = true
         throw e
     } finally {
         closer.cancel()
-        close()
+        if (ended) close() else abort()
     }
 }
 
@@ -132,7 +144,7 @@ class DirectTransport(
         if (!stream) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         val response = call.await()
         val names = response.headers.names().associateWith { response.headers[it].orEmpty() }
-        return Reply(response.code, names, response.body.byteStream())
+        return Reply(response.code, names, response.body.byteStream(), onAbort = { call.cancel() })
     }
 
     override fun close() {}

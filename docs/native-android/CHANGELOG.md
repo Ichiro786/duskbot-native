@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Browser views that were left now free their place
+
+- A live view the phone leaves (back, background, a reconnect, the watchdog giving up on a silent view) now closes its
+  connection even when the workspace streams it in chunks, which it does. OkHttp kept a chunked body's socket open
+  after close, and the relay never told its agent the phone was gone, so each left view kept counting against the
+  two the workspace allows per browser. The third open then got "Too many browser views are open. Close another
+  browser panel first.", and a reconnect after a network change retried into the same refusal until it stopped.
+  Cancelling a request now cancels the call directly, and sends the relay a `cancel` frame (`Reply.abort()`).
+- Reproduced against a real workspace (`tools/phone-fixture.ts` with Chrome): before, opening and leaving views was
+  refused at the third view, both direct and through the companion. After, five views in a row each get ready on the
+  direct, companion and relay routes (`InteropTest.leftViewsFreeTheirPlace*`). `StreamCancelTest` adds chunked live
+  view and event stream cases, which failed (90 s and 70 s timeouts) before the fix.
+
+### Release APK from GitHub Actions
+
+- Running **Android build** by hand (`workflow_dispatch`) builds the release variant: R8 full mode, resource shrinking,
+  the baseline profile, not debuggable, and native code for arm64-v8a only. The release build no longer carries
+  armeabi-v7a (13.2 MB → 9.9 MB). The `benchmark` build is no longer what CI uploads.
+- The release APK is signed with the release key when the repository has the secrets `DUSK_ANDROID_KEYSTORE_BASE64`,
+  `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD`, and uploaded as
+  `duskbot-native-release-arm64-v8a`. Without them it is uploaded unsigned as
+  `duskbot-native-release-arm64-v8a-UNSIGNED` with a warning: no key is committed or generated for a release.
+
 ### Browser connection, reconnects and navigation
 
 - The live browser no longer stays on "Connecting…" when the workspace answers "Install the browser first." even though
