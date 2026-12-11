@@ -272,6 +272,7 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
 @Composable
 private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: () -> Unit) {
     val context = LocalContext.current
+    @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()

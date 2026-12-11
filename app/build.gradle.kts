@@ -49,6 +49,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Phones only: x86/x86_64 copies of ML Kit's scanner library were ~12 MB of the APK and serve emulators,
+            // which run debug builds (all ABIs kept there).
+            ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -63,8 +66,16 @@ android {
         buildConfig = true
     }
 
+    // The UI is English only: keep libraries' translations out of resources.arsc.
+    androidResources { localeFilters += "en" }
+
     packaging {
-        resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/{AL2.0,LGPL2.1}")
+        resources.excludes += setOf(
+            "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/{AL2.0,LGPL2.1}",
+            // Only Bouncy Castle's X25519 is used (Codec.kt); its post-quantum tables and message bundles never load.
+            "org/bouncycastle/**/*.properties", "org/bouncycastle/**/*.bin",
+            "META-INF/*.version", "META-INF/**/*.kotlin_module", "kotlin/*.kotlin_builtins", "kotlin/**/*.kotlin_builtins", "DebugProbesKt.bin",
+        )
     }
 
     lint {
@@ -98,6 +109,7 @@ kotlin {
             "androidx.compose.foundation.layout.ExperimentalLayoutApi",
             "androidx.compose.foundation.ExperimentalFoundationApi",
             "androidx.compose.ui.text.ExperimentalTextApi",
+            "kotlinx.coroutines.ExperimentalCoroutinesApi",
         )
     }
 }

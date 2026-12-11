@@ -192,6 +192,7 @@ class Reader(private val appContext: android.content.Context) {
             override fun onStart(utteranceId: String?) = Unit
             override fun onDone(utteranceId: String?) { finished(utteranceId) }
             @Deprecated("Required by the abstract class on API 21+")
+            @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(utteranceId: String?) { finished(utteranceId) }
         })
         tts = engine

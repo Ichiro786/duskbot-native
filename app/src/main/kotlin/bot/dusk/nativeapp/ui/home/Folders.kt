@@ -8,7 +8,7 @@ import bot.dusk.nativeapp.ui.theme.Motion
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.UnfoldLess
@@ -76,7 +76,7 @@ fun FolderMenu(name: String, expanded: Boolean, onDismiss: () -> Unit) {
     GlassDropdown(expanded, onDismiss, tag = "home.folder.menu") {
         listOfNotNull(
             if (home.folderCount > 1) MenuAction("Reorder folders", Icons.Rounded.SwapVert, "home.folder.reorder") { home.reordering = Reorder.Folders } else null,
-            if (home.chatCount > 1) MenuAction("Organize chats", Icons.Rounded.DriveFileMove, "home.folder.organize") { home.reordering = Reorder.Chats } else null,
+            if (home.chatCount > 1) MenuAction("Organize chats", Icons.AutoMirrored.Rounded.DriveFileMove, "home.folder.organize") { home.reordering = Reorder.Chats } else null,
             MenuAction(if (home.allCollapsed) "Expand all folders" else "Collapse all folders", if (home.allCollapsed) Icons.Rounded.UnfoldMore else Icons.Rounded.UnfoldLess, "home.folder.collapseAll") {
                 home.collapseAll(!home.allCollapsed)
             },

@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp.ui.chat
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import bot.dusk.nativeapp.protocol.WidgetPress
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -495,6 +498,8 @@ fun WidgetCardView(
     val caption = root.str("caption")
     val values = remember(message.id, widget.rev) { mutableStateMapOf<String, String>() }
     var sentLabel by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
+    var refusal by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
+    val pressScope = rememberCoroutineScope()
 
     fun trigger(ref: String, label: String, action: JsonObject?) {
         val type = action?.str("type")
@@ -508,12 +513,24 @@ fun WidgetCardView(
             if (tid != null) onOpenThread?.invoke(payload.str("botId"), payload.str("groupId"), tid)
             return
         }
-        if (botId == null) return
+        if (botId == null) { refusal = "Widgets can't be answered in rooms yet. Answer in text."; return }
+        if (sentLabel != null) return
+        // Only the pressed node's form, typed as the server checks it: a toggle as true/false, the rest as text.
+        val formValues = WidgetPress.values(root, ref, values)
         sentLabel = label
-        val formValues = if (values.isEmpty()) null else buildJsonObject {
-            values.forEach { (k, v) -> put(k, v) }
+        refusal = null
+        pressScope.launch {
+            val client = workspace.client
+            if (client == null) { sentLabel = null; refusal = "Not connected. Try again when the workspace is back."; return@launch }
+            try {
+                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sentLabel = null
+                refusal = ((e as? HttpError)?.answer as? JsonObject)?.str("error")?.takeIf { it.isNotBlank() } ?: "Couldn't send that. Try again."
+            }
         }
-        workspace.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues)
     }
 
     CardShell(
@@ -532,6 +549,7 @@ fun WidgetCardView(
             children.forEach { node ->
                 WidgetNodeView(node, values, onAction = ::trigger)
             }
+            refusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error, modifier = Modifier.testTag("card.widget.error")) }
             val confirm = root.obj("confirm")
             val cancel = root.obj("cancel")
             if (confirm != null || cancel != null) {
@@ -582,7 +600,17 @@ private fun WidgetNodeView(
         "Row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
         }
-        "Col", "Box", "ListViewItem", "Form" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        "ListViewItem" -> {
+            // An item with its own action is pressed as its first text, as the desktop records it.
+            val action = node.obj("onClickAction")
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .let { if (action != null) it.clickable(role = Role.Button) { onAction(id, WidgetPress.firstText(node), action) }.testTag("card.widget.item") else it }
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) { children.forEach { WidgetNodeView(it, values, onAction, depth + 1) } }
+        }
+        "Col", "Box", "Form" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
         }
         "Button" -> {
