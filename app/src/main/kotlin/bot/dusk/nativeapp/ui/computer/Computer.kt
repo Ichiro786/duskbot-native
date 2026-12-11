@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.computer
 
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.rounded.Download
 import bot.dusk.nativeapp.ui.theme.tint
 import android.app.Activity
 import android.content.pm.ActivityInfo
@@ -233,7 +235,7 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
                 val bottom = with(density) { (if (fullscreen && !typing) 0 else bottomPx).toDp() }
                 Screen(view, session, haptic, Modifier.padding(top = top, bottom = bottom))
             }
-            StatusCover(view, name, retry = { session.start() }, Modifier.align(Alignment.Center))
+            StatusCover(view, name, retry = { session.start() }, Modifier.align(Alignment.Center), install = { session.installBrowser() })
             AnimatedVisibility(
                 !fullscreen, Modifier.align(Alignment.TopCenter).onSizeChanged { topPx = it.height },
                 enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
@@ -446,6 +448,7 @@ private fun statusLine(status: LiveStatus) = when (status) {
     is LiveStatus.Retrying -> "Reconnecting in ${status.inSeconds} s"
     LiveStatus.Asleep -> "The computer is asleep"
     is LiveStatus.Stopped -> "Disconnected"
+    is LiveStatus.NeedsBrowser -> if (status.installing) "Installing the browser…" else "No browser yet"
 }
 
 /**
@@ -611,7 +614,7 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
 }
 
 @Composable
-private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifier: Modifier) {
+private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifier: Modifier, install: () -> Unit = {}) {
     val status = view.status
     val shown = view.frame == null || status !is LiveStatus.Live && status !is LiveStatus.Connecting && status !is LiveStatus.Starting
     AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) {
@@ -625,6 +628,8 @@ private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifie
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     when (current) {
                         LiveStatus.Connecting, LiveStatus.Starting, LiveStatus.Live, is LiveStatus.Retrying -> CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                        is LiveStatus.NeedsBrowser -> if (current.installing) LinearProgressIndicator(Modifier.width(180.dp).testTag("browser.installing"))
+                            else Icon(Icons.Rounded.Download, null, tint = ink, modifier = Modifier.size(36.dp))
                         else -> Icon(Icons.Rounded.LinkOff, null, tint = ink, modifier = Modifier.size(36.dp))
                     }
                     Text(
@@ -635,10 +640,19 @@ private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifie
                             is LiveStatus.Retrying -> "${current.reason?.trimEnd('.') ?: "Lost the connection"}. Trying again in ${current.inSeconds} s"
                             LiveStatus.Asleep -> "The computer is asleep. Wake it, then try again."
                             is LiveStatus.Stopped -> current.reason
+                            is LiveStatus.NeedsBrowser -> when {
+                                current.installing -> "Installing the browser on the computer… This can take a few minutes."
+                                current.error != null -> "The install didn't finish: ${current.error.trimEnd('.')}."
+                                !current.installable -> current.reason ?: "This computer can't install the browser by itself."
+                                else -> "$name's computer has no browser yet."
+                            }
                         },
                         style = MaterialTheme.typography.bodyLarge, color = ink,
                     )
                     if (current is LiveStatus.Stopped || current == LiveStatus.Asleep) Button(onClick = retry, Modifier.testTag("browser.retry")) { Text("Try again") }
+                    if (current is LiveStatus.NeedsBrowser && !current.installing && current.installable) Button(onClick = install, Modifier.testTag("browser.install")) {
+                        Text(if (current.error != null) "Try the install again" else "Install browser")
+                    }
                 }
             }
         }

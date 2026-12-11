@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp.data
 
+import bot.dusk.nativeapp.protocol.installBrowser
+import bot.dusk.nativeapp.protocol.browserEngine
+import bot.dusk.nativeapp.protocol.BrowserEngine
 import android.graphics.BitmapFactory
 import android.util.Log
 import bot.dusk.nativeapp.BuildConfig
@@ -43,6 +46,8 @@ sealed interface LiveStatus {
     data object Live : LiveStatus
     data class Retrying(val inSeconds: Int, val reason: String?) : LiveStatus
     data object Asleep : LiveStatus
+    /** The workspace has no browser yet: offered to install, installing, or the install failed. */
+    data class NeedsBrowser(val installable: Boolean, val installing: Boolean, val error: String?, val reason: String?) : LiveStatus
     data class Stopped(val reason: String) : LiveStatus
 }
 
@@ -175,12 +180,18 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
         while (scope.isActive) {
             _view.update { it.copy(status = if (attempt == 0) LiveStatus.Connecting else it.status) }
             val ended = try { listen() } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                Ended(true, (e as? HttpError)?.let { "The workspace answered ${it.status}" } ?: e.message)
+                Ended(true, (e as? HttpError)?.let { (it.answer as? JsonObject)?.str("error") ?: "The workspace answered ${it.status}" } ?: e.message)
             }
             viewerId = null
             synchronized(queue) { queue.clear() }
             _view.update { it.copy(controller = Controller.Unclaimed, dialog = null) }
             if (ended.asleep) { _view.update { it.copy(status = LiveStatus.Asleep) }; return }
+            // No browser on the workspace: retrying only loops. Offer the install and watch it, then connect again.
+            if (BrowserEngine.missing(ended.reason)) {
+                if (!awaitBrowser()) return
+                attempt = 0
+                continue
+            }
             if (!ended.retryable) { _view.update { it.copy(status = LiveStatus.Stopped(ended.reason ?: "The browser closed")) }; return }
             if (ended.heard) attempt = 0
             if (attempt >= LIVE_RETRY_SECONDS.size) {
@@ -192,6 +203,40 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                 _view.update { it.copy(status = LiveStatus.Retrying(left, ended.reason)) }
                 delay(1_000)
             }
+        }
+    }
+
+    /** Shows what the workspace's browser engine is doing until it is ready (true) or the install can't go on (false). */
+    private suspend fun awaitBrowser(): Boolean {
+        _view.update { it.copy(status = LiveStatus.NeedsBrowser(true, false, null, null)) }
+        while (scope.isActive) {
+            val engine = runCatching { workspace.client?.browserEngine() }.getOrNull()
+            if (engine?.ready == true) return true
+            if (engine != null) _view.update { it.copy(status = LiveStatus.NeedsBrowser(engine.installable, engine.installing, engine.error, engine.reason)) }
+            // Polls quickly while an install runs; otherwise checks now and then (it may be installed elsewhere) or on a tap.
+            if (engine?.installing == true) delay(2_000)
+            else if (withTimeoutOrNull(10_000) { installRequested.first { it } } != null) installRequested.value = false
+        }
+        return false
+    }
+
+    private val installRequested = MutableStateFlow(false)
+
+    /** Asks the workspace to install its browser; the cover then shows progress until it can connect. */
+    fun installBrowser() {
+        val client = workspace.client ?: return
+        _view.update { v -> (v.status as? LiveStatus.NeedsBrowser)?.let { v.copy(status = it.copy(installing = true, error = null)) } ?: v }
+        scope.launch {
+            try {
+                client.installBrowser()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val why = ((e as? HttpError)?.answer as? JsonObject)?.str("error") ?: "Couldn't start the install"
+                _view.update { v -> (v.status as? LiveStatus.NeedsBrowser)?.let { v.copy(status = it.copy(installing = false, error = why)) } ?: v }
+                return@launch
+            }
+            installRequested.value = true
         }
     }
 

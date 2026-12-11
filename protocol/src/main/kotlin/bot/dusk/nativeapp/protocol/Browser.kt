@@ -242,3 +242,35 @@ fun addressTarget(typed: String): String? {
     val looksLikeHost = !text.contains(' ') && (text.contains('.') || text.startsWith("localhost")) && !text.endsWith('.')
     return if (looksLikeHost) "https://$text" else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(text, "UTF-8")
 }
+
+/** The workspace's built-in browser engine, as GET /api/config's `browserEngine` reports it. */
+data class BrowserEngine(
+    val ready: Boolean,
+    val installable: Boolean,
+    val installing: Boolean,
+    val error: String?,
+    val reason: String?,
+) {
+    companion object {
+        fun from(o: JsonObject?): BrowserEngine? {
+            o ?: return null
+            return BrowserEngine(
+                ready = o.str("kind") == "engine" && o.bool("installing") != true,
+                installable = o.bool("installable") != false,
+                installing = o.bool("installing") == true,
+                error = o.str("installError")?.takeIf { it.isNotBlank() },
+                reason = o.str("reason")?.takeIf { it.isNotBlank() },
+            )
+        }
+
+        /** The live view's refusal when the workspace has no browser to show (server: "Install the browser first."). */
+        fun missing(message: String?): Boolean = message != null && message.contains("Install the browser", ignoreCase = true)
+    }
+}
+
+suspend fun WorkspaceClient.browserEngine(): BrowserEngine? = BrowserEngine.from((request("GET", "/api/config") as? JsonObject)?.obj("browserEngine"))
+
+/** Starts installing the browser engine on the workspace (POST /api/browser-engine/install); one install at a time. */
+suspend fun WorkspaceClient.installBrowser() {
+    request("POST", "/api/browser-engine/install", JsonObject(emptyMap()))
+}
