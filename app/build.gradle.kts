@@ -65,7 +65,7 @@ android {
             applicationIdSuffix = ".benchmark"
             versionNameSuffix = "-benchmark"
             matchingFallbacks += listOf("release")
-            ndk { abiFilters += setOf("x86_64") }
+            ndk { abiFilters += setOf("arm64-v8a") }
         }
     }
 
