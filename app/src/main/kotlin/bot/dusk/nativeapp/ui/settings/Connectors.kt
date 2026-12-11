@@ -2,7 +2,7 @@ package bot.dusk.nativeapp.ui.settings
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
@@ -366,7 +366,7 @@ fun ChatAppsScreen(model: AppModel, botId: String, onBack: () -> Unit) {
                             }
                             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 (s.pairUrl ?: s.openUrl)?.let { url ->
-                                    OutlinedButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }) { Text(if (s.pairUrl != null) "Pair in ${s.label}" else "Open in ${s.label}") }
+                                    OutlinedButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) } }) { Text(if (s.pairUrl != null) "Pair in ${s.label}" else "Open in ${s.label}") }
                                 }
                                 TextButton(onClick = { reload++ }, Modifier.testTag("chatApps.${s.platform}.test")) { Text("Check status") }
                                 TextButton(onClick = { removing = s }, Modifier.testTag("chatApps.${s.platform}.disconnect")) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }

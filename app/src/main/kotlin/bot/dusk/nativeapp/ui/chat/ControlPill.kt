@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +53,7 @@ fun ControlPill(botName: String, control: ComputerControlState, enabled: Boolean
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val ink = if (held) scheme.onSecondaryContainer else scheme.onPrimary
-                    Icon(if (held) Icons.Rounded.KeyboardReturn else Icons.Rounded.TouchApp, null, Modifier.size(18.dp), tint = ink)
+                    Icon(if (held) Icons.AutoMirrored.Rounded.KeyboardReturn else Icons.Rounded.TouchApp, null, Modifier.size(18.dp), tint = ink)
                     Spacer(Modifier.width(8.dp))
                     Text(if (held) "Hand back to $botName" else "Take control", style = MaterialTheme.typography.labelLarge, color = ink)
                 }

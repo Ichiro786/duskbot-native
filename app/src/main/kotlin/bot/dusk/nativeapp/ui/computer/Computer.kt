@@ -191,6 +191,7 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
     val session = remember(ws, botId, startUrl) { BrowserSession(scope, ws, botId, threadId, startUrl) }
     val view by session.view.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
+    @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHaptic()
     val lifecycle = LocalLifecycleOwner.current.lifecycle

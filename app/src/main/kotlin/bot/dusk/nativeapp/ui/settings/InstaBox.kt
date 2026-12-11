@@ -258,6 +258,7 @@ fun ConnectionLogScreen(model: AppModel, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
     val entries by ws.log.entries.collectAsStateWithLifecycle()
+    @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current

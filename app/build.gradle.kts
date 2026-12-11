@@ -109,6 +109,7 @@ kotlin {
             "androidx.compose.foundation.layout.ExperimentalLayoutApi",
             "androidx.compose.foundation.ExperimentalFoundationApi",
             "androidx.compose.ui.text.ExperimentalTextApi",
+            "kotlinx.coroutines.ExperimentalCoroutinesApi",
         )
     }
 }

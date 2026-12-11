@@ -19,7 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.PushPin
@@ -126,7 +126,7 @@ fun SelectionBar(ws: Workspace, state: WorkspaceState, control: HomeControl, mod
             IconButton(enabled = bots.isNotEmpty() && rooms.isEmpty(), onClick = {
                 control.moving = bots
                 control.clear()
-            }, modifier = Modifier.testTag("select.folder")) { Icon(Icons.Rounded.DriveFileMove, "Move to folder") }
+            }, modifier = Modifier.testTag("select.folder")) { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move to folder") }
             IconButton(enabled = bots.isNotEmpty() && rooms.isEmpty(), onClick = {
                 control.newRoom = bots.map { it.id }.toSet()
                 control.clear()

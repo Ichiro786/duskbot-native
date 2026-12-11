@@ -166,13 +166,12 @@ object Images {
 
     fun put(key: String, image: ImageBitmap) { cache.put(key, image) }
 
-    /** Gives memory back when the system asks: half when backgrounded or the device is tight, all when it's critical. */
+    /** Gives memory back when the system asks: half once the app is in the background, all when memory runs out. */
     fun onTrimMemory(level: Int) {
-        when {
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> cache.evictAll()
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.trimToSize(cache.maxSize() / 2)
-        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) cache.trimToSize(cache.maxSize() / 2)
     }
+
+    fun onLowMemory() = cache.evictAll()
 
     suspend fun load(workspace: Workspace, path: String, maxSide: Int = 1440): ImageBitmap? {
         cache.get(path)?.let { return it }
@@ -301,6 +300,7 @@ private fun PulseDot(color: Color, modifier: Modifier = Modifier.size(10.dp)) {
 
 @Composable
 internal fun CodeBlock(language: String, code: String, copyText: String = code) {
+    @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val scheme = MaterialTheme.colorScheme
     val highlighted = remember(code, scheme) {

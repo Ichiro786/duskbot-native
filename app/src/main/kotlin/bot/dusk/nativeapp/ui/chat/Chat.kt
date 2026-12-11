@@ -267,6 +267,7 @@ private fun Conversation(
     val backdrop = LocalBackdrop.current
     val snackbar = LocalSnackbar.current
     val context = LocalContext.current
+    @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()

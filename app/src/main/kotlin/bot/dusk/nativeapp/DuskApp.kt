@@ -33,9 +33,13 @@ class DuskApp : Application() {
         const val CHANNEL_BOTS = "bots"
     }
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         bot.dusk.nativeapp.ui.chat.Images.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        bot.dusk.nativeapp.ui.chat.Images.onLowMemory()
     }
 }

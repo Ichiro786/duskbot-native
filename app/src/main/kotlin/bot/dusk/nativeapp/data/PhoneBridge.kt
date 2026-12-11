@@ -5,6 +5,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -75,7 +77,7 @@ class PhoneBridge(private val context: Context, private val scope: CoroutineScop
     @Volatile private var inFront = false
 
     private val installId: String = prefs.getString("installId", null)?.takeIf(PhoneApps::validInstallId)
-        ?: ("android-" + UUID.randomUUID().toString().replace("-", "").take(24)).also { prefs.edit().putString("installId", it).apply() }
+        ?: ("android-" + UUID.randomUUID().toString().replace("-", "").take(24)).also { prefs.edit { putString("installId", it) } }
 
     init {
         scope.launch(Dispatchers.Main) {
@@ -102,14 +104,14 @@ class PhoneBridge(private val context: Context, private val scope: CoroutineScop
     }
 
     fun setEnabled(on: Boolean) {
-        prefs.edit().putBoolean("enabled", on).apply()
+        prefs.edit { putBoolean("enabled", on) }
         _state.update { it.copy(enabled = on, error = null) }
         if (on) refresh() else disconnect()
     }
 
     fun setOffered(capability: String, on: Boolean) {
         val next = _state.value.offered.let { if (on) it + capability else it - capability }
-        prefs.edit().putStringSet("offered", next).apply()
+        prefs.edit { putStringSet("offered", next) }
         _state.update { it.copy(offered = next) }
         refresh()
     }
@@ -210,9 +212,9 @@ class PhoneBridge(private val context: Context, private val scope: CoroutineScop
     private fun open(app: String, number: String?, text: String): Boolean {
         val intent = if (app == "whatsapp") {
             val digits = number?.let(PhoneApps::whatsAppNumber) ?: return false
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits?text=${Uri.encode(text)}")).setPackage("com.whatsapp")
+            Intent(Intent.ACTION_VIEW, "https://wa.me/$digits?text=${Uri.encode(text)}".toUri()).setPackage("com.whatsapp")
         } else {
-            Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number.orEmpty())}")).putExtra("sms_body", text)
+            Intent(Intent.ACTION_SENDTO, "smsto:${Uri.encode(number.orEmpty())}".toUri()).putExtra("sms_body", text)
         }
         return try { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true } catch (_: ActivityNotFoundException) {
             if (app == "whatsapp") runCatching { context.startActivity(intent.setPackage(null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess else false

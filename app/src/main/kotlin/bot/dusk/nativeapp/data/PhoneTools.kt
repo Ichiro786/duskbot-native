@@ -408,7 +408,8 @@ class PhoneTools(private val context: Context) {
         val providers = manager.getProviders(true)
         if (providers.isEmpty()) throw PhoneRefusal(PhoneApps.Failure.Offline, "Location is turned off on this phone.")
         val fresh = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) withTimeoutOrNull(10_000) {
-            val provider = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { it in providers } ?: providers.first()
+            val preferred = listOfNotNull(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LocationManager.FUSED_PROVIDER else null, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            val provider = preferred.firstOrNull { it in providers } ?: providers.first()
             suspendCancellableCoroutine<Location?> { cont ->
                 val signal = android.os.CancellationSignal()
                 cont.invokeOnCancellation { signal.cancel() }
