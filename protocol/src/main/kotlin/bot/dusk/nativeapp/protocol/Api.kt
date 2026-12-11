@@ -232,8 +232,7 @@ class WorkspaceClient(val transport: Transport) {
     fun events(since: String?): Flow<Pair<String?, Frame>> = flow {
         val path = "/api/events" + if (since != null) "?since=${enc(since)}" else ""
         val reply = transport.call("GET", path, mapOf("Accept" to "text/event-stream"), stream = true)
-        val unblock = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { reply.close() }
-        try {
+        reply.closingOnCancel {
             if (!reply.ok) throw reply.refusal()
             val lines = reply.body.bufferedReader().lineSequence()
             for (event in Sse.events(lines)) {
@@ -242,9 +241,6 @@ class WorkspaceClient(val transport: Transport) {
                 val frame = Frame.parse(o) ?: continue
                 emit(event.id to frame)
             }
-        } finally {
-            unblock?.dispose()
-            reply.close()
         }
     }.flowOn(Dispatchers.IO)
 
@@ -373,21 +369,17 @@ class WorkspaceClient(val transport: Transport) {
             if (!resume.isNullOrEmpty()) add("resume=${enc(resume)}")
             if (threadId != null) add("threadId=${enc(threadId)}")
         }.joinToString("&")
-        val reply = transport.call("GET", "/api/bots/$botId/browser/live?$query", mapOf("Accept" to "text/event-stream"), stream = true, timeoutMs = 30_000)
-        val unblock = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { reply.close() }
-        try {
+        val reply = transport.call("GET", "/api/bots/$botId/browser/live?$query", mapOf("Accept" to "text/event-stream"), stream = true, timeoutMs = LiveWatch.LIVE_TIMEOUT_MS)
+        reply.closingOnCancel {
             if (!reply.ok) {
                 val answer = reply.json() as? JsonObject
                 emit(LiveEvent.Failed(reply.status >= 500 || reply.status == 0, answer?.str("error") ?: "The workspace answered ${reply.status}", false))
-                return@flow
+                return@closingOnCancel
             }
             for (event in Sse.events(reply.body.bufferedReader().lineSequence())) {
                 if (!currentCoroutineContext().isActive) break
                 LiveEvent.parse(event.event, event.data)?.let { emit(it) }
             }
-        } finally {
-            unblock?.dispose()
-            reply.close()
         }
     }.flowOn(Dispatchers.IO)
 

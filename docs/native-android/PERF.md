@@ -94,3 +94,31 @@ To compare before and after on the same phone, copy the `benchmark` build type, 
 module onto a checkout from before this change, and run the same three tests there. The older code has no trace
 sections, so compare the startup and frame metrics. The home calls `ReportDrawnWhen` once
 the workspace has loaded, so the full-display time means the content is on screen.
+
+## Second pass: the browser, reconnects and rapid navigation
+
+Conditions are the same as above: a container with no phone, no emulator and no workspace. The tests use a local fake
+server. Nothing here was run against a real workspace or phone.
+
+| # | Finding | How it was found | Fix | Verified by |
+|---|---|---|---|---|
+| 1 | **The browser stays on "Connecting…".** When the engine is installed but the computer has no Chrome (`noBrowser`), or the bot's own computer offers none, the workspace answers the live view "Install the browser first." (server/host/browser.ts `browserIntegration` returns null). `/api/config` still reports the engine as ready, so the view went straight back to connecting, again and again, without a pause. | Code: `BrowserSession.run` → `awaitBrowser` returned at once when the engine was ready; the server's `browserEngineSummary` returns `kind: "engine"` with `noBrowser`. | When the engine was ready all along, try once more after 2 s, then stop with what's missing (`BrowserEngine.cannotStart`) and Try again. | `BrowserEngineTest.aReadyEngineWithoutChromeSaysWhatIsMissing` (message and parsing). The state machine isn't unit-tested. |
+| 2 | **A slow-starting browser never connects.** Before `ready`, the workspace sends one `waiting` event and no heartbeats (server/browser/viewers/live-v1.ts). The app's 25 s silence check also ran before `ready`. It cut the request, the workspace closed the browser it was starting ("It went while the browser started: what it opened goes too"), and the next try started over. The relay's 30 s header timeout did the same. | Code: live-v1.ts `open`; src/lib/browser-stream-v1.ts checks silence only once `viewerId` is set. | `LiveWatch`: silence counts only once ready; a start gets 85 s, then the view stops with a reason. The live request waits 90 s for its first byte on both transports. | `BrowserEngineTest.aStartingBrowserIsNeverCutForSilence` |
+| 3 | **Leaving a silent stream doesn't close it.** The close ran on the job's *completion*, which a blocking read delays. A left live view stayed open on the workspace, counting against the two views a browser allows (a 429 on resume). A network-change reconnect waited for the old event stream too. | `StreamCancelTest`: before the fix, both tests failed after 70.0 s and 70.3 s (`SocketTimeoutException`). | `Reply.closingOnCancel` closes the reply as soon as the caller cancels. | `StreamCancelTest`: 0.04 s and 0.7 s after the fix. |
+| 4 | **The retry countdown stays on screen.** During a reconnect attempt, the cover kept "Trying again in 1 s". | Code: `run` kept the previous status for attempts after the first. | Each try shows Connecting. | By reading the code. |
+| 5 | **Live `bot` frames parse on Main.** | `ChatOpenCostTest`, 3 runs: `Bot.from` with 40 messages took 1.8–2.4 ms on first use and 0.05–0.06 ms warm (desktop JVM). | Parsed on Default, still applied in order. A bot changed meanwhile parses again on Main. | `WorkspaceWakeTest.liveBotFramesApplyInOrderAndKeepUnchangedMessages` |
+| 6 | **Double taps break navigation.** A double tap on a home row stacked the chat twice. A double tap on a chat's back arrow popped the home too, leaving an empty `NavHost`. | Code: every screen callback called `NavController` without checking which screen was in front. | `ScreenNav`: a screen navigates only while it is the current back-stack entry. Back still works while a screen is coming in. | By reading the code; not run on a device. |
+| 7 | **Take control opens the wrong browser.** In a room, or when a helper bot asked for help in a 1:1 chat, Take control opened this chat's bot's browser (1:1), or the helper's chat (room). | Code: `onTake` used the chat's `openBrowser` and `openDesktop`, both bound to the chat's bot. | `openComputer(helper, thread, browser)` opens the helper's browser in this conversation, or its desktop. | By reading the code. |
+| 8 | **A retried widget press could reach the workspace twice.** It got a new send ID after a lost answer. | Code, compared with src/components/widget/widget-send.ts. | It reuses the send ID until the workspace answers or refuses. | By reading the code. |
+
+Checked and found working, with no change: the widget payload still matches the workspace's `resolveWidgetAction`
+(scope, field types, booleans for Checkbox). The install flow still offers Install and shows progress and errors, and it
+doesn't loop. Gap: the app can't send `other` (an answer in the person's own words for a Select or RadioGroup that allows
+one); the web client can.
+
+**Size.**
+- Release APK: 13,231,266 bytes.
+- The disk cache is capped at 64 MB, so the release build plus a full cache stays under 78 MB. That follows from the
+  caps; it wasn't measured on a device.
+- The debug APK that is distributed today is 51,201,661 bytes. With a full cache it can reach about 115 MB, which is
+  over the 100 MB target.

@@ -222,6 +222,38 @@ fun jpegSize(bytes: ByteArray): Pair<Int, Int>? {
     return null
 }
 
+/**
+ * When a live view that hears nothing has gone. Before `ready` the workspace says nothing while it starts the browser (a
+ * bot's own computer may boot first, Chrome may download): it sends `waiting` once, after 5 s, and no heartbeats until
+ * the view is ready (server/browser/viewers/live-v1.ts), so silence then is no drop. Cutting it, as a view once did after
+ * 25 s, made the workspace throw away the browser it was starting, and a slow start could never finish. Only a ready view
+ * hears a heartbeat every 10 s, and is dropped after [SILENT_MS] without one, as the web client does
+ * (src/lib/browser-stream-v1.ts); a start gets [START_MS], then the view stops and says why instead of trying again.
+ */
+object LiveWatch {
+    const val SILENT_MS = 25_000L
+    /** Under the transports' own limits on a silent stream (90 s for the relay's, [LIVE_TIMEOUT_MS] for a direct one's). */
+    const val START_MS = 85_000L
+    /** How long the live view's request may wait for its first byte, and between two, before the transport gives up. */
+    const val LIVE_TIMEOUT_MS = 90_000L
+    const val START_GAVE_UP = "The browser still hadn't started after a minute and a half. Check the computer it runs on, then try again."
+    const val WENT_QUIET = "The browser went quiet"
+
+    sealed interface Verdict {
+        data object Fine : Verdict
+        /** A ready view lost its stream without an error: reconnect. */
+        data object Quiet : Verdict
+        /** The browser never got ready: stop, and offer to try again. */
+        data object NeverStarted : Verdict
+    }
+
+    fun verdict(ready: Boolean, sinceHeardMs: Long, sinceOpenedMs: Long): Verdict = when {
+        ready -> if (sinceHeardMs > SILENT_MS) Verdict.Quiet else Verdict.Fine
+        sinceOpenedMs > START_MS -> Verdict.NeverStarted
+        else -> Verdict.Fine
+    }
+}
+
 /** Seconds between reconnects after the live view drops, as the web client waits; after the last one it stops. */
 val LIVE_RETRY_SECONDS = listOf(1, 2, 4, 8, 15)
 
@@ -250,7 +282,19 @@ data class BrowserEngine(
     val installing: Boolean,
     val error: String?,
     val reason: String?,
+    /** The engine is installed but this computer has no Chrome or Chromium for it to start (`noBrowser`). */
+    val noChrome: Boolean = false,
 ) {
+    /**
+     * Why the live view still says "Install the browser first." while the engine reports ready. The workspace answers so
+     * too when the engine is there but has no Chrome to start, or when the bot runs its browser on its own computer and
+     * that has none to offer (server/host/browser.ts browserIntegration). Installing or reconnecting changes neither, so
+     * the view stops with this instead of reconnecting at once, again and again, behind "Connecting…".
+     */
+    val cannotStart: String
+        get() = if (noChrome) "dusk bot's browser engine is installed, but the computer it runs on has no Chrome or Chromium to start. Install one there (duskbot browser install), then try again."
+        else "The workspace couldn't start a browser for this bot. If the bot uses its own computer, make sure that computer is on, then try again."
+
     companion object {
         fun from(o: JsonObject?): BrowserEngine? {
             o ?: return null
@@ -260,6 +304,7 @@ data class BrowserEngine(
                 installing = o.bool("installing") == true,
                 error = o.str("installError")?.takeIf { it.isNotBlank() },
                 reason = o.str("reason")?.takeIf { it.isNotBlank() },
+                noChrome = o.bool("noBrowser") == true,
             )
         }
 

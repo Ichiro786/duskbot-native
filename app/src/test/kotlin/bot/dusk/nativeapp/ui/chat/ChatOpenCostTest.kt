@@ -3,6 +3,7 @@ package bot.dusk.nativeapp.ui.chat
 import bot.dusk.nativeapp.data.WorkspaceState
 import bot.dusk.nativeapp.protocol.Snapshot
 import bot.dusk.nativeapp.protocol.WireJson
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -74,6 +75,9 @@ class ChatOpenCostTest {
 
     @Test fun chatOpenWorkIsMeasuredAndCorrect() {
         val json = workspaceJson(bots = 20, messages = 40)
+        // One live `bot` frame (Workspace.apply Frame.BotChanged): a bot with its 40 messages, as the workspace sends it.
+        val botJson = WireJson.parseToJsonElement(json).jsonObject["bots"]!!.jsonArray[0].jsonObject
+        val botFrame = measure { bot.dusk.nativeapp.protocol.Bot.from(botJson, null) }
         var snapshot: Snapshot? = null
         val parse = measure { snapshot = Snapshot.from(WireJson.parseToJsonElement(json).jsonObject) }
         val bot = snapshot!!.bots.first()
@@ -97,6 +101,7 @@ class ChatOpenCostTest {
 
         if (System.getProperty("chatcost") != null) {
             println("CHATCOST after prewarm: timeline ${warmedTimeline.first} us (first lookup), replies ${warmedReplies.first} us (first lookup)")
+            println("CHATCOST one bot frame (Bot.from, 40 msgs): cold ${botFrame.first} us, warm ${botFrame.second} us")
             println("CHATCOST json=${json.length / 1024}KB")
             println("CHATCOST snapshot parse (20 bots x 40 msgs): cold ${parse.first} us, warm ${parse.second} us")
             println("CHATCOST timeline (40 msgs): cold ${timeline.first} us, warm ${timeline.second} us")

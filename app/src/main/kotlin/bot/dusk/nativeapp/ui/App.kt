@@ -41,7 +41,12 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.animation.AnimatedContentScope
+import androidx.navigation.NamedNavArgument
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
+import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import androidx.navigation.compose.NavHost
@@ -242,23 +247,40 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     }
 }
 
+/**
+ * The navigation one screen may do: only while that screen is the one in front. A second tap during a transition then
+ * doesn't stack a second copy of a chat, and a second tap on a back arrow doesn't pop past the screen behind (which, from
+ * a chat, popped the home too and left a blank screen). A back pressed while the screen is still coming in still works.
+ */
+private class ScreenNav(private val nav: NavHostController, private val entry: NavBackStackEntry) {
+    private val front get() = nav.currentBackStackEntry?.id == entry.id
+    fun navigate(route: String, builder: NavOptionsBuilder.() -> Unit = {}) { if (front) nav.navigate(route, builder) }
+    fun popBackStack(): Boolean = front && nav.popBackStack()
+    val previousBackStackEntry: NavBackStackEntry? get() = nav.previousBackStackEntry
+}
+
 @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
-private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearance, start: String) {
+private fun Graph(root: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val still = appearance.reducedMotion
+    fun NavGraphBuilder.screen(
+        route: String,
+        arguments: List<NamedNavArgument> = emptyList(),
+        content: @Composable AnimatedContentScope.(ScreenNav, NavBackStackEntry) -> Unit,
+    ) = composable(route, arguments) { entry -> content(remember(entry) { ScreenNav(root, entry) }, entry) }
     SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedScope provides this) {
     NavHost(
-        nav, startDestination = start,
+        root, startDestination = start,
         enterTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still) },
         exitTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still) },
         popEnterTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.homePopEnter(still) else ScreenMotion.popEnter(still) },
         popExitTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.chatPopExit(still) else ScreenMotion.popExit(still) },
     ) {
-        composable(Routes.PAIR) { PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
-        composable(Routes.SCAN) { ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }
-        composable(Routes.CODE) { CodeScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.HOME) {
+        screen(Routes.PAIR) { nav, _ -> PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
+        screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }
+        screen(Routes.CODE) { nav, _ -> CodeScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.HOME) { nav, _ ->
             CompositionLocalProvider(LocalScreenScope provides this) {
             HomeScreen(
                 model,
@@ -272,7 +294,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             )
             }
         }
-        composable(Routes.SEARCH) {
+        screen(Routes.SEARCH) { nav, _ ->
             SearchScreen(
                 model,
                 onBack = { nav.popBackStack() },
@@ -288,8 +310,8 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openRoom = { nav.navigate(Routes.room(it)) },
             )
         }
-        composable(Routes.CHAT, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null }, navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
-            val botId = entry.arguments?.getString("botId") ?: return@composable
+        screen(Routes.CHAT, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null }, navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@screen
             CompositionLocalProvider(LocalScreenScope provides this) {
             ChatScreen(
                 model, botId = botId, roomId = null,
@@ -300,20 +322,22 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openDesktop = { nav.navigate(Routes.desktopViewer(botId)) },
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
                 openProviders = { nav.navigate(Routes.PROVIDERS) },
+                openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
             )
             }
         }
-        composable(Routes.ROOM, arguments = listOf(navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
-            val roomId = entry.arguments?.getString("roomId") ?: return@composable
+        screen(Routes.ROOM, arguments = listOf(navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
+            val roomId = entry.arguments?.getString("roomId") ?: return@screen
             CompositionLocalProvider(LocalScreenScope provides this) {
                 ChatScreen(
                     model, botId = null, roomId = roomId, thread = null, focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
+                    openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
                 )
             }
         }
-        composable(Routes.PROFILE) { entry ->
-            val botId = entry.arguments?.getString("botId") ?: return@composable
+        screen(Routes.PROFILE) { nav, entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@screen
             ProfileScreen(
                 model, botId,
                 onBack = { nav.popBackStack() },
@@ -325,24 +349,24 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
             )
         }
-        composable(Routes.CREATE) { CreateBotScreen(model, onBack = { nav.popBackStack() }, created = { nav.navigate(Routes.chat(it)) { popUpTo(Routes.HOME) } }) }
-        composable(Routes.SETTINGS) {
+        screen(Routes.CREATE) { nav, _ -> CreateBotScreen(model, onBack = { nav.popBackStack() }, created = { nav.navigate(Routes.chat(it)) { popUpTo(Routes.HOME) } }) }
+        screen(Routes.SETTINGS) { nav, _ ->
             SettingsScreen(
                 model, onBack = { nav.popBackStack() },
                 open = { route -> nav.navigate(route) },
             )
         }
-        composable(Routes.APPEARANCE) { AppearanceScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.PLACES) {
+        screen(Routes.APPEARANCE) { nav, _ -> AppearanceScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.PLACES) { nav, _ ->
             PlacesScreen(model, onBack = { nav.popBackStack() }, addPlace = { nav.navigate(Routes.PAIR) }, openInstaBox = { nav.navigate(Routes.instabox(it)) }, openLog = { nav.navigate(Routes.CONNECTION_LOG) })
         }
-        composable(Routes.INSTABOX) { entry ->
-            val placeId = entry.arguments?.getString("placeId") ?: return@composable
+        screen(Routes.INSTABOX) { nav, entry ->
+            val placeId = entry.arguments?.getString("placeId") ?: return@screen
             InstaBoxScreen(model, placeId, onBack = { nav.popBackStack() }, openLog = { nav.navigate(Routes.CONNECTION_LOG) })
         }
-        composable(Routes.CONNECTION_LOG) { ConnectionLogScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.PROVIDERS) { ProvidersScreen(model, onBack = { nav.popBackStack() }, open = { nav.navigate(Routes.provider(it)) }) }
-        composable(Routes.PLUGINS) {
+        screen(Routes.CONNECTION_LOG) { nav, _ -> ConnectionLogScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.PROVIDERS) { nav, _ -> ProvidersScreen(model, onBack = { nav.popBackStack() }, open = { nav.navigate(Routes.provider(it)) }) }
+        screen(Routes.PLUGINS) { nav, _ ->
             PluginsScreen(
                 model,
                 onBack = { nav.popBackStack() },
@@ -351,8 +375,8 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openTemplates = { nav.navigate(Routes.TEMPLATES) },
             )
         }
-        composable(Routes.PLUGIN_DETAIL) { entry ->
-            val appId = entry.arguments?.getString("appId") ?: return@composable
+        screen(Routes.PLUGIN_DETAIL) { nav, entry ->
+            val appId = entry.arguments?.getString("appId") ?: return@screen
             PluginDetailScreen(
                 model,
                 appId = appId,
@@ -360,19 +384,19 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 openMcp = { nav.navigate(Routes.MCP_SERVERS) },
             )
         }
-        composable(Routes.MCP_SERVERS) { McpServersScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.TEMPLATES) {
+        screen(Routes.MCP_SERVERS) { nav, _ -> McpServersScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.TEMPLATES) { nav, _ ->
             TemplatesScreen(
                 model,
                 onBack = { nav.popBackStack() },
                 openBot = { botId -> nav.navigate(Routes.chat(botId)) { popUpTo(Routes.HOME) } },
             )
         }
-        composable(Routes.PROVIDER) { entry ->
-            val id = entry.arguments?.getString("id") ?: return@composable
+        screen(Routes.PROVIDER) { nav, entry ->
+            val id = entry.arguments?.getString("id") ?: return@screen
             ProviderScreen(model, id, onBack = { nav.popBackStack() })
         }
-        composable(Routes.ROUTINES, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+        screen(Routes.ROUTINES, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
             RoutinesScreen(
                 model,
                 botId = entry.arguments?.getString("bot"),
@@ -385,7 +409,7 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 },
             )
         }
-        composable(Routes.INBOX) {
+        screen(Routes.INBOX) { nav, _ ->
             NotificationsInboxScreen(
                 model,
                 onBack = { nav.popBackStack() },
@@ -397,50 +421,50 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
                 },
             )
         }
-        composable(Routes.VAULT) { VaultScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.ADVANCED) { AdvancedSettingsScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.FEEDBACK) { FeedbackScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.UPDATES) { UpdatesScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.LIVE_CALL, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
-            val botId = entry.arguments?.getString("botId") ?: return@composable
+        screen(Routes.VAULT) { nav, _ -> VaultScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.ADVANCED) { nav, _ -> AdvancedSettingsScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.FEEDBACK) { nav, _ -> FeedbackScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.UPDATES) { nav, _ -> UpdatesScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.LIVE_CALL, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@screen
             LiveCallScreen(model, botId, onBack = { nav.popBackStack() }, openSetup = { nav.navigate(Routes.VOICE_CALLS) })
         }
-        composable(Routes.VOICE_CALLS) {
+        screen(Routes.VOICE_CALLS) { nav, _ ->
             VoiceCallSettingsScreen(model, onBack = { nav.popBackStack() })
         }
-        composable(Routes.DESKTOP_VIEWER, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+        screen(Routes.DESKTOP_VIEWER, arguments = listOf(navArgument("bot") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
             DesktopViewerScreen(model, entry.arguments?.getString("bot"), onBack = { nav.popBackStack() })
         }
-        composable(Routes.PHONES) { PhonesScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.CONNECTORS) {
+        screen(Routes.PHONES) { nav, _ -> PhonesScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.CONNECTORS) { nav, _ ->
             bot.dusk.nativeapp.ui.settings.ConnectorsScreen(
                 model, onBack = { nav.popBackStack() },
                 openPhoneApps = { nav.navigate(Routes.PHONE_APPS) }, openChatApps = { nav.navigate(Routes.chatApps(it)) },
                 openPlugins = { nav.navigate(Routes.PLUGINS) }, openPhones = { nav.navigate(Routes.PHONES) },
             )
         }
-        composable(Routes.PHONE_APPS) { bot.dusk.nativeapp.ui.settings.PhoneAppsScreen(model, onBack = { nav.popBackStack() }) }
-        composable(Routes.CHAT_APPS) { entry ->
+        screen(Routes.PHONE_APPS) { nav, _ -> bot.dusk.nativeapp.ui.settings.PhoneAppsScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.CHAT_APPS) { nav, entry ->
             bot.dusk.nativeapp.ui.settings.ChatAppsScreen(model, entry.arguments?.getString("botId").orEmpty(), onBack = { nav.popBackStack() })
         }
-        composable(Routes.ABOUT) { AboutScreen(onBack = { nav.popBackStack() }) }
-        composable(Routes.ACCOUNT) { AccountScreen(model, onBack = { nav.popBackStack() }) }
-        composable(
+        screen(Routes.ABOUT) { nav, _ -> AboutScreen(onBack = { nav.popBackStack() }) }
+        screen(Routes.ACCOUNT) { nav, _ -> AccountScreen(model, onBack = { nav.popBackStack() }) }
+        screen(
             Routes.BROWSER,
             arguments = listOf(
                 navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null },
                 navArgument("url") { type = NavType.StringType; nullable = true; defaultValue = null },
             ),
-        ) { entry ->
-            val botId = entry.arguments?.getString("botId") ?: return@composable
+        ) { nav, entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@screen
             BrowserScreen(
                 model, botId, entry.arguments?.getString("thread"),
                 onBack = { nav.popBackStack() },
                 startUrl = entry.arguments?.getString("url"),
             )
         }
-        composable(Routes.AGENT) { entry ->
-            val botId = entry.arguments?.getString("botId") ?: return@composable
+        screen(Routes.AGENT) { nav, entry ->
+            val botId = entry.arguments?.getString("botId") ?: return@screen
             AgentPage(model, botId, entry.arguments?.getString("page").orEmpty(), onBack = { nav.popBackStack() })
         }
     }

@@ -15,6 +15,7 @@ import bot.dusk.nativeapp.protocol.Controller
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.LIVE_RETRY_SECONDS
 import bot.dusk.nativeapp.protocol.LiveEvent
+import bot.dusk.nativeapp.protocol.LiveWatch
 import bot.dusk.nativeapp.protocol.START_PAGE
 import bot.dusk.nativeapp.protocol.blankPage
 import bot.dusk.nativeapp.protocol.str
@@ -177,8 +178,10 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
 
     private suspend fun run() {
         var attempt = 0
+        var readyRefusals = 0
         while (scope.isActive) {
-            _view.update { it.copy(status = if (attempt == 0) LiveStatus.Connecting else it.status) }
+            // Each try says it connects: the countdown before it is over, and must not stay on screen while it waits.
+            _view.update { it.copy(status = LiveStatus.Connecting) }
             val ended = try { listen() } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 Ended(true, (e as? HttpError)?.let { (it.answer as? JsonObject)?.str("error") ?: "The workspace answered ${it.status}" } ?: e.message)
             }
@@ -188,12 +191,18 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
             if (ended.asleep) { _view.update { it.copy(status = LiveStatus.Asleep) }; return }
             // No browser on the workspace: retrying only loops. Offer the install and watch it, then connect again.
             if (BrowserEngine.missing(ended.reason)) {
-                if (!awaitBrowser()) return
-                attempt = 0
-                continue
+                when (val after = awaitBrowser()) {
+                    Awaited.Gone -> return
+                    Awaited.Installed -> { attempt = 0; continue }
+                    // Once more after a moment, in case an install finished between the refusal and the check; then stop.
+                    is Awaited.AlreadyReady -> if (readyRefusals++ == 0) { delay(2_000); continue } else {
+                        _view.update { it.copy(status = LiveStatus.Stopped(after.reason)) }
+                        return
+                    }
+                }
             }
             if (!ended.retryable) { _view.update { it.copy(status = LiveStatus.Stopped(ended.reason ?: "The browser closed")) }; return }
-            if (ended.heard) attempt = 0
+            if (ended.heard) { attempt = 0; readyRefusals = 0 }
             if (attempt >= LIVE_RETRY_SECONDS.size) {
                 _view.update { it.copy(status = LiveStatus.Stopped(ended.reason ?: "Lost the connection to the browser")) }
                 return
@@ -206,18 +215,28 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
         }
     }
 
-    /** Shows what the workspace's browser engine is doing until it is ready (true) or the install can't go on (false). */
-    private suspend fun awaitBrowser(): Boolean {
+    private sealed interface Awaited {
+        /** The engine got ready while the view waited (an install finished): connect again. */
+        data object Installed : Awaited
+        /** The engine was ready all along, so what's missing is something an install doesn't bring. */
+        data class AlreadyReady(val reason: String) : Awaited
+        data object Gone : Awaited
+    }
+
+    /** Shows what the workspace's browser engine is doing until it is ready or the view goes. */
+    private suspend fun awaitBrowser(): Awaited {
         _view.update { it.copy(status = LiveStatus.NeedsBrowser(true, false, null, null)) }
+        var first = true
         while (scope.isActive) {
             val engine = runCatching { workspace.client?.browserEngine() }.getOrNull()
-            if (engine?.ready == true) return true
+            if (engine?.ready == true) return if (first) Awaited.AlreadyReady(engine.cannotStart) else Awaited.Installed
+            if (engine != null) first = false
             if (engine != null) _view.update { it.copy(status = LiveStatus.NeedsBrowser(engine.installable, engine.installing, engine.error, engine.reason)) }
             // Polls quickly while an install runs; otherwise checks now and then (it may be installed elsewhere) or on a tap.
             if (engine?.installing == true) delay(2_000)
             else if (withTimeoutOrNull(10_000) { installRequested.first { it } } != null) installRequested.value = false
         }
-        return false
+        return Awaited.Gone
     }
 
     private val installRequested = MutableStateFlow(false)
@@ -250,6 +269,7 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
         var heard = false
         var result = Ended(true, null)
         heardAt = System.currentTimeMillis()
+        val openedAt = heardAt
         coroutineScope {
             val stream = launch {
                 client.browserLive(botId, width, height, resume, threadId).collect { event ->
@@ -299,11 +319,14 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
             val watchdog = launch {
                 while (true) {
                     delay(2_000)
-                    if (System.currentTimeMillis() - heardAt > SILENCE_MS) {
-                        result = Ended(true, "The browser went quiet", heard = heard)
-                        stream.cancel()
-                        return@launch
+                    val now = System.currentTimeMillis()
+                    when (LiveWatch.verdict(viewerId != null, now - heardAt, now - openedAt)) {
+                        LiveWatch.Verdict.Fine -> continue
+                        LiveWatch.Verdict.Quiet -> result = Ended(true, LiveWatch.WENT_QUIET, heard = heard)
+                        LiveWatch.Verdict.NeverStarted -> result = Ended(false, LiveWatch.START_GAVE_UP, heard = heard)
                     }
+                    stream.cancel()
+                    return@launch
                 }
             }
             stream.join()
@@ -388,7 +411,6 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
     }
 
     companion object {
-        const val SILENCE_MS = 25_000L
         private const val LOG_TAG = "bot.dusk.browser"
     }
 }

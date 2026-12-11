@@ -46,6 +46,8 @@ import bot.dusk.nativeapp.protocol.arr
 import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -598,6 +600,18 @@ class Workspace(
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
     private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item -> s.withMessage(item.threadId, local(item)) }
 
+    /** Applies a parsed `bot` frame; [parsed] was built against [seen], and is built again if the bot changed since. */
+    private fun applyBot(frame: Frame.BotChanged, id: String, seen: Bot?, parsed: Bot) = _state.update { s ->
+        val previous = s.bots.firstOrNull { it.id == id }
+        val next = (if (previous === seen) parsed else Bot.from(frame.bot, previous)) ?: return@update s
+        val fixed = when {
+            previous != null && previous.threadId != next.threadId && frame.bot["messages"] == null -> next.copy(messages = null, hasMore = false)
+            previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
+            else -> next
+        }
+        s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+    }
+
     private fun keepTranscript(bot: Bot, previous: Bot?): Bot {
         if (previous == null || previous.threadId != bot.threadId) return bot
         val older = previous.messages.orEmpty()
@@ -645,27 +659,30 @@ class Workspace(
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
             }
-            is Frame.BotChanged -> _state.update { s ->
-                val id = frame.bot.str("id") ?: return@update s
-                val previous = s.bots.firstOrNull { it.id == id }
-                val next = Bot.from(frame.bot, previous) ?: return@update s
-                val fixed = when {
-                    previous != null && previous.threadId != next.threadId && frame.bot["messages"] == null -> next.copy(messages = null, hasMore = false)
-                    previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
-                    else -> next
-                }
-                s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+            // A bot with its messages parses in ~2 ms the first time on a desktop JVM (ChatOpenCostTest), far more on a
+            // phone that hasn't compiled the app yet, and these arrive right after launch: parse off the main thread.
+            // Frames still apply in order (each waits for the one before); a bot changed meanwhile parses again here.
+            is Frame.BotChanged -> {
+                val id = frame.bot.str("id") ?: return
+                val seen = _state.value.bots.firstOrNull { it.id == id }
+                val parsed = withContext(Dispatchers.Default) { Bot.from(frame.bot, seen) } ?: return
+                applyBot(frame, id, seen, parsed)
             }
+
             is Frame.BotDeleted -> _state.update { s -> s.copy(bots = s.bots.filterNot { it.id == frame.botId }) }
             is Frame.Order -> _state.update { s ->
                 val rank = frame.botIds.withIndex().associate { it.value to it.index }
                 s.copy(bots = s.bots.sortedBy { rank[it.id] ?: Int.MAX_VALUE })
             }
-            is Frame.RoomChanged -> _state.update { s ->
-                val id = frame.room.str("id") ?: return@update s
-                val previous = s.rooms.firstOrNull { it.id == id }
-                val next = Room.from(frame.room, previous) ?: return@update s
-                s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+            is Frame.RoomChanged -> {
+                val id = frame.room.str("id") ?: return
+                val seen = _state.value.rooms.firstOrNull { it.id == id }
+                val parsed = withContext(Dispatchers.Default) { Room.from(frame.room, seen) }
+                _state.update { s ->
+                    val previous = s.rooms.firstOrNull { it.id == id }
+                    val next = (if (previous === seen) parsed else Room.from(frame.room, previous)) ?: return@update s
+                    s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
             is Frame.Sections -> _state.update { it.copy(sections = frame.sections) }

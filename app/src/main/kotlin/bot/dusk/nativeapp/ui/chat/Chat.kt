@@ -196,6 +196,7 @@ fun ChatScreen(
     openCall: (String?) -> Unit = {},
     openProviders: () -> Unit = {},
     openBotChat: (String) -> Unit = {},
+    openComputer: (botId: String, thread: String?, browser: Boolean) -> Unit = { _, _, _ -> },
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -245,7 +246,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders, openBotChat)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders, openBotChat, openComputer)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -269,6 +270,7 @@ private fun Conversation(
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
     openBotChat: (String) -> Unit,
+    openComputer: (botId: String, thread: String?, browser: Boolean) -> Unit,
 ) {
     val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
     val haze = remember { HazeState() }
@@ -495,10 +497,12 @@ private fun Conversation(
                             helpBot?.name ?: "The bot", control, enabled = online,
                             onTake = {
                                 haptic(Haptic.CONFIRM)
+                                // The computer of the bot that asked: in a room, or when a helper asked in this chat, that
+                                // isn't this chat's bot. Its browser is the one this conversation's work runs in.
+                                val inBrowser = control.help?.inBrowser != false
                                 when {
-                                    bot == null -> openBotChat(helpBotId)
-                                    control.help?.inBrowser != false && bot.hasBrowser -> openBrowser(threadId, null)
-                                    else -> openDesktop()
+                                    bot != null && helpBotId == bot.id -> if (inBrowser && bot.hasBrowser) openBrowser(threadId, null) else openDesktop()
+                                    else -> openComputer(helpBotId, threadId, inBrowser && helpBot?.hasBrowser == true)
                                 }
                             },
                             onHandBack = { haptic(Haptic.CONFIRM); ws.handBackComputer(helpBotId) },
