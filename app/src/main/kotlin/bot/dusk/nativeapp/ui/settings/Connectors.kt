@@ -69,6 +69,7 @@ import bot.dusk.nativeapp.protocol.disallowMessenger
 import bot.dusk.nativeapp.protocol.disconnectMessenger
 import bot.dusk.nativeapp.protocol.messengers
 import bot.dusk.nativeapp.protocol.str
+import kotlinx.serialization.json.put
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.Messengers
 import bot.dusk.nativeapp.ui.LocalSnackbar
@@ -148,7 +149,7 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
         GlassTopBar("Phone apps", onBack, subtitle = workspace?.saved?.shown)
         SettingRow(
             "Offer this phone's apps",
-            "Bots on ${workspace?.saved?.shown ?: "the workspace"} can use the apps below while dusk bot is open. Each bot's own access is set on its profile.",
+            "Bots on ${workspace?.saved?.shown ?: "the workspace"} can use the apps below while dusk bot is open. Choose which bots may use them below.",
             Icons.Rounded.PhoneAndroid,
             trailing = { Switch(state.enabled, { bridge.setEnabled(it) }, Modifier.testTag("phoneApps.enabled")) },
         )
@@ -190,6 +191,7 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
                     }
                 }
             }
+            BotPhoneAccess(model)
             Text(
                 "Reminders and Home aren't offered: Android has no system app for them. Messages never send by themselves.",
                 Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -206,6 +208,66 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
         dismiss = DialogAction("Cancel") { confirmDisconnect = false },
     )
     LaunchedEffect(context) { bridge.refresh() }
+}
+
+private val GRANT_LABELS = listOf("off" to "Off", "read" to "Read", "write" to "Read & change")
+
+/** Each bot's own access to this phone's apps (PATCH /api/bots/:id phoneApps). The workspace's default is every app. */
+@Composable
+private fun BotPhoneAccess(model: AppModel) {
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    val ws = workspace ?: return
+    val state by ws.state.collectAsStateWithLifecycle()
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    var editing by remember { mutableStateOf<String?>(null) }
+    if (state.bots.isEmpty()) return
+    SectionLabel("Which bots can use them")
+    state.bots.forEach { bot ->
+        val apps = bot.phoneApps
+        SettingRow(
+            bot.name,
+            when {
+                apps == null -> "Every app this phone offers"
+                apps.isEmpty() -> "None"
+                else -> apps.entries.joinToString(", ") { (k, v) -> PHONE_APPS.firstOrNull { it.key == k }?.title.orEmpty().ifEmpty { k } + if (v == "read") " (read)" else "" }
+            },
+            Icons.Rounded.SmartToy, onClick = { editing = bot.id }, modifier = Modifier.testTag("phoneApps.bot.${bot.id}"),
+        )
+    }
+    val bot = state.bots.firstOrNull { it.id == editing } ?: return
+    val draft = remember(bot.id) { mutableStateMapOf<String, String>().apply { PHONE_APPS.forEach { put(it.key, bot.phoneApps?.get(it.key) ?: if (bot.phoneApps == null) "write" else "off") } } }
+    var saving by remember(bot.id) { mutableStateOf(false) }
+    GlassSheet({ editing = null }, tag = "phoneApps.botSheet") { sheet ->
+        Text("${bot.name} on this phone", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp))
+        PHONE_APPS.forEach { app ->
+            Text(app.title, Modifier.padding(start = 24.dp, top = 12.dp), style = MaterialTheme.typography.labelLarge)
+            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GRANT_LABELS.forEach { (grant, label) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = draft[app.key] == grant, onClick = { draft[app.key] = grant }, label = { Text(label) },
+                        modifier = Modifier.testTag("phoneApps.grant.${app.key}.$grant"),
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.End) {
+            Button(enabled = !saving, onClick = {
+                val client = ws.client ?: return@Button
+                saving = true
+                val grants = kotlinx.serialization.json.JsonObject(draft.filterValues { it != "off" }.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) })
+                scope.launch {
+                    try {
+                        client.patchBot(bot.id, kotlinx.serialization.json.buildJsonObject { put("phoneApps", grants) })
+                        ws.refresh()
+                        sheet.close { editing = null }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                        saving = false; snackbar.showSnackbar(chatReason(e))
+                    }
+                }
+            }, modifier = Modifier.testTag("phoneApps.grant.save")) { Text("Save") }
+        }
+    }
 }
 
 /** Shown over any screen when a bot prepared a message: nothing is opened unless the person says so. */

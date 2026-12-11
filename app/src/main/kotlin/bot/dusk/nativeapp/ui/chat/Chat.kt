@@ -403,7 +403,7 @@ private fun Conversation(
                     bottom = bottomPad,
                 ),
             ) {
-                if (showLive) item(key = "live") {
+                if (showLive) item(key = "live", contentType = "live") {
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.tint, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
@@ -416,7 +416,8 @@ private fun Conversation(
                 val helpEntry = state.control.entries.firstOrNull { it.value.help?.threadId == threadId && (it.value.needsYou || it.value.held) }?.toPair()
                     ?: bot?.let { b -> state.control[b.id]?.takeIf { it.needsYou || it.held }?.let { b.id to it } }
                 val helpAnchor = helpEntry?.second?.help?.messageId?.takeIf { id -> messages?.any { it.id == id } == true } ?: latestReply?.id
-                items(entries, key = { it.key }) { entry ->
+                // contentType lets the list reuse a bubble's layout for the next bubble of its kind while scrolling.
+                items(entries, key = { it.key }, contentType = { e -> when { e is Entry.Steps -> 0; e.first.card != null -> 1; e.first.isUser -> 2; else -> 3 } }) { entry ->
                     val message = entry.first
                     val isNew = remember(entry.key) { message.id in arrived && played.add(entry.key) }
                     val takesOver = remember(entry.key) { if (isNew && !message.isUser && entry is Entry.One) handoff[0].also { handoff[0] = 0 } else 0 }

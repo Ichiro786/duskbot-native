@@ -56,6 +56,13 @@ Check, in order:
   preset, Tonal in Light and Black, AMOLED Pixel in Light, the + picker over the open keyboard, a sent message, settings,
   appearance, a profile and search.
 
+## Check the size
+
+`./gradlew :app:assembleRelease`, then `unzip -l app/build/outputs/apk/release/*.apk | sort -n -r | head`. Before the
+size pass the release APK was 27,022,656 bytes (four ABIs of ML Kit's `libbarhopper_v3.so`, ~1.3 MB of Bouncy Castle
+tables); after it, 13.2 MB. The disk cache stays under 64 MB (`CacheTrim`, run at each start, unit-tested in
+`CacheTrimTest`) and decoded images under 24 MB of memory.
+
 ## What comes next
 
 The rows marked *Not built* or *Partial* in [PARITY.md](PARITY.md) are the remaining work. In the order that

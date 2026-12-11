@@ -351,6 +351,8 @@ data class Bot(
     /** `computer`: auto, browser, vm, off and the like; `browser`: false when the bot has no browser at all. */
     val computer get() = raw.str("computer") ?: "auto"
     val hasBrowser get() = raw.bool("browser") != false
+    /** Which of a paired phone's apps this bot may use (capability → read | write); null: every app the phone offers. */
+    val phoneApps: Map<String, String>? get() = raw.obj("phoneApps")?.mapNotNull { (k, v) -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it } }?.toMap()
 
     companion object {
         fun from(o: JsonObject, previous: Bot? = null): Bot? {

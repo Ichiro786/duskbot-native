@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Fixes, size and connectors
+
+- Widget presses reach the agent: values are scoped to the pressed control's form and typed (checkboxes as booleans),
+  so buttons such as "Charts and table" no longer fail silently. A failed press says why and can be pressed again; list
+  items with an action are pressable; in rooms a press explains that widgets aren't answerable there yet.
+- The browser no longer loops on "Install the browser first. Trying again in 2 s": it offers Install browser, follows
+  the install with progress, shows an install error with a retry, and connects when the browser is ready.
+- Settings → Connectors: Phone apps (calendar, contacts, location and messages offered to the workspace's bots while
+  dusk bot is open; messages open in Messages or WhatsApp only after you approve, and send only when you tap Send),
+  per-bot phone access, and each bot's chat apps (Telegram, Discord, SMS through Twilio, Email).
+- Release APK 27.0 MB → 13.2 MB: phone ABIs only (arm64-v8a, armeabi-v7a), English resources only, unused Bouncy Castle
+  data removed. R8 full mode and resource shrinking stay on.
+- Disk cache budget: 64 MB, files older than 3 days dropped first, then least recently written; the decoded-image memory
+  cache (24 MB) halves when the app is backgrounded and empties when Android is short of memory.
+- The transcript list tells Compose each row's kind, so scrolling reuses layouts.
+- Not built: WhatsApp Linked Devices and Instagram (no workspace platform), the phone-senses HMAC helper on port 8765
+  (no protocol available), and reading notifications, SMS, call logs or bank/UPI messages, revealing OTPs, placing calls
+  or taking photos (no workspace tool would carry them).
+
 ### Generative UI, rooms, notifications and control
 
 - Replies draw native components from their own shapes: task lists as a status timeline, option tables as a comparison
