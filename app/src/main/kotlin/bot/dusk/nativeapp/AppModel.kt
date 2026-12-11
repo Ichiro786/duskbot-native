@@ -52,6 +52,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -80,6 +82,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private val _workspace = MutableStateFlow<Workspace?>(null)
     val workspace: StateFlow<Workspace?> = _workspace
+
+    /** This phone's calendar, contacts, location and messages, offered to the current workspace's bots while on screen. */
+    val phone = bot.dusk.nativeapp.data.PhoneBridge(application, viewModelScope) { _workspace.value?.client }
+
+    init {
+        viewModelScope.launch {
+            _workspace.flatMapLatest { ws -> ws?.state?.map { ws to (it.link is bot.dusk.nativeapp.data.Link.Online) } ?: flowOf(null to false) }
+                .distinctUntilChanged()
+                .collect { (ws, online) -> if (ws != null && online) phone.reconnect() }
+        }
+    }
 
     private val _pair = MutableStateFlow<PairState>(PairState.Idle)
     val pair: StateFlow<PairState> = _pair

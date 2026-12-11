@@ -166,6 +166,14 @@ object Images {
 
     fun put(key: String, image: ImageBitmap) { cache.put(key, image) }
 
+    /** Gives memory back when the system asks: half when backgrounded or the device is tight, all when it's critical. */
+    fun onTrimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> cache.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.trimToSize(cache.maxSize() / 2)
+        }
+    }
+
     suspend fun load(workspace: Workspace, path: String, maxSide: Int = 1440): ImageBitmap? {
         cache.get(path)?.let { return it }
         val bytes = workspace.client?.attachmentBytes(path) ?: return null

@@ -152,6 +152,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
         SettingRow("Appearance", appearance?.let { "${it.theme.label} · ${it.mode.label}" }, Icons.Rounded.Palette, onClick = { open(Routes.APPEARANCE) })
         SettingRow("Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" }, Icons.Rounded.Computer, onClick = { open(Routes.PLACES) })
         if (workspace != null) {
+            SettingRow("Connectors", "Phone apps, chat apps, connected apps", Icons.Rounded.Hub, onClick = { open(Routes.CONNECTORS) }, modifier = Modifier.testTag("settings.connectors"))
             SettingRow("Apps & plugins", "Connected apps, marketplace, and custom MCP servers", Icons.Rounded.Extension, onClick = { open(Routes.PLUGINS) })
             SettingRow("Bot templates", "Ready-made bots, organization library, and team backups", Icons.Rounded.Groups, onClick = { open(Routes.TEMPLATES) })
             SettingRow("Providers", "The AIs your bots use: install, sign in, check", Icons.Rounded.Hub, onClick = { open(Routes.PROVIDERS) })

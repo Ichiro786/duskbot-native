@@ -10,6 +10,8 @@ class DuskApp : Application() {
         super.onCreate()
         bot.dusk.nativeapp.ui.theme.BotTints.load(this)
         bot.dusk.nativeapp.data.NoticeRules.load(this)
+        // Disk cache budget: trimmed off the main thread at each start (see CacheTrim).
+        Thread({ runCatching { bot.dusk.nativeapp.protocol.CacheTrim.trim(cacheDir) } }, "cache-trim").apply { priority = Thread.MIN_PRIORITY }.start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
@@ -29,5 +31,11 @@ class DuskApp : Application() {
     companion object {
         const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_BOTS = "bots"
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        bot.dusk.nativeapp.ui.chat.Images.onTrimMemory(level)
     }
 }

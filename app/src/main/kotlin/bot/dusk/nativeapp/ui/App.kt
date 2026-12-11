@@ -92,6 +92,9 @@ object Routes {
     const val PLACES = "settings/places"
     const val ROUTINES = "settings/routines?bot={bot}"
     const val PHONES = "settings/phones"
+    const val CONNECTORS = "settings/connectors"
+    const val PHONE_APPS = "settings/connectors/phone"
+    const val CHAT_APPS = "settings/connectors/chat/{botId}"
     const val ABOUT = "settings/about"
     const val ACCOUNT = "settings/account"
     const val INSTABOX = "settings/instabox/{placeId}"
@@ -127,6 +130,7 @@ object Routes {
     fun agent(botId: String, page: String) = "agent/$botId/$page"
     fun instabox(placeId: String) = "settings/instabox/$placeId"
     fun provider(id: String) = "settings/providers/$id"
+    fun chatApps(botId: String) = "settings/connectors/chat/$botId"
     fun pluginDetail(appId: String) = "settings/plugins/${android.net.Uri.encode(appId)}"
     fun liveCall(botId: String, thread: String? = null) = "call/$botId" + (thread?.let { "?thread=${android.net.Uri.encode(it)}" } ?: "")
     fun desktopViewer(botId: String? = null) = "desktop" + (botId?.let { "?bot=${android.net.Uri.encode(it)}" } ?: "")
@@ -154,6 +158,7 @@ fun AppRoot(model: AppModel) {
             Box(Modifier.fillMaxSize()) {
                 Graph(nav, model, settled, start = if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+                bot.dusk.nativeapp.ui.settings.PreparedMessagePrompt(model)
                 MenuLayer(menus)
             }
             }
@@ -371,6 +376,17 @@ private fun Graph(nav: NavHostController, model: AppModel, appearance: Appearanc
             DesktopViewerScreen(model, entry.arguments?.getString("bot"), onBack = { nav.popBackStack() })
         }
         composable(Routes.PHONES) { PhonesScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.CONNECTORS) {
+            bot.dusk.nativeapp.ui.settings.ConnectorsScreen(
+                model, onBack = { nav.popBackStack() },
+                openPhoneApps = { nav.navigate(Routes.PHONE_APPS) }, openChatApps = { nav.navigate(Routes.chatApps(it)) },
+                openPlugins = { nav.navigate(Routes.PLUGINS) }, openPhones = { nav.navigate(Routes.PHONES) },
+            )
+        }
+        composable(Routes.PHONE_APPS) { bot.dusk.nativeapp.ui.settings.PhoneAppsScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.CHAT_APPS) { entry ->
+            bot.dusk.nativeapp.ui.settings.ChatAppsScreen(model, entry.arguments?.getString("botId").orEmpty(), onBack = { nav.popBackStack() })
+        }
         composable(Routes.ABOUT) { AboutScreen(onBack = { nav.popBackStack() }) }
         composable(Routes.ACCOUNT) { AccountScreen(model, onBack = { nav.popBackStack() }) }
         composable(
