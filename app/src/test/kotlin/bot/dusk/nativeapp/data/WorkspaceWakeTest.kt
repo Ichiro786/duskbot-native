@@ -44,6 +44,8 @@ private class FakeCloud {
     val wakes = AtomicInteger(0)
     val requests = AtomicInteger(0)
     val helloSent = AtomicBoolean(false)
+    /** Event frames sent right after hello, in this order. */
+    val frames = Collections.synchronizedList(mutableListOf<String>())
     val taken = Collections.synchronizedMap(linkedMapOf<String, String>())
     val posts = Collections.synchronizedList(mutableListOf<String>())
     val loseFirstAnswer = Collections.synchronizedSet(mutableSetOf<String>())
@@ -117,6 +119,7 @@ private class FakeCloud {
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".toByteArray())
                 helloSent.set(true)
                 out.write("data: {\"kind\":\"hello\",\"cursor\":\"1\",\"resumed\":true}\n\n".toByteArray())
+                frames.toList().forEach { out.write("data: $it\n\n".toByteArray()) }
                 out.flush()
                 closing.await()
             }
@@ -303,6 +306,22 @@ class WorkspaceWakeTest {
         withTimeout(15_000) { while (store.waiting.isNotEmpty()) delay(100) }
         assertEquals("tried again after the lost answer", listOf("s2", "s2"), cloud.posts.toList())
         assertEquals(mapOf("s2" to "from last time"), cloud.taken.toMap())
+        ws.stop()
+    }
+
+    /** `bot` and `group` frames parse off the main thread and still land in the order they came, unchanged messages kept. */
+    @Test fun liveBotFramesApplyInOrderAndKeepUnchangedMessages() = runBlocking<Unit> {
+        cloud.awake.set(true)
+        val message = "{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"hi\",\"at\":1}"
+        cloud.frames += "{\"kind\":\"bot\",\"bot\":{\"id\":\"b\",\"name\":\"First\",\"threadId\":\"t\",\"messages\":[$message]}}"
+        for (i in 1..20) cloud.frames += "{\"kind\":\"bot\",\"bot\":{\"id\":\"b\",\"name\":\"Name $i\",\"threadId\":\"t\",\"messages\":[$message]}}"
+        cloud.frames += "{\"kind\":\"bot\",\"bot\":{\"id\":\"c\",\"name\":\"Second bot\",\"threadId\":\"u\"}}"
+        val ws = workspace(MemoryStore(), foreground = true)
+        ws.start()
+        val first = ws.until("a frame of the bot") { s -> s.bots.any { it.id == "b" && it.messages?.size == 1 } }.bots.first { it.id == "b" }.messages!!
+        val last = ws.until("every frame") { s -> s.bots.any { it.id == "c" } }
+        assertEquals("the last of the bot's frames wins", "Name 20", last.bots.first { it.id == "b" }.name)
+        assertTrue("an unchanged transcript keeps its list", last.bots.first { it.id == "b" }.messages === first)
         ws.stop()
     }
 

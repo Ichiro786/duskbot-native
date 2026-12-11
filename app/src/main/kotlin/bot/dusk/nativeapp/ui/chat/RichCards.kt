@@ -500,6 +500,9 @@ fun WidgetCardView(
     var sentLabel by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
     var refusal by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
     val pressScope = rememberCoroutineScope()
+    // A press whose answer never came may have reached the workspace: trying it again reuses its sendId, so the workspace
+    // takes it once (src/components/widget/widget-send.ts). A refusal, or another press, starts afresh.
+    var unanswered by remember(message.id, widget.rev) { mutableStateOf<Pair<String, String>?>(null) }
 
     fun trigger(ref: String, label: String, action: JsonObject?) {
         val type = action?.str("type")
@@ -517,17 +520,21 @@ fun WidgetCardView(
         if (sentLabel != null) return
         // Only the pressed node's form, typed as the server checks it: a toggle as true/false, the rest as text.
         val formValues = WidgetPress.values(root, ref, values)
+        val press = "$ref\u0000$formValues"
+        val sendId = unanswered?.takeIf { it.first == press }?.second ?: java.util.UUID.randomUUID().toString()
         sentLabel = label
         refusal = null
         pressScope.launch {
             val client = workspace.client
             if (client == null) { sentLabel = null; refusal = "Not connected. Try again when the workspace is back."; return@launch }
             try {
-                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues)
+                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues, sendId)
+                unanswered = null
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 sentLabel = null
+                unanswered = if (e is HttpError) null else press to sendId
                 refusal = ((e as? HttpError)?.answer as? JsonObject)?.str("error")?.takeIf { it.isNotBlank() } ?: "Couldn't send that. Try again."
             }
         }

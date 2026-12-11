@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp.protocol
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Call
@@ -27,6 +30,27 @@ class Reply(val status: Int, headers: Map<String, String>, val body: InputStream
     fun text(): String = body.use { String(it.readBytes()) }
     fun json(): JsonElement? = runCatching { WireJson.parseToJsonElement(text()) }.getOrNull()
     override fun close() = runCatching { body.close() }.let { }
+}
+
+/**
+ * Reads a streamed reply in [block], and closes it the moment the caller cancels. A blocking read of a silent stream
+ * doesn't see a cancellation: without this the connection stays open on the workspace until the next byte or the read
+ * timeout, a minute later (StreamCancelTest). Always closes the reply when [block] ends.
+ */
+suspend fun <T> Reply.closingOnCancel(block: suspend () -> T): T = kotlinx.coroutines.coroutineScope {
+    val closer = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        try { kotlinx.coroutines.awaitCancellation() } finally { close() }
+    }
+    try {
+        block()
+    } catch (e: IOException) {
+        // the read failed because the caller left and the reply was closed under it: that is the cancellation, not an error
+        currentCoroutineContext().ensureActive()
+        throw e
+    } finally {
+        closer.cancel()
+        close()
+    }
 }
 
 /** A refusal, with the Cloud edge's [Power] word when the edge answered in the home's place. */
@@ -102,7 +126,8 @@ class DirectTransport(
         builder.headers(all.build())
         val type = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value?.toMediaTypeOrNull()
         builder.method(method, body?.toRequestBody(type) ?: if (method in setOf("POST", "PUT", "PATCH")) ByteArray(0).toRequestBody(type) else null)
-        val client = if (stream) client.newBuilder().readTimeout(70, TimeUnit.SECONDS).build() else client
+        // a stream may be silent for a while: the events stream between heartbeats, a live view while its browser starts
+        val client = if (stream) client.newBuilder().readTimeout(maxOf(70_000L, timeoutMs), TimeUnit.MILLISECONDS).build() else client
         val call = client.newCall(builder.build())
         if (!stream) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         val response = call.await()

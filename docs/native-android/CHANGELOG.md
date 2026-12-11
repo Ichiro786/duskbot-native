@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Browser connection, reconnects and navigation
+
+- The live browser no longer stays on "Connecting…" when the workspace answers "Install the browser first." even though
+  its engine is installed. This happens when the computer has no Chrome to start, or when the bot's own computer
+  offers none. The view used to reconnect at once, again and again; it now stops and says what is missing, with Try
+  again.
+- A browser that takes a while to start (a bot's computer booting, Chrome downloading) is no longer cut off after 25 s.
+  Before, each cut made the workspace throw away the browser it was starting, so a slow start never finished. The view
+  now waits up to 85 s, then stops with a reason instead of looping. Silence counts as a drop only once the view is
+  ready, as on the web.
+- While it reconnects, the view says "Connecting…" instead of a frozen "Trying again in 1 s".
+- Leaving a live view or the event stream closes its connection at once, even while the workspace is silent. Before,
+  the connection stayed open up to 70 s (`StreamCancelTest`). That held one of the two views a browser allows, and
+  delayed reconnecting after a network change by the same amount.
+- Live `bot` and `group` updates parse off the main thread, in order. A bot with 40 messages took about 2 ms to parse
+  the first time on a desktop JVM.
+- A second tap during a screen transition no longer opens a chat twice. A second tap on a back arrow no longer pops the
+  home too and leaves a blank screen.
+- Take control opens the computer of the bot that asked. In a room, or when a helper asked in a 1:1 chat, it used to
+  open this chat's bot's browser instead.
+- Retrying a widget press whose answer never came reuses its send ID, so the workspace takes the press once.
+
 ### Opening a chat right after launch
 
 - Workspace snapshots are parsed and kept off the main thread. A 235 KB snapshot's first parse measured 23.9 ms on a
