@@ -127,6 +127,42 @@ data class WorkspaceState(
     val control: Map<String, bot.dusk.nativeapp.protocol.ComputerControlState> = emptyMap(),
 )
 
+/**
+ * The part of the workspace one chat draws: its bot (or room and members), bots asking for help in its thread, and the
+ * per-thread sets for that thread only. A chat collects this instead of the whole state, so a change to another bot,
+ * room or folder (frequent while the workspace connects or other bots work) doesn't recompose the open conversation.
+ */
+fun WorkspaceState.forChat(botId: String?, roomId: String?): WorkspaceState {
+    val room = roomId?.let { id -> rooms.firstOrNull { it.id == id } }
+    val bot = botId?.let { id -> bots.firstOrNull { it.id == id } }
+    val threadId = bot?.threadId ?: room?.threadId ?: return copy(bots = emptyList(), rooms = emptyList(), sections = emptyList(), control = emptyMap(), steerQueue = emptyMap())
+    val helpers = control.filterValues { it.help?.threadId == threadId }.keys
+    val keep = buildSet { botId?.let(::add); room?.memberIds?.let(::addAll); addAll(helpers) }
+    fun Set<String>.only() = if (threadId in this) setOf(threadId) else emptySet()
+    return copy(
+        bots = bots.filter { it.id in keep },
+        rooms = listOfNotNull(room),
+        sections = emptyList(),
+        working = working.only(),
+        olderLoading = olderLoading.only(),
+        noOlder = noOlder.only(),
+        steerQueue = steerQueue[threadId]?.let { mapOf(threadId to it) }.orEmpty(),
+        control = control.filterKeys { it in keep },
+    )
+}
+
+/**
+ * A fresh copy of a transcript, sharing every message that didn't change with [old]: the whole list when nothing changed.
+ * Keeps `remember(messages)` keys and row parameters identical across a reconnect, so the open chat doesn't rebuild its
+ * timeline or recompose rows that look the same.
+ */
+fun reuseMessages(old: List<Message>?, fresh: List<Message>?): List<Message>? {
+    if (old == null || fresh == null || old === fresh) return fresh
+    if (old.size == fresh.size && old == fresh) return old
+    val byId = old.associateBy { it.id }
+    return fresh.map { f -> byId[f.id]?.takeIf { it == f } ?: f }
+}
+
 data class Notice(
     val title: String,
     val body: String,
@@ -234,6 +270,26 @@ class Workspace(
 
     fun retry() { retryNow.trySend(Unit) }
 
+    /** Whether this place is a dusk Cloud home: asked once per connection, not on every chat open. */
+    suspend fun cloudHome(): Boolean {
+        val c = client ?: return false
+        cloudHomeOf?.takeIf { it.first === c }?.let { return it.second }
+        val answer = runCatching { c.cloudHome() }.getOrNull() ?: return false
+        cloudHomeOf = c to answer
+        return answer
+    }
+    @Volatile private var cloudHomeOf: Pair<WorkspaceClient, Boolean>? = null
+
+    /** The workspace's AI instances, shared by chats opened within [maxAgeMs] on the same connection. */
+    suspend fun instances(maxAgeMs: Long = 60_000): List<bot.dusk.nativeapp.protocol.Instance>? {
+        val c = client ?: return null
+        instancesOf?.takeIf { it.first === c && System.currentTimeMillis() - it.second < maxAgeMs }?.let { return it.third }
+        val answer = runCatching { c.instances() }.getOrNull() ?: return null
+        instancesOf = Triple(c, System.currentTimeMillis(), answer)
+        return answer
+    }
+    @Volatile private var instancesOf: Triple<WorkspaceClient, Long, List<bot.dusk.nativeapp.protocol.Instance>>? = null
+
     /** What the person calls it on this phone; nothing is sent to the workspace. */
     fun renamed(name: String?) { saved = saved.copy(name = name) }
 
@@ -286,6 +342,11 @@ class Workspace(
     /** Shows the conversations kept from last time and queues again what was never sent, before the first connection. */
     private suspend fun restore() {
         val store = store ?: return
+        val span = AsyncTrace("dusk.restore").apply { begin() }
+        try { restoreFrom(store) } finally { span.end() }
+    }
+
+    private suspend fun restoreFrom(store: PlaceStore) {
         runCatching { store.connectionLog() }.getOrNull()?.let { log.restore(ConnectionLog.decode(it)) }
         val kept = runCatching { store.snapshot() }.getOrNull()
         val waiting = runCatching { store.outbox() }.getOrNull()
@@ -508,7 +569,9 @@ class Workspace(
         _streaming.value = emptyMap()
     }
 
-    private fun adopt(connected: Connected) {
+    private fun adopt(connected: Connected) = traced("dusk.adopt") { adoptNow(connected) }
+
+    private fun adoptNow(connected: Connected) {
         client?.transport?.close()
         client = connected.client
         cursor = connected.snapshot.cursor
@@ -541,7 +604,8 @@ class Workspace(
         val fresh = bot.messages ?: return bot.copy(messages = previous.messages)
         val firstFresh = fresh.firstOrNull()?.id ?: return bot
         val kept = older.takeWhile { it.id != firstFresh }.filter { o -> fresh.none { it.id == o.id } && !o.id.startsWith(LOCAL) }
-        return bot.copy(messages = if (fresh.any { f -> older.any { it.id == f.id } }) kept + fresh else fresh, hasMore = if (kept.isNotEmpty()) previous.hasMore else bot.hasMore)
+        val merged = if (fresh.any { f -> older.any { it.id == f.id } }) kept + fresh else fresh
+        return bot.copy(messages = reuseMessages(previous.messages, merged), hasMore = if (kept.isNotEmpty()) previous.hasMore else bot.hasMore)
     }
 
     private suspend fun listenUntilRestart(client: WorkspaceClient) {
@@ -585,7 +649,11 @@ class Workspace(
                 val id = frame.bot.str("id") ?: return@update s
                 val previous = s.bots.firstOrNull { it.id == id }
                 val next = Bot.from(frame.bot, previous) ?: return@update s
-                val fixed = if (previous != null && previous.threadId != next.threadId && frame.bot["messages"] == null) next.copy(messages = null, hasMore = false) else next
+                val fixed = when {
+                    previous != null && previous.threadId != next.threadId && frame.bot["messages"] == null -> next.copy(messages = null, hasMore = false)
+                    previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
+                    else -> next
+                }
                 s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
             }
             is Frame.BotDeleted -> _state.update { s -> s.copy(bots = s.bots.filterNot { it.id == frame.botId }) }
@@ -836,7 +904,7 @@ class Workspace(
             streamGuard.onThreadLoaded(bot.threadId, msgs, isWorking = bot.busy || bot.threadId in _state.value.working)
             _streaming.value = streamGuard.liveSnapshot()
         }
-        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) bot else it }) }
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }) }
     }
 
     fun loadRoom(roomId: String, threadId: String) = act { client ->

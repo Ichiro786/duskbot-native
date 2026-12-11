@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui
 
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import bot.dusk.nativeapp.ui.theme.Backdrop
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import androidx.compose.animation.SharedTransitionLayout
@@ -154,7 +158,8 @@ fun AppRoot(model: AppModel) {
         val budget = remember { bot.dusk.nativeapp.ui.theme.GlassBudget.of(appContext) }
         val nav = rememberNavController()
         CompositionLocalProvider(LocalSnackbar provides snackbar, LocalModel provides model, LocalMenus provides menus, LocalBackdrop provides backdrop, bot.dusk.nativeapp.ui.theme.LocalGlassBudget provides budget) {
-            Surface(Modifier.fillMaxSize().testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
+            // Test tags double as resource ids, so UiAutomator (the Macrobenchmark) can find rows and the transcript.
+            Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
                 Graph(nav, model, settled, start = if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
@@ -164,6 +169,37 @@ fun AppRoot(model: AppModel) {
             }
             Errors(model, snackbar)
             OpenLinks(model, nav)
+            Warmup(model)
+        }
+    }
+}
+
+/**
+ * Work the first chat open would otherwise do on the main thread, done on a background thread instead (ChatWarmup):
+ * after the first frame, every font weight the UI draws is loaded once (each is a variable-font instance, made on first
+ * use), and each time the workspace's chats change the likely-next chats' timelines and reply shapes are built.
+ */
+@Composable
+private fun Warmup(model: AppModel) {
+    val resolver = androidx.compose.ui.platform.LocalFontFamilyResolver.current
+    LaunchedEffect(resolver) {
+        androidx.compose.runtime.withFrameNanos { }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            bot.dusk.nativeapp.ui.theme.DuskType.weights.forEach { (family, weight) ->
+                runCatching { resolver.resolve(family, androidx.compose.ui.text.font.FontWeight(weight)) }
+            }
+        }
+    }
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    LaunchedEffect(workspace) {
+        val ws = workspace ?: return@LaunchedEffect
+        // The first pass runs as soon as the kept chats are shown (a quick tap after launch should find them warm);
+        // later passes wait for the state to settle, and a newer state cancels an older pass.
+        var warmed = false
+        ws.state.filter { it.loaded }.collectLatest { s ->
+            if (warmed) kotlinx.coroutines.delay(120)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { bot.dusk.nativeapp.ui.chat.ChatWarmup.prewarm(s) }
+            warmed = true
         }
     }
 }

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "duskbot-native"
-include(":protocol", ":app")
+include(":protocol", ":app", ":benchmark")

@@ -159,6 +159,8 @@ fun HomeScreen(
         TextButton(onClick = addPlace) { Text("Pair a workspace") }
     }
     val state by ws.state.collectAsStateWithLifecycle()
+    // Startup is fully drawn once the home shows its chats (Macrobenchmark's time to full display).
+    androidx.activity.compose.ReportDrawnWhen { state.loaded }
     val preset = LocalDusk.current.home
     val haze = remember { HazeState() }
     val backdrop = LocalBackdrop.current

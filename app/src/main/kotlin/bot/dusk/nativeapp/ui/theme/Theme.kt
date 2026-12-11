@@ -3,6 +3,7 @@ package bot.dusk.nativeapp.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -152,11 +153,16 @@ fun DuskTheme(appearance: Appearance, content: @Composable () -> Unit) {
     }
     val bubbles = if (skin != null) Bubbles(skin.userBubble, skin.onUserBubble, scheme.surfaceContainer) else bubbles(appearance.chat, scheme, dark, black)
     val (user, onUser, bot) = bubbles
+    // Android's "Remove animations" (animator duration scale 0) counts as reduced motion too: the transforms, halos and
+    // pulses the app draws itself then cut instead of running at zero length.
+    val systemStill = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
     val tokens = DuskTokens(
         theme, appearance.home, appearance.chat, dark, black, user, onUser, bot, scheme.onSurface,
         glassTint, scheme.onSurface.copy(alpha = if (dark) (if (theme == AppTheme.Ink) 0.12f else 0.10f) else (if (theme == AppTheme.Ink) 0.08f else 0.07f)),
         Color.Black.copy(alpha = if (dark) 0.8f else if (theme == AppTheme.Ink) 0.18f else 0.28f),
-        appearance.haptics, appearance.reducedMotion, appearance.hideTools,
+        appearance.haptics, appearance.reducedMotion || systemStill, appearance.hideTools,
     )
 
     val view = LocalView.current
@@ -230,6 +236,10 @@ object DuskType {
     val sans = FontFamily(flex(300), flex(400), flex(500), flex(600), flex(700), flex(800))
     val rounded = FontFamily(flex(400, 100f), flex(500, 100f), flex(600, 100f), flex(700, 100f))
     val mono = FontFamily(Font(R.font.jetbrains_mono, FontWeight.Normal), Font(R.font.jetbrains_mono, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))))
+
+    /** Every family and weight the app draws, for loading them ahead of first use (App.kt Warmup). */
+    val weights: List<Pair<FontFamily, Int>> = listOf(300, 400, 500, 600, 700, 800).map { sans to it } +
+        listOf(400, 500, 600, 700).map { rounded to it } + listOf(400, 500).map { mono to it }
 
     private fun style(size: Int, line: Int, weight: Int, family: FontFamily = sans, tracking: Float = 0f) =
         TextStyle(fontFamily = family, fontSize = size.sp, lineHeight = line.sp, fontWeight = FontWeight(weight), letterSpacing = tracking.sp)

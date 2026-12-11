@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.chat
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import bot.dusk.nativeapp.ui.theme.tint
 import android.Manifest
 import android.content.Context
@@ -934,7 +936,8 @@ private fun MentionChips(bots: List<Bot>, everyone: Boolean, onEveryone: () -> U
  */
 @Composable
 private fun QueuedStrip(workspace: Workspace, botId: String, threadId: String, working: Boolean) {
-    val queue = workspace.state.collectAsStateWithLifecycle().value.steerQueue[threadId].orEmpty()
+    val queue = remember(workspace, threadId) { workspace.state.map { it.steerQueue[threadId].orEmpty() }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(remember(workspace, threadId) { workspace.state.value.steerQueue[threadId].orEmpty() }).value
     val scheme = MaterialTheme.colorScheme
     val haptic = rememberHaptic()
     AnimatedVisibility(queue.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {

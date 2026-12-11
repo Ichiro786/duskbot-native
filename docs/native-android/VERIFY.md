@@ -63,6 +63,12 @@ size pass the release APK was 27,022,656 bytes (four ABIs of ML Kit's `libbarhop
 tables); after it, 13.2 MB. The disk cache stays under 64 MB (`CacheTrim`, run at each start, unit-tested in
 `CacheTrimTest`) and decoded images under 24 MB of memory.
 
+## Measure opening a chat
+
+[PERF.md](PERF.md) has the root-cause report for the stutter when a chat is opened right after launch, the JVM cost
+measurements, and how to run the `:benchmark` Macrobenchmark on a paired phone (`./gradlew :app:installBenchmark`, pair
+it once, then `./gradlew :benchmark:connectedBenchmarkAndroidTest`).
+
 ## What comes next
 
 The rows marked *Not built* or *Partial* in [PARITY.md](PARITY.md) are the remaining work. In the order that
