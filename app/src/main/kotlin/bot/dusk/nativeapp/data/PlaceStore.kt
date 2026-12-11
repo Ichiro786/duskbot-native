@@ -38,13 +38,14 @@ class SealedPlaceStore(context: Context, placeId: String) : PlaceStore {
     private val dir = File(context.noBackupFilesDir, "places/" + Codec.sha256(placeId.toByteArray()).joinToString("") { "%02x".format(it) }.take(32))
     private val lock = Mutex()
 
+    // Parsing and writing out the kept workspace are the biggest single pieces of work at a cold start: off the main thread.
     override suspend fun snapshot(): Snapshot? = read("snapshot.bin")?.let { text ->
-        runCatching { Snapshot.from(WireJson.parseToJsonElement(text).jsonObject) }.getOrNull()
+        withContext(Dispatchers.Default) { traced("dusk.snapshot.parse") { runCatching { Snapshot.from(WireJson.parseToJsonElement(text).jsonObject) }.getOrNull() } }
     }
 
-    override suspend fun saveSnapshot(snapshot: Snapshot) = write("snapshot.bin", snapshot.toJson().toString())
+    override suspend fun saveSnapshot(snapshot: Snapshot) = write("snapshot.bin", withContext(Dispatchers.Default) { snapshot.toJson().toString() })
 
-    override suspend fun outbox(): Outbox = Outbox.decode(read("outbox.bin"))
+    override suspend fun outbox(): Outbox = read("outbox.bin").let { withContext(Dispatchers.Default) { Outbox.decode(it) } }
 
     override suspend fun saveOutbox(outbox: Outbox) = if (outbox.isEmpty) remove("outbox.bin") else write("outbox.bin", outbox.encode())
 

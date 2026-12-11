@@ -54,6 +54,19 @@ android {
             ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        /**
+         * What the Macrobenchmark (`:benchmark`) measures: release code (R8, not debuggable, baseline profile applied),
+         * signed with the public debug key so it installs, under its own id so it never replaces the app in use.
+         * Debuggable builds run interpreted and JIT-only, so their frame timings aren't representative.
+         */
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".benchmark"
+            versionNameSuffix = "-benchmark"
+            matchingFallbacks += listOf("release")
+            ndk { abiFilters += setOf("x86_64") }
+        }
     }
 
     compileOptions {
@@ -87,6 +100,8 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // -Pchatcost prints ChatOpenCostTest's timings (see that test).
+        unitTests.all { if (project.hasProperty("chatcost")) it.systemProperty("chatcost", "1") }
         animationsDisabled = true
     }
 }

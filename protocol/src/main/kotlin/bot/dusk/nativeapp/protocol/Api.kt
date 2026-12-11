@@ -217,7 +217,8 @@ class WorkspaceClient(val transport: Transport) {
     private suspend fun obj(method: String, path: String, body: JsonElement? = null): JsonObject =
         request(method, path, body) as? JsonObject ?: JsonObject(emptyMap())
 
-    suspend fun snapshot(messages: Int = 40): Snapshot = Snapshot.from(obj("GET", "/api/bots?messages=$messages"))
+    /** Builds the models off the main thread: a busy workspace is hundreds of KB, and this lands while a chat opens. */
+    suspend fun snapshot(messages: Int = 40): Snapshot = obj("GET", "/api/bots?messages=$messages").let { o -> withContext(Dispatchers.Default) { Snapshot.from(o) } }
 
     /**
      * Someone is using the home now: through a Cloud's edge this credentialed POST is what
@@ -549,7 +550,7 @@ class WorkspaceClient(val transport: Transport) {
         obj("POST", "/api/bots/$botId/tasks", buildJsonObject { put("greet", true) }).obj("bot")?.let { Bot.from(it) }
 
     suspend fun switchTask(botId: String, threadId: String, messages: Int = 40): Bot? =
-        obj("POST", "/api/bots/$botId/tasks/${enc(threadId)}?messages=$messages", JsonObject(emptyMap())).obj("bot")?.let { Bot.from(it) }
+        obj("POST", "/api/bots/$botId/tasks/${enc(threadId)}?messages=$messages", JsonObject(emptyMap())).obj("bot")?.let { withContext(Dispatchers.Default) { Bot.from(it) } }
 
     suspend fun renameTask(botId: String, threadId: String, title: String) {
         request("PATCH", "/api/bots/$botId/tasks/${enc(threadId)}", buildJsonObject { put("title", title) })
@@ -561,7 +562,7 @@ class WorkspaceClient(val transport: Transport) {
 
     suspend fun older(threadId: String, before: String?, limit: Int = 40): OlderPage {
         val o = obj("GET", "/api/threads/${enc(threadId)}/messages?limit=$limit" + (before?.let { "&before=${enc(it)}" } ?: ""))
-        return OlderPage(o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }.orEmpty(), o.bool("hasMore") == true)
+        return withContext(Dispatchers.Default) { OlderPage(o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }.orEmpty(), o.bool("hasMore") == true) }
     }
 
     /**

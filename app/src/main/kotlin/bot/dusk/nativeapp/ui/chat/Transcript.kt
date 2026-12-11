@@ -239,7 +239,7 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, curs
     // While a reply streams, only its settled head is promoted to generative components; the open tail stays plain
     // markdown, so a component whose payload is still partial never flickers between shapes.
     val gens = if (!cursor) {
-        remember(text) { GenUi.shape(Markdown.blocks(text)) }
+        remember(text) { ChatWarmup.shape(text) }
     } else {
         val cut = Markdown.settled(text)
         val settledText = text.substring(0, cut)

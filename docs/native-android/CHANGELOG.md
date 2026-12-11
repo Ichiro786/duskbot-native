@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Opening a chat right after launch
+
+- Workspace snapshots are parsed and kept off the main thread. A 235 KB snapshot's first parse measured 23.9 ms on a
+  desktop JVM, and it used to run on Main during launch, often while the chat transform played.
+- A chat's timeline and its visible replies' markdown and GenUI shapes are prepared in the background after the first
+  frame, and kept in bounded caches, so opening (and reopening) a chat no longer builds them in its first frame.
+- An open chat follows only its own bot, room and thread, so other bots' activity and connect progress no longer
+  recompose it. A reconnect keeps unchanged messages as they were.
+- Opening a chat no longer re-requests the cloud home and instances.
+- Fonts are loaded in the background after the first frame instead of on first use.
+- Android's Remove animations setting turns on the app's reduced motion.
+- A Macrobenchmark module (`:benchmark`) and a profileable `benchmark` build measure launch → open chat on a phone. Trace
+  sections: `dusk.chat.open`, `dusk.restore`, `dusk.snapshot.parse`, `dusk.adopt`. See [PERF.md](PERF.md). No phone
+  measurements yet.
+
 ### Fixes, size and connectors
 
 - Widget presses reach the agent: values are scoped to the pressed control's form and typed (checkboxes as booleans),

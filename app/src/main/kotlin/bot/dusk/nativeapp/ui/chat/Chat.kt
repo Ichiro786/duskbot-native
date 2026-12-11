@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.data.forChat
+import bot.dusk.nativeapp.data.AsyncTrace
 import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.recede
@@ -197,7 +199,9 @@ fun ChatScreen(
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
-    val state by ws.state.collectAsStateWithLifecycle()
+    // Only this chat's slice: other bots' changes (frequent while the workspace connects) don't recompose it.
+    val slice = remember(ws, botId, roomId) { ws.state.map { it.forChat(botId, roomId) }.distinctUntilChanged() }
+    val state by slice.collectAsStateWithLifecycle(remember(ws, botId, roomId) { ws.state.value.forChat(botId, roomId) })
     val bot = botId?.let { id -> state.bots.firstOrNull { it.id == id } }
     val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
     if (bot == null && room == null) {
@@ -209,6 +213,10 @@ fun ChatScreen(
     }
     val threadId = bot?.threadId ?: room!!.threadId
     val messages = bot?.messages ?: room?.messages
+    // `dusk.chat.open`: from this screen's first composition to the first frame that draws its transcript.
+    val opening = remember { AsyncTrace("dusk.chat.open").apply { begin() } }
+    if (messages != null) LaunchedEffect(opening) { androidx.compose.runtime.withFrameNanos { }; opening.end() }
+    androidx.compose.runtime.DisposableEffect(opening) { onDispose { opening.end() } }
     val online = state.link is Link.Online
     val composer = remember(threadId) { ComposerState() }
 
@@ -279,7 +287,7 @@ private fun Conversation(
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
     val clean = LocalDusk.current.hideTools
     // Clean mode drops the tool steps between messages; a running turn still shows its live bubble and thinking.
-    val entries = remember(messages, clean) { timeline(messages.orEmpty()).let { all -> if (clean) all.filterNot { it is Entry.Steps } else all }.asReversed() }
+    val entries = remember(messages, clean) { (messages?.let(ChatWarmup::timeline) ?: emptyList()).let { all -> if (clean) all.filterNot { it is Entry.Steps } else all }.asReversed() }
     // Each turn's digest shows under the last reply of that turn.
     val digestAt = remember(messages) {
         val all = messages.orEmpty()
@@ -336,9 +344,9 @@ private fun Conversation(
     var findIndex by remember { mutableIntStateOf(0) }
     val findMatches = remember(messages, findQuery) { ChatSearch.findMatches(messages.orEmpty(), findQuery) }
     val unreadDividerId = remember(messages, bot?.raw) { ChatSearch.unreadDividerId(messages.orEmpty(), bot?.raw?.str("lastReadMessageId")) }
-    val cloudHome by produceState(false, ws.client) { value = runCatching { ws.client?.cloudHome() == true }.getOrDefault(false) }
+    val cloudHome by produceState(false, ws.client) { value = ws.cloudHome() }
     val instances by produceState<List<Instance>?>(null, ws.client, bot?.model?.instanceId) {
-        value = if (bot != null) runCatching { ws.client?.instances() }.getOrNull() else null
+        value = if (bot != null) ws.instances() else null
     }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
         { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
