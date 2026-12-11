@@ -156,6 +156,7 @@ fun AppearanceScreen(model: AppModel, onBack: () -> Unit) {
         SectionLabel("Feel")
         SettingRow("Haptics", "A light tap on sends and choices", trailing = { Switch(a.haptics, { v -> scope.launch { s.setHaptics(v) } }) })
         SettingRow("Reduce motion", "Shorter transitions and still indicators", trailing = { Switch(a.reducedMotion, { v -> scope.launch { s.setReducedMotion(v) } }) })
+        SettingRow("Clean mode", "Hide tool steps between messages", trailing = { Switch(a.hideTools, { v -> scope.launch { s.setHideTools(v) } }, Modifier.testTag("appearance.cleanMode")) })
         Spacer(Modifier.height(32.dp))
     }
 }

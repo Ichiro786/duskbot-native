@@ -69,17 +69,11 @@ class MainActivity : ComponentActivity() {
                     val avatar = if (notice.botBody != null || notice.botColor != null) {
                         runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
                     } else null
-                    val built = NotificationCompat.Builder(this@MainActivity, DuskApp.CHANNEL_MESSAGES)
-                        .setSmallIcon(R.drawable.ic_notification)
-                        .setContentTitle(notice.title)
-                        .setContentText(notice.body)
-                        .setStyle(NotificationCompat.BigTextStyle().bigText(notice.body))
-                        .setPriority(NotificationCompat.PRIORITY_HIGH)
-                        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
+                    if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
+                    val built = bot.dusk.nativeapp.data.Push.messaging(this@MainActivity, layout, avatar)
                         .setGroup(NotificationRoute.stackKey(notice.botId, notice.roomId))
-                        .apply { if (avatar != null) setLargeIcon(avatar) }
                         .setContentIntent(open)
-                        .setAutoCancel(true)
                         .build()
                     bot.dusk.nativeapp.data.Push.notify(this@MainActivity, notice.threadId, notice.hashCode(), built)
                 }

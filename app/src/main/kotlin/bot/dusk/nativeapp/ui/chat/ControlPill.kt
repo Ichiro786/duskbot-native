@@ -1,0 +1,63 @@
+package bot.dusk.nativeapp.ui.chat
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardReturn
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import bot.dusk.nativeapp.protocol.ComputerControlState
+import bot.dusk.nativeapp.protocol.helpLine
+
+/**
+ * Under the bot's ask for help (a sign-in, 2FA, a human check): a pill to take control of its screen, and once the
+ * person holds it, a pill to hand it back so the bot carries on.
+ */
+@Composable
+fun ControlPill(botName: String, control: ComputerControlState, enabled: Boolean, onTake: () -> Unit, onHandBack: () -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("control.pill")) {
+        AnimatedContent(control.held, transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.9f)) togetherWith fadeOut() }, label = "control") { held ->
+            Column {
+                if (!held) Text(
+                    helpLine(botName, control.help, control.helpReason), style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+                )
+                Row(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(if (held) scheme.secondaryContainer else scheme.primary)
+                        .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (held) "Hand back" else "Take control") { if (held) onHandBack() else onTake() }
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                        .testTag(if (held) "control.handBack" else "control.take"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val ink = if (held) scheme.onSecondaryContainer else scheme.onPrimary
+                    Icon(if (held) Icons.Rounded.KeyboardReturn else Icons.Rounded.TouchApp, null, Modifier.size(18.dp), tint = ink)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (held) "Hand back to $botName" else "Take control", style = MaterialTheme.typography.labelLarge, color = ink)
+                }
+            }
+        }
+    }
+}

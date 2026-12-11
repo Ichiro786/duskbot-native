@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.profile
 
+import bot.dusk.nativeapp.ui.theme.tint
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -117,23 +118,6 @@ private val APPROVAL = listOf("ask" to "Ask", "auto" to "Auto", "full" to "Full 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ColorChoices(selected: String?, onPick: (String) -> Unit) {
-    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BotColors.choices.forEach { name ->
-            val chosen = name == selected
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(BotColors.of(name))
-                    .border(if (chosen) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                    .clickable(role = Role.RadioButton) { onPick(name) }
-                    .semantics { contentDescription = name; this.selected = chosen },
-                contentAlignment = Alignment.Center,
-            ) { if (chosen) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.surface) }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 fun BodyChoices(selected: String?, color: String?, onPick: (String) -> Unit) {
     val current = Avatars.body(selected)
     FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,7 +152,7 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
     val haptic = rememberHaptic()
     fun patch(build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) { haptic(Haptic.CONFIRM); ws.patchBot(bot.id, buildJsonObject(build)) }
 
-    val tint = BotColors.of(bot.color)
+    val tint = BotColors.of(bot.tint)
     val scheme = MaterialTheme.colorScheme
     val dark = LocalDusk.current.dark
     val wash = if (dark) mix(tint, scheme.background, 0.26f) else mix(tint, Color.White, 0.30f)
@@ -228,10 +212,13 @@ fun ProfileScreen(model: AppModel, botId: String, onBack: () -> Unit, openRoutin
         AgentRow("Routines", "Scheduled and repeating work", Icons.Rounded.Schedule, "agent.row.routines", openRoutines)
 
         SectionLabel("Colour")
-        ColorChoices(bot.color) { patch { put("color", it) } }
+        ColorChoices(bot.color, bot.id) { patch { put("color", it) } }
 
         SectionLabel("Look")
-        BodyChoices(bot.body, bot.color) { patch { put("mascotBody", it) } }
+        BodyChoices(bot.body, bot.tint) { patch { put("mascotBody", it) } }
+
+        SectionLabel("Notifications on this phone")
+        NotifyRuleChoices(bot.id)
 
         SectionLabel("Approvals")
         val mode = bot.approvalMode ?: "full"
@@ -490,5 +477,32 @@ fun CreateBotScreen(model: AppModel, onBack: () -> Unit, created: (String) -> Un
             if (busy) LoadingIndicator(Modifier.size(20.dp)) else Text("Create ${name.trim().ifBlank { "bot" }}")
         }
         Spacer(Modifier.height(32.dp))
+    }
+}
+
+
+/** All, only @mentions and asks, or muted: this phone's notification rule for one bot. */
+@Composable
+private fun NotifyRuleChoices(botId: String) {
+    val rule = bot.dusk.nativeapp.data.NoticeRules[botId]
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("notify.rules"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        bot.dusk.nativeapp.data.NotifyRule.entries.forEach { choice ->
+            val chosen = choice == rule
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                    .background(if (chosen) scheme.secondaryContainer else scheme.surfaceContainer)
+                    .clickable(role = Role.RadioButton) { bot.dusk.nativeapp.data.NoticeRules.set(botId, choice) }
+                    .semantics { this.selected = chosen }
+                    .padding(vertical = 12.dp, horizontal = 8.dp).testTag("notify.${choice.name}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    when (choice) { bot.dusk.nativeapp.data.NotifyRule.All -> "All"; bot.dusk.nativeapp.data.NotifyRule.Mentions -> "@mentions"; bot.dusk.nativeapp.data.NotifyRule.Muted -> "Muted" },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (chosen) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }

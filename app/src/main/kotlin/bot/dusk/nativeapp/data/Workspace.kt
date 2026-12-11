@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp.data
 
+import bot.dusk.nativeapp.protocol.handBackComputer
+
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.CardReply
 import bot.dusk.nativeapp.protocol.CardSeal
@@ -120,6 +123,8 @@ data class WorkspaceState(
     val noOlder: Set<String> = emptySet(),
     /** Messages waiting for a bot's running turn, by thread (the server's steer queue). */
     val steerQueue: Map<String, List<QueuedItem>> = emptyMap(),
+    /** Each bot computer's control and the bot's plea for help, by bot id (computer-control frames). */
+    val control: Map<String, bot.dusk.nativeapp.protocol.ComputerControlState> = emptyMap(),
 )
 
 data class Notice(
@@ -132,6 +137,8 @@ data class Notice(
     val botColor: String? = null,
     val botBody: String? = null,
     val avatarUrl: String? = null,
+    val botName: String? = null,
+    val roomName: String? = null,
 )
 
 /**
@@ -569,7 +576,7 @@ class Workspace(
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
                     val nextRooms = snapshot.rooms
                     resetLiveFromSnapshot(nextBots, nextRooms)
-                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, working = emptySet()).withQueued() }
+                    _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control, working = emptySet()).withQueued() }
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -615,13 +622,16 @@ class Workspace(
                     roomId = roomId,
                     threadId = n.str("threadId"),
                     kind = n.str("kind"),
-                    botColor = bot?.color,
+                    botColor = bot?.tint,
                     botBody = bot?.body,
                     avatarUrl = n.str("avatarUrl") ?: bot?.avatarUrl,
+                    botName = n.str("botName") ?: bot?.name,
+                    roomName = roomId?.let { id -> _state.value.rooms.firstOrNull { it.id == id }?.name },
                 ))
             }
             is Frame.PowerOff -> poweredOff = true
             is Frame.Queued -> _state.update { it.copy(steerQueue = frame.queues) }
+            is Frame.ComputerControl -> _state.update { it.copy(control = it.control + (frame.botId to frame.state)) }
             is Frame.Other -> Unit
         }
     }
@@ -836,6 +846,17 @@ class Workspace(
         _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }) }
     }
 
+    /** Branches into a fresh conversation with [botId]; answers its thread, or null when the workspace refused. */
+    suspend fun branch(botId: String): String? {
+        val client = client ?: return null
+        val bot = runCatching { client.newTask(botId) }.getOrNull() ?: return null
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) bot else it }) }
+        return bot.threadId
+    }
+
+    /** Gives the bot its computer back after the person helped (sign-in, 2FA, a check). */
+    fun handBackComputer(botId: String) = act { client -> client.handBackComputer(botId) }
+
     fun newTask(botId: String) = act { client ->
         val bot = client.newTask(botId) ?: return@act
         _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) bot else it }) }
@@ -911,7 +932,7 @@ class Workspace(
             val snapshot = c.snapshot()
             val previous = _state.value.bots.associateBy { it.id }
             val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
-            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections, steerQueue = snapshot.queued).withQueued() }
+            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control).withQueued() }
             true
         } catch (e: Exception) {
             if (e is CancellationException) throw e

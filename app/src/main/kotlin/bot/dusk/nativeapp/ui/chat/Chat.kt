@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.recede
 import bot.dusk.nativeapp.ui.common.chatBounds
@@ -159,6 +160,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.CompositionLocalProvider
+import bot.dusk.nativeapp.ui.rooms.BulletinBar
+import bot.dusk.nativeapp.ui.rooms.PinsDrawer
+import bot.dusk.nativeapp.ui.rooms.RoomLiveStrip
+import bot.dusk.nativeapp.ui.rooms.pinAuthor
+import bot.dusk.nativeapp.protocol.bulletin
+import bot.dusk.nativeapp.protocol.speakers
+import bot.dusk.nativeapp.protocol.waits
+import bot.dusk.nativeapp.protocol.held
+import bot.dusk.nativeapp.protocol.responder
+import bot.dusk.nativeapp.protocol.direct
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -182,6 +193,7 @@ fun ChatScreen(
     openDesktop: () -> Unit = {},
     openCall: (String?) -> Unit = {},
     openProviders: () -> Unit = {},
+    openBotChat: (String) -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -225,7 +237,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders, openBotChat)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -248,6 +260,7 @@ private fun Conversation(
     openDesktop: () -> Unit,
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
+    openBotChat: (String) -> Unit,
 ) {
     val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
     val haze = remember { HazeState() }
@@ -263,7 +276,9 @@ private fun Conversation(
     val online = state.link is Link.Online
     val working = threadId in state.working || bot?.busy == true
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
-    val entries = remember(messages) { timeline(messages.orEmpty()).asReversed() }
+    val clean = LocalDusk.current.hideTools
+    // Clean mode drops the tool steps between messages; a running turn still shows its live bubble and thinking.
+    val entries = remember(messages, clean) { timeline(messages.orEmpty()).let { all -> if (clean) all.filterNot { it is Entry.Steps } else all }.asReversed() }
     // Each turn's digest shows under the last reply of that turn.
     val digestAt = remember(messages) {
         val all = messages.orEmpty()
@@ -276,7 +291,7 @@ private fun Conversation(
     val loadingOlder = threadId in state.olderLoading
     val showLive = hasLiveText || working
     val speakers = remember(state.bots, members) {
-        state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.color) }
+        state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.tint) }
     }
 
     var composerHeight by remember { mutableIntStateOf(0) }
@@ -307,6 +322,8 @@ private fun Conversation(
     val roomId = if (bot == null) roomIdOf(state, threadId) else null
     val pinnedId = bot?.pinnedMessageId ?: state.rooms.firstOrNull { it.id == roomId }?.pinnedMessageId
     val pinned = pinnedId?.let { id -> messages?.firstOrNull { it.id == id } }
+    val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
+    var pinsOpen by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var tasksOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
@@ -388,13 +405,17 @@ private fun Conversation(
             ) {
                 if (showLive) item(key = "live") {
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
-                    LiveBubble(live, bot?.body, bot?.color, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
+                    LiveBubble(live, bot?.body, bot?.tint, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
                 if (bot != null && working) item(key = "thinking") {
                     val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
                     thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
                 }
                 val latestReply = if (showLive) null else latestReply(entries)
+                // The bot that asked for help on its computer here, and the message its pill sits under.
+                val helpEntry = state.control.entries.firstOrNull { it.value.help?.threadId == threadId && (it.value.needsYou || it.value.held) }?.toPair()
+                    ?: bot?.let { b -> state.control[b.id]?.takeIf { it.needsYou || it.held }?.let { b.id to it } }
+                val helpAnchor = helpEntry?.second?.help?.messageId?.takeIf { id -> messages?.any { it.id == id } == true } ?: latestReply?.id
                 items(entries, key = { it.key }) { entry ->
                     val message = entry.first
                     val isNew = remember(entry.key) { message.id in arrived && played.add(entry.key) }
@@ -457,6 +478,22 @@ private fun Conversation(
                         ) }
                     }
                     digestAt[message.id]?.let { DigestLine(it) }
+                    if (helpEntry != null && message.id == helpAnchor) {
+                        val (helpBotId, control) = helpEntry
+                        val helpBot = state.bots.firstOrNull { it.id == helpBotId }
+                        ControlPill(
+                            helpBot?.name ?: "The bot", control, enabled = online,
+                            onTake = {
+                                haptic(Haptic.CONFIRM)
+                                when {
+                                    bot == null -> openBotChat(helpBotId)
+                                    control.help?.inBrowser != false && bot.hasBrowser -> openBrowser(threadId, null)
+                                    else -> openDesktop()
+                                }
+                            },
+                            onHandBack = { haptic(Haptic.CONFIRM); ws.handBackComputer(helpBotId) },
+                        )
+                    }
                     AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
                         ReplyActions(
                             message, reader,
@@ -464,6 +501,10 @@ private fun Conversation(
                             onShare = { shareText(context, splitAttachments(message.text).text) },
                             onMore = { held = message to boundsOf(places[message.id]) },
                         )
+                    }
+                    if (message == latestReply && !message.isUser && message.card == null && message.widget == null && online) {
+                        val chips = remember(message.id, message.text) { GenUi.chips(Markdown.blocks(splitAttachments(message.text).text)) }
+                        ReplyChips(chips, onSend = { reply -> haptic(Haptic.CONFIRM); ws.send(bot?.id, roomId, threadId, reply) })
                     }
                     }
                 }
@@ -490,6 +531,7 @@ private fun Conversation(
                     onUnpin = if (online) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
                 )
             }
+            room?.let { BulletinBar(it.id, it.bulletin) }
         }
 
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
@@ -530,6 +572,12 @@ private fun Conversation(
                 }
             }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
+            room?.let { r ->
+                RoomLiveStrip(
+                    speakers = r.speakers, waits = r.waits, members = memberBots, responder = r.responder, held = r.held,
+                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); ws.act { it.patchRoom(r.id, responder = next) } } else null,
+                )
+            }
             SlashCommandPopup(
                 composer = composer,
                 onCommand = { name ->
@@ -579,6 +627,15 @@ private fun Conversation(
                     Act.DeleteDown -> deleting = message
                     Act.Pin -> { ws.pin(bot?.id, roomId, threadId, message.id); scope.launch { snackbar.showSnackbar("Pinned") } }
                     Act.Unpin -> ws.pin(bot?.id, roomId, threadId, null)
+                    Act.Branch -> {
+                        val target = bot?.id ?: message.from ?: composer.replyTo?.from
+                        if (target != null) scope.launch {
+                            val thread = ws.branch(target)
+                            if (thread == null) { snackbar.showSnackbar("Couldn't start a new chat"); return@launch }
+                            model.settings.saveDraft(thread, branchQuote(split.text))
+                            if (bot == null) openBotChat(target) else snackbar.showSnackbar("New chat started with the quote ready to send")
+                        }
+                    }
                     Act.Report -> {
                         val (to, subject, body) = reportMail(message, split.text)
                         val uri = Uri.parse("mailto:$to?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}")
@@ -621,7 +678,12 @@ private fun Conversation(
         if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) })
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
         if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false }, settings = model.settings, onManageProviders = openProviders)
-        val room = if (bot == null) state.rooms.firstOrNull { it.threadId == threadId } else null
+        PinsDrawer(
+            open = pinsOpen, onOpen = { haptic(Haptic.TAP); pinsOpen = true }, onClose = { pinsOpen = false },
+            pinned = pinned, pinnedAuthor = pinAuthor(pinned, memberNameMap, bot?.name), bulletin = room?.bulletin.orEmpty(),
+            onJump = { id -> focus = id to (focus?.second ?: 0) + 1 },
+            onUnpin = if (online && pinnedId != null) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
+        )
         if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
     }
     }

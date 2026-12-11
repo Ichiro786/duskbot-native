@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.avatar.Mood
 import androidx.compose.runtime.derivedStateOf
 import bot.dusk.nativeapp.ui.theme.motion
@@ -328,7 +329,7 @@ fun ChatBar(
 
 @Composable
 private fun RoundFace(bot: Bot, state: WorkspaceState, listening: () -> Boolean) {
-    val tint = BotColors.of(bot.color)
+    val tint = BotColors.of(bot.tint)
     val ground = if (LocalDusk.current.dark) mix(tint, MaterialTheme.colorScheme.surface, 0.28f) else mix(tint, Color.White, 0.16f)
     Box(Modifier.size(44.dp).background(ground, CircleShape), contentAlignment = Alignment.Center) {
         val typing by remember(listening) { derivedStateOf(listening) }

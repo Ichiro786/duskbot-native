@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.home
 
+import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
 import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.compose.animation.animateColorAsState
@@ -204,7 +205,7 @@ private fun PinnedCookie(bot: Bot, state: WorkspaceState, onClick: () -> Unit) {
     val haptic = rememberHaptic()
     val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
-    val tint = BotColors.of(bot.color)
+    val tint = BotColors.of(bot.tint)
     val ground = if (dusk.dark) mix(tint, scheme.surface, 0.30f) else mix(tint, Color.White, 0.20f)
     var menu by remember { mutableStateOf(false) }
     val press = remember { MutableInteractionSource() }
@@ -250,7 +251,7 @@ private fun PinnedRoomCookie(room: Room, state: WorkspaceState, onClick: () -> U
     ) {
         Box(Modifier.size(68.dp)) {
             Box(Modifier.size(68.dp).clip(Cookie9).background(scheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                RoomAvatar(members, 42.dp)
+                RoomAvatar(members, 42.dp, working = room.working)
             }
             val ring = scheme.surfaceContainer
             when {
@@ -350,7 +351,7 @@ private fun androidx.compose.foundation.layout.RowScope.BotRowBody(bot: Bot, sta
     val scheme = MaterialTheme.colorScheme
     val mood = bot.mood(state)
     val unread = bot.unreadChats()
-    RoundSprite(bot.body, bot.color, 46, mood)
+    RoundSprite(bot.body, bot.tint, 46, mood)
     Spacer(Modifier.width(14.dp))
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -386,7 +387,7 @@ private fun androidx.compose.foundation.layout.RowScope.BotRowBody(bot: Bot, sta
 private fun androidx.compose.foundation.layout.RowScope.RoomRowBody(room: Room, state: WorkspaceState) {
     val scheme = MaterialTheme.colorScheme
     val members = room.memberIds.mapNotNull { id -> state.bots.firstOrNull { it.id == id } }
-    RoomAvatar(members, 46.dp)
+    RoomAvatar(members, 46.dp, working = room.working)
     Spacer(Modifier.width(14.dp))
     Column(Modifier.weight(1f)) {
         val at = room.messages?.lastOrNull { !it.hidden }?.at ?: room.createdAt

@@ -34,6 +34,8 @@ data class Appearance(
     val textScale: Float = 1f,
     val haptics: Boolean = true,
     val reducedMotion: Boolean = false,
+    /** Clean mode: tool steps between messages are hidden, leaving only what was said. */
+    val hideTools: Boolean = false,
 )
 
 
@@ -64,6 +66,7 @@ private object K {
     val textScale = floatPreferencesKey("appearance.textScale")
     val haptics = booleanPreferencesKey("appearance.haptics")
     val reducedMotion = booleanPreferencesKey("appearance.reducedMotion")
+    val hideTools = booleanPreferencesKey("appearance.hideTools")
     val notifyAsked = booleanPreferencesKey("notifications.asked")
     fun draft(thread: String) = stringPreferencesKey("draft.$thread")
     fun wakeOnOpen(placeId: String) = booleanPreferencesKey("wake.open.$placeId")
@@ -101,6 +104,7 @@ internal fun readAppearance(p: Preferences): Appearance {
         textScale = p[K.textScale] ?: defaults.textScale,
         haptics = p[K.haptics] ?: defaults.haptics,
         reducedMotion = p[K.reducedMotion] ?: defaults.reducedMotion,
+        hideTools = p[K.hideTools] ?: defaults.hideTools,
     )
 }
 
@@ -117,6 +121,7 @@ class Settings(private val context: Context) {
     suspend fun setTextScale(value: Float) = context.store.edit { it[K.textScale] = value }
     suspend fun setHaptics(value: Boolean) = context.store.edit { it[K.haptics] = value }
     suspend fun setReducedMotion(value: Boolean) = context.store.edit { it[K.reducedMotion] = value }
+    suspend fun setHideTools(value: Boolean) = context.store.edit { it[K.hideTools] = value }
 
     suspend fun notificationsAsked(): Boolean = context.store.data.first()[K.notifyAsked] == true
     suspend fun markNotificationsAsked() = context.store.edit { it[K.notifyAsked] = true }

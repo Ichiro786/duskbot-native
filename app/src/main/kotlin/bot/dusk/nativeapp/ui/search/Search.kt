@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.search
 
+import bot.dusk.nativeapp.ui.theme.tint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,7 +158,7 @@ fun SearchScreen(
                         Modifier.fillMaxWidth().clickable { openBot(bot.id) }.padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BotAvatar(bot.name, bot.body, bot.color, 38.dp)
+                        BotAvatar(bot.name, bot.body, bot.tint, 38.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(bot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -173,7 +174,7 @@ fun SearchScreen(
                         Modifier.fillMaxWidth().clickable { openBot(bot.id) }.padding(horizontal = 20.dp, vertical = 10.dp).testTag("search.bot.${bot.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BotAvatar(bot.name, bot.body, bot.color, 38.dp)
+                        BotAvatar(bot.name, bot.body, bot.tint, 38.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(highlightSearchMatch(bot.name, query, highlight), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -213,7 +214,7 @@ fun SearchScreen(
                                 Modifier.fillMaxWidth().clickable { open(hit) }.padding(horizontal = 20.dp, vertical = 12.dp).testTag("search.hit"),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                if (bot != null) BotAvatar(bot.name, bot.body, bot.color, 40.dp)
+                                if (bot != null) BotAvatar(bot.name, bot.body, bot.tint, 40.dp)
                                 else Icon(Icons.Rounded.Forum, null, Modifier.padding(8.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.width(14.dp))
                                 Column(Modifier.weight(1f)) {

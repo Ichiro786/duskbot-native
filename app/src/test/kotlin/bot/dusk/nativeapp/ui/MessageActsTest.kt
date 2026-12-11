@@ -19,7 +19,7 @@ class MessageActsTest {
 
     @Test fun aBotsLastReplyOffersEverything() {
         val acts = actsFor(message("b2", "bot"), "hi", botChat = true, lastBotText = "b2", busy = false, pinnedId = null, online = true)
-        assertEquals(listOf(Act.Reply, Act.Copy, Act.Select, Act.Share, Act.ReadAloud, Act.Regenerate, Act.DeleteDown, Act.Pin, Act.Report), acts)
+        assertEquals(listOf(Act.Reply, Act.Copy, Act.Select, Act.Share, Act.ReadAloud, Act.Regenerate, Act.DeleteDown, Act.Pin, Act.Branch, Act.Report), acts)
     }
 
     @Test fun onlyTheLastReplyRegeneratesAndNotWhileWorking() {
@@ -29,9 +29,11 @@ class MessageActsTest {
 
     @Test fun yourMessagesEditAndRoomsNeitherEditNorTruncate() {
         val mine = actsFor(message("u1", "user"), "hi", true, null, false, "u1", true)
-        assertEquals(listOf(Act.Reply, Act.Copy, Act.Select, Act.Share, Act.Edit, Act.DeleteDown, Act.Unpin), mine)
+        assertEquals(listOf(Act.Reply, Act.Copy, Act.Select, Act.Share, Act.Edit, Act.DeleteDown, Act.Unpin, Act.Branch), mine)
         val room = actsFor(message("u1", "user"), "hi", false, null, false, null, true)
         assertTrue(Act.Edit !in room && Act.DeleteDown !in room && Act.Pin in room)
+        // In a room only a member's message branches (into a chat with that bot); the person's own does not.
+        assertTrue(Act.Branch !in room)
     }
 
     @Test fun offlineAndUnsentMessagesOnlyCopy() {

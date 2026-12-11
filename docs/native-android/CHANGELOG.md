@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Generative UI, rooms, notifications and control
+
+- Replies draw native components from their own shapes: task lists as a status timeline, option tables as a comparison
+  card, "**Label:** value" lists as a facts card, diffs as a collapsible preview, long code folded, and a closing offer
+  as tap-to-send reply chips. A streaming reply's open tail stays markdown until it settles.
+- Bot colour is a grid: the workspace's 13 colours (chrome is new), tonal palettes and a custom HSV wheel with hex. A
+  colour beyond the 13 is this phone's tint; the workspace keeps the nearest name.
+- Rooms show who is replying and who waits, with an animated halo; All at once / One at a time sets who answers; the
+  room brief folds into a bar; a right-edge drawer holds the pinned message; `@everyone` and `/everyone` address every
+  member; Home avatars pulse while their room or bot works.
+- Hold a message → Branch into new chat starts a conversation with that bot, the message quoted and ready.
+- Notifications read as conversations: the bot is the sender, the room the title, and the preview loses its markdown.
+  Each bot's profile sets this phone's notifications for it: all, @mentions and asks, or muted.
+- When a bot asks for help on its computer (a sign-in, 2FA, a check), a pill under its message offers Take control,
+  then Hand back. The desktop viewer clicks where the screen is tapped.
+- Appearance → Clean mode hides tool steps between messages.
+- A search hit in a room opens the room at that message.
+- Not built, because the workspace has nothing to back them: in-room polls, a strict turn-taking mode, emoji
+  reactions beyond the six the workspace accepts, several pins per conversation.
+
 ### Home and folders
 
 - Folders can be reordered by dragging (hold a folder → Reorder folders). The order is kept per workspace on the phone

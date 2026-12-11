@@ -8,6 +8,8 @@ import android.os.Build
 class DuskApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        bot.dusk.nativeapp.ui.theme.BotTints.load(this)
+        bot.dusk.nativeapp.data.NoticeRules.load(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
