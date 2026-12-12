@@ -23,7 +23,7 @@ adb shell settings put secure show_ime_with_hard_keyboard 1
 ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
 ```
 
-The back test dispatches predictive progress, cancel and commit through the activity. It checks the foreground destination and chat semantics. On a gesture-navigation phone, also inspect the pixels.
+The back test dispatches predictive progress, cancel and commit through the activity. It checks the foreground destination, chat semantics and Back after a notification-style link. Compare before, cancelled and returned screenshots in the emulator results when the runner provides additional test output. On a gesture-navigation phone, also inspect the pixels.
 
 - Open both a pinned tile and a row. Cancel a slow edge swipe, then commit. Repeat immediately during opening and with rapid back taps. Confirm one return, the approved shrink and no translucent chat over Your bots.
 - Interrupt the gesture or settle by leaving the app. Reopen via Recents and launcher. Check cancellation keeps chat, a committed pop keeps Home, and the next open and close work. Repeat after a cold notification link and with Restore last chat.

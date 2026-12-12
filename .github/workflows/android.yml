@@ -130,4 +130,6 @@ jobs:
         if: always()
         with:
           name: emulator-results
-          path: app/build/reports/androidTests/connected/
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/connected_android_test_additional_output/

@@ -1,6 +1,9 @@
 package bot.dusk.nativeapp
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.BackEventCompat
+import java.io.File
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -50,6 +53,15 @@ class ChatBackTest {
                     check(device.wait(Until.hasObject(By.res(tag)), 15_000)) { "Missing $tag" }
                     device.waitForIdle()
                 }
+                fun capture(name: String) {
+                    // A retained graphics layer can outlive the semantics node that drew it.
+                    val output = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
+                    if (output == null) saveShot(name)
+                    else {
+                        Thread.sleep(700)
+                        check(device.takeScreenshot(File(output, "$name.png")))
+                    }
+                }
                 fun swipe(commit: Boolean) {
                     fun event(progress: Float) = BackEventCompat(progress * 500f, 600f, progress, BackEventCompat.EDGE_LEFT)
                     scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackStarted(event(0f)) }
@@ -69,11 +81,13 @@ class ChatBackTest {
                 scenario.onActivity { assertSame(model, ViewModelProvider(it)[AppModel::class.java]) }
                 for (tag in listOf("row.Nick", "tile.Dusky")) {
                     await(tag)
+                    capture("$tag-before")
                     device.findObject(By.res(tag)).click()
                     await("chat")
                     swipe(false)
                     await("chat")
                     check(device.wait(Until.gone(By.res("home")), 5_000))
+                    capture("$tag-cancelled")
                     swipe(true)
                     if (tag.startsWith("tile")) {
                         Thread.sleep(50)
@@ -83,7 +97,17 @@ class ChatBackTest {
                     await(tag)
                     check(device.wait(Until.gone(By.res("chat")), 5_000))
                     check(scenario.state == Lifecycle.State.RESUMED)
+                    capture("$tag-returned")
                 }
+                scenario.onActivity { activity ->
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("duskbot://open?bot=a"), activity, MainActivity::class.java))
+                }
+                await("chat")
+                device.pressBack()
+                await("home")
+                check(device.wait(Until.gone(By.res("chat")), 5_000))
+                check(scenario.state == Lifecycle.State.RESUMED)
+                capture("notification-returned")
             }
         } finally {
             runBlocking {
