@@ -17,7 +17,12 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -104,14 +109,52 @@ fun AnimatedContentTransitionScope<NavBackStackEntry>.homeToChat(home: String): 
 // NavHost seeks by play time and exposes no gesture flag here. Button pops share this
 // linear clock so neither page can outrun the finger during a gesture or its settle.
 @Composable
-internal fun AnimatedVisibilityScope.backLayer(outgoing: Boolean): Modifier {
+internal fun AnimatedVisibilityScope.backProgress(outgoing: Boolean): () -> Float {
     val end = if (outgoing) EnterExitState.PostExit else EnterExitState.Visible
     val progress = transition.animateFloat(
         transitionSpec = { tween(375, easing = LinearEasing) },
         label = "Back",
     ) { if (it == end) 1f else 0f }
-    return if (outgoing) Modifier.backLayer { progress.value }
-    else Modifier.previousLayer { progress.value }
+    return { progress.value }
+}
+
+// Home can be newly composed on pop. Wait until draw, after both pages have been placed.
+@Composable
+internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnchors, key: String): Modifier {
+    val target = remember(anchors, key) { BackMotion.Target<RowAnchors.Target>() }
+    val layer = rememberGraphicsLayer()
+    val edge = MaterialTheme.colorScheme.outlineVariant
+    return drawWithContent {
+        val p = progress().coerceIn(0f, 1f)
+        if (p == 0f || size.isEmpty()) {
+            drawContent()
+            return@drawWithContent
+        }
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val destination = target.resolve(anchors.target(key))
+        val corner = 28.dp.toPx()
+        val pose = if (destination != null) {
+            BackMotion.containerPose(p, size.width, size.height, destination.row, corner, rtl)
+        } else {
+            BackMotion.slidePose(p, size.width, size.height, corner, rtl)
+        }
+        val crop = Size(pose.width / pose.scale, pose.height / pose.scale)
+        val radius = pose.radius / pose.scale
+        layer.record {
+            this@drawWithContent.drawContent()
+            if (destination != null && pose.cover > 0f) drawRect(destination.color, alpha = pose.cover)
+            drawRoundRect(edge, size = crop, cornerRadius = CornerRadius(radius), style = Stroke(2.dp.toPx()))
+        }
+        layer.pivotOffset = Offset.Zero
+        layer.scaleX = pose.scale
+        layer.scaleY = pose.scale
+        layer.translationX = pose.x
+        layer.translationY = pose.y
+        layer.alpha = pose.alpha
+        layer.setRoundRectOutline(Offset.Zero, crop, radius)
+        layer.clip = true
+        drawLayer(layer)
+    }
 }
 
 @Composable

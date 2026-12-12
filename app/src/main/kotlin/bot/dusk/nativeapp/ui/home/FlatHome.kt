@@ -2,6 +2,8 @@ package bot.dusk.nativeapp.ui.home
 
 import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
+import bot.dusk.nativeapp.ui.common.rowAnchor
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -279,7 +281,7 @@ private fun PixelTile(bot: Bot, state: WorkspaceState, modifier: Modifier, avata
     var menu by remember { mutableStateOf(false) }
     val press = remember { MutableInteractionSource() }
     Box(
-        modifier.pressScale(press, 0.96f).background(ground).border(1.dp, borderColor, shape)
+        modifier.rowAnchor(chatBoundsKey(bot.id, null), 32.dp, ground).pressScale(press, 0.96f).background(ground).border(1.dp, borderColor, shape)
             .combinedClickable(press, LocalIndication.current, onClick = { haptic(Haptic.TAP); onClick() }, onLongClick = { haptic(Haptic.LONG); menu = true })
             .padding(horizontal = 20.dp, vertical = 18.dp).testTag("tile.${bot.name}"),
     ) {
@@ -313,7 +315,8 @@ private fun PixelRoomTile(room: Room, state: WorkspaceState, modifier: Modifier,
     val members = room.members(state)
     val working = room.working || room.threadId in state.working
     Box(
-        modifier.pressScale(press, 0.96f).background(scheme.surfaceContainerHigh)
+        modifier.rowAnchor(chatBoundsKey(null, room.id), 32.dp, scheme.surfaceContainerHigh)
+            .pressScale(press, 0.96f).background(scheme.surfaceContainerHigh)
             .border(1.dp, scheme.outlineVariant.copy(alpha = 0.35f), shape)
             .combinedClickable(press, LocalIndication.current, onClick = { haptic(Haptic.TAP); onClick() }, onLongClick = { haptic(Haptic.LONG); menu = true })
             .padding(horizontal = 20.dp, vertical = 18.dp).testTag("tile.room.${room.name}"),
@@ -398,7 +401,9 @@ private fun FlatRow(entry: ChatEntry, state: WorkspaceState, style: FlatStyle, o
     val picked = entry.key in home.selected
     val pick = animateFloatAsState(if (picked) 1f else 0f, motion.effects(), label = "picked")
     val pickColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-    Box(modifier.chatBounds(entry.boundsKey).pressScale(press, 0.98f).drawBehind { if (pick.value > 0f) drawRect(pickColor.copy(alpha = pickColor.alpha * pick.value)) }) {
+    Box(modifier.chatBounds(entry.boundsKey)
+        .rowAnchor(entry.boundsKey, 0.dp, MaterialTheme.colorScheme.background)
+        .pressScale(press, 0.98f).drawBehind { if (pick.value > 0f) drawRect(pickColor.copy(alpha = pickColor.alpha * pick.value)) }) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(

@@ -13,7 +13,14 @@ import androidx.compose.animation.SharedTransitionLayout
 import bot.dusk.nativeapp.ui.common.LocalScreenScope
 import bot.dusk.nativeapp.ui.common.LocalSharedScope
 import bot.dusk.nativeapp.ui.common.ScreenMotion
+import bot.dusk.nativeapp.ui.common.LocalRowAnchors
+import bot.dusk.nativeapp.ui.common.RowAnchors
 import bot.dusk.nativeapp.ui.common.backLayer
+import bot.dusk.nativeapp.ui.common.backProgress
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
+import bot.dusk.nativeapp.ui.common.containerBackLayer
+import bot.dusk.nativeapp.ui.common.previousLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.background
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
@@ -43,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import bot.dusk.nativeapp.ui.common.LocalDetailMotion
 import bot.dusk.nativeapp.ui.common.DetailMotion
@@ -293,18 +301,46 @@ private class ScreenNav(private val nav: NavHostController, private val entry: N
 @Composable
 private fun Graph(root: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val still = appearance.reducedMotion
-    var pop by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val anchors = remember { RowAnchors() }
+    data class Pop(val from: String, val to: String, val rowKey: String?)
+    var pop by remember { mutableStateOf<Pop?>(null) }
+    fun closing(from: NavBackStackEntry, to: NavBackStackEntry): Pop {
+        val key = if (to.destination.route != Routes.HOME) null else when (from.destination.route) {
+            Routes.CHAT -> from.arguments?.getString("botId")?.let { chatBoundsKey(it, null) }
+            Routes.ROOM -> from.arguments?.getString("roomId")?.let { chatBoundsKey(null, it) }
+            else -> null
+        }
+        return Pop(from.id, to.id, key)
+    }
+
     fun NavGraphBuilder.screen(
         route: String,
         arguments: List<NamedNavArgument> = emptyList(),
         content: @Composable AnimatedContentScope.(ScreenNav, NavBackStackEntry) -> Unit,
     ) = composable(route, arguments) { entry ->
         val pair = if (transition.currentState != transition.targetState) pop else null
-        val outgoing = pair?.first == entry.id
-        val incoming = pair?.second == entry.id
-        val layer = if ((outgoing || incoming) && !LocalDusk.current.reducedMotion) backLayer(outgoing) else Modifier
-        val page = Modifier.fillMaxSize().then(layer)
+        val outgoing = pair?.from == entry.id
+        val incoming = pair?.to == entry.id
         val shared = LocalSharedScope.current
+        // An interrupted shared opening already owns both surfaces. Let it reverse alone.
+        val reversing = remember(pair) { pair?.rowKey != null && shared?.isTransitionActive == true }
+        val animateBack = (outgoing || incoming) && !reversing && !LocalDusk.current.reducedMotion
+        val layer = if (animateBack) {
+            val progress = backProgress(outgoing)
+            val key = pair?.rowKey
+            when {
+                incoming -> Modifier.previousLayer(progress)
+                key != null -> Modifier.containerBackLayer(progress, anchors, key)
+                else -> Modifier.backLayer(progress)
+            }
+        } else Modifier
+        // Measure below previousLayer so Home's parallax never enters the target.
+        val measureRows = animateBack && incoming && pair?.rowKey != null
+        val page = Modifier.fillMaxSize().then(layer)
+        val measured = if (measureRows) {
+            DisposableEffect(anchors) { onDispose { anchors.home = null } }
+            page.onGloballyPositioned { anchors.home = it }
+        } else page
         val chat = ScreenMotion.isChat(route)
         // Keep the opening match and its transparent parent together until both animations settle.
         var openingChat by remember(entry) {
@@ -313,10 +349,11 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
         if (openingChat && transition.currentState == EnterExitState.Visible && shared?.isTransitionActive != true) {
             SideEffect { openingChat = false }
         }
-        Box(if (openingChat) page else page.background(MaterialTheme.colorScheme.background)) {
+        Box(if (openingChat) measured else measured.background(MaterialTheme.colorScheme.background)) {
             CompositionLocalProvider(
                 LocalDetailMotion provides remember(entry) { DetailMotion() },
-                LocalSharedScope provides if (incoming || (chat && !openingChat)) null else shared,
+                LocalRowAnchors provides if (measureRows) anchors else null,
+                LocalSharedScope provides if (!reversing && (incoming || (chat && !openingChat))) null else shared,
             ) {
                 content(this@composable, remember(entry) { ScreenNav(root, entry) }, entry)
             }
@@ -335,11 +372,11 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still)
         },
         popEnterTransition = {
-            pop = initialState.id to targetState.id
+            pop = closing(initialState, targetState)
             EnterTransition.None
         },
         popExitTransition = {
-            pop = initialState.id to targetState.id
+            pop = closing(initialState, targetState)
             ExitTransition.None
         },
     ) {

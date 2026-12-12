@@ -2,6 +2,7 @@ package bot.dusk.nativeapp.ui.home
 
 import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.rowAnchor
 import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.drawBehind
@@ -271,16 +272,15 @@ private fun PinnedRoomCookie(room: Room, state: WorkspaceState, onClick: () -> U
 }
 
 @Composable
+private fun segmentColor() = if (LocalDusk.current.dark) MaterialTheme.colorScheme.surfaceContainerHigh
+    else MaterialTheme.colorScheme.surfaceContainerLowest
+
+@Composable
 private fun Segment(top: Boolean, bottom: Boolean, modifier: Modifier = Modifier, picked: Boolean = false, content: @Composable () -> Unit) {
-    val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = if (top) 26.dp else 6.dp, topEnd = if (top) 26.dp else 6.dp, bottomStart = if (bottom) 26.dp else 6.dp, bottomEnd = if (bottom) 26.dp else 6.dp)
     val ground = animateColorAsState(
-        when {
-            picked -> scheme.secondaryContainer
-            dusk.dark -> scheme.surfaceContainerHigh
-            else -> scheme.surfaceContainerLowest
-        },
+        if (picked) scheme.secondaryContainer else segmentColor(),
         motion.effects(), label = "segment",
     )
     Box(modifier.fillMaxWidth().clip(shape).drawBehind { drawRect(ground.value) }) { content() }
@@ -302,7 +302,10 @@ private fun EntryRow(
     val press = remember { MutableInteractionSource() }
     val home = LocalHome.current
     val picked = entry.key in home.selected
-    Segment(top, bottom, Modifier.chatBounds(entry.boundsKey).pressScale(press, 0.97f), picked) {
+    val row = Modifier.chatBounds(entry.boundsKey)
+        .rowAnchor(entry.boundsKey, if (top && bottom) 26.dp else 6.dp, segmentColor())
+        .pressScale(press, 0.97f)
+    Segment(top, bottom, row, picked) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(
