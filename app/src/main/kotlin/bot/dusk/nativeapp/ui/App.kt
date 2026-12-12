@@ -344,9 +344,9 @@ private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Ap
         // While closing, swallow back until Home is settled; do not pop past it.
     }
 
-    // A paused seek can leave NavHost and its shared overlay between entries. Dispose both together,
-    // retaining the controller and its committed destination. Never time out a finger-held gesture.
-    var generation by remember(nav) { mutableStateOf(0) }
+    // A paused seek can leave the shared overlay between entries (ghost chat over Home).
+    // On resume, settle to the committed destination instead of remounting NavHost, which
+    // would nest shared-element overlays. Never interrupt a finger-held gesture in foreground.
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner, nav) {
         var interrupted = false
@@ -355,7 +355,9 @@ private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Ap
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> interrupted = moving
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
-                    if (interrupted || moving) generation++
+                    if ((interrupted || moving) && nav.currentDestination?.route == Routes.HOME) {
+                        nav.popBackStack(Routes.HOME, false)
+                    }
                     interrupted = false
                 }
                 else -> Unit
@@ -364,7 +366,7 @@ private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Ap
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    androidx.compose.runtime.key(generation) { Graph(nav, model, appearance, start) }
+    Graph(nav, model, appearance, start)
 }
 
 /**
