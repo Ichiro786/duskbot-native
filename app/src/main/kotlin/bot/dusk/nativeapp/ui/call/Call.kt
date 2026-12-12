@@ -121,15 +121,27 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             if (activity?.isChangingConfigurations != true) session.call?.end("Call ended when you left the call screen")
         }
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) config?.let { c -> session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) } } else session.refused = true
-    }
-    fun startCall() {
+    fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    fun begin() {
         val c = config ?: return
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            session.refused = true
+            return
+        }
+        if (session.call?.ui?.value?.phase?.let { it != CallUi.Phase.Ended } == true) return
+        session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { begin() }
+    fun startCall() {
+        if (config == null) return
         session.refused = false
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) }
-        } else permission.launch(Manifest.permission.RECORD_AUDIO)
+        val missing = buildList {
+            if (!granted(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isEmpty()) begin() else permission.launch(missing.toTypedArray())
     }
     LaunchedEffect(config != null) { if (config != null && session.call == null && !session.refused) startCall() }
     val active = session.call
@@ -191,7 +203,8 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         if (still) statusText(status)
         else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { statusText(it) }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
-            Spacer(Modifier.height(24.dp))
+            Text("Calls continue in the background. Return here to end the call.",
+                style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(12.dp))
             Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
             Spacer(Modifier.height(16.dp))
             val line = ui.asking?.let { "“$it”" } ?: ui.said.ifBlank { ui.heard }

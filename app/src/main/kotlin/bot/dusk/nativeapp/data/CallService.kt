@@ -23,12 +23,13 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == START) {
+            if (intent.getIntExtra(ID, -1) != sequence) return idle()
             val call = pending ?: return idle()
             pending = null
             observer?.cancel()
             active?.end()
             active = call
-            generation = intent.getIntExtra(ID, 0)
+            generation = sequence
             try {
                 getSystemService(NotificationManager::class.java).createNotificationChannel(
                     NotificationChannel(CHANNEL, "Voice calls", NotificationManager.IMPORTANCE_LOW)
@@ -45,7 +46,8 @@ class CallService : Service() {
                             cancel()
                         } else if (state.muted != muted) {
                             muted = state.muted
-                            startForeground(NOTICE, notification(muted))
+                            try { startForeground(NOTICE, notification(muted)) }
+                            catch (_: RuntimeException) { call.end("Microphone service stopped") }
                         }
                     }
                 }
@@ -67,7 +69,7 @@ class CallService : Service() {
     }
 
     private fun idle(): Int {
-        if (active == null) stopSelf()
+        if (active == null && pending == null) stopSelf()
         return START_NOT_STICKY
     }
 

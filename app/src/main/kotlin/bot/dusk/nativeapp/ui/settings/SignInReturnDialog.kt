@@ -132,6 +132,7 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
         }
         if (!session.opened) { session.opened = true; open() }
         var poll = true
+        val retrying = "Can’t check sign-in yet. Retrying…"
         while (true) {
             delay(2_000)
             now = System.currentTimeMillis()
@@ -154,9 +155,10 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
             }
             catch (_: Exception) { null }
             if (phase == null) {
-                if (session.error == null) session.error = "Can’t check sign-in yet. Retrying…"
+                if (session.error == null) session.error = retrying
                 continue
             }
+            if (session.error == retrying) session.error = null
             val next = f.copy(phase = phase)
             if (next.terminal && session.flow === f && !session.busy) {
                 session.flow = next
