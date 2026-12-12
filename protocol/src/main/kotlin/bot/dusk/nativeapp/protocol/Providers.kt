@@ -6,7 +6,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** How a provider is signed in from another device, as the workspace offers it. */
-enum class SignIn { PasteCode, DeviceCode, OnComputer, None }
+enum class SignIn { PasteCode, Browser, DeviceCode, OnComputer, None }
 
 /**
  * One AI provider the workspace knows (`GET /api/instances`): whether it is ready, why not, and what can be done about it
@@ -59,9 +59,10 @@ data class Provider(
                 installable = install?.obj("server") != null && !managed,
                 signIn = when {
                     managed || o.bool("readOnly") == true -> SignIn.None
-                    method == "paste-code" && o.str("driverKind") == "claudeAgent" -> SignIn.PasteCode
+                    method == "paste-code" && o.str("driverKind") in setOf("claudeAgent", "antigravityAgent") -> SignIn.PasteCode
                     method == "device-code" -> SignIn.DeviceCode
-                    method == "browser-pkce" || method == "browser" -> SignIn.OnComputer
+                    method == "browser" -> SignIn.Browser
+                    method == "browser-pkce" -> SignIn.OnComputer
                     else -> SignIn.None
                 },
                 canSignOut = auth?.bool("signOut") == true && !managed,
@@ -75,7 +76,7 @@ data class Provider(
 }
 
 /** A sign-in under way: open [url] (and enter [userCode] there, for a device code), then come back. */
-data class SignInFlow(val phase: String, val flowId: String?, val url: String?, val userCode: String?, val message: String?) {
+data class SignInFlow(val phase: String, val flowId: String?, val url: String?, val userCode: String?, val message: String?, val expiresAt: String? = null) {
     val waiting: Boolean get() = phase == "waiting"
     val done: Boolean get() = phase == "succeeded"
 
@@ -88,6 +89,7 @@ data class SignInFlow(val phase: String, val flowId: String?, val url: String?, 
                 auth.str("authorizationUrl")?.takeIf { it.startsWith("https://") },
                 auth.str("userCode")?.take(32),
                 auth.str("message")?.take(300),
+                auth.str("expiresAt"),
             )
         }
     }
@@ -133,8 +135,16 @@ suspend fun WorkspaceClient.signInStatus(id: String, flowId: String): SignInFlow
     SignInFlow.from(request("GET", path(id, "auth/status") + "?flowId=" + java.net.URLEncoder.encode(flowId, "UTF-8")) as? JsonObject)
 
 /** The code the provider's page showed after signing in, pasted back. Security: sent only to the workspace that started the flow. */
-suspend fun WorkspaceClient.finishSignIn(id: String, flowId: String, code: String) {
-    request("POST", path(id, "auth/complete"), buildJsonObject { put("flowId", flowId); put("code", code.trim()) }, timeoutMs = 60_000)
+fun validProviderReturn(flow: SignInFlow, value: String, allowCode: Boolean) =
+    validCallback(flow.url, value) || (allowCode && value.length in 1..4096 &&
+        value.all { it in '!'..'~' } && ':' !in value)
+
+suspend fun WorkspaceClient.finishSignIn(id: String, flow: SignInFlow, value: String, allowCode: Boolean) {
+    require(flow.waiting && validProviderReturn(flow, value, allowCode))
+    request("POST", path(id, "auth/complete"), buildJsonObject {
+        put("flowId", requireNotNull(flow.flowId))
+        put(if (':' in value) "callbackUrl" else "code", value)
+    }, timeoutMs = 60_000)
 }
 
 suspend fun WorkspaceClient.cancelSignIn(id: String, flowId: String) {

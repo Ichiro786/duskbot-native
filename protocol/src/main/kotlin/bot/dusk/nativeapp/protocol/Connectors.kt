@@ -194,11 +194,18 @@ data class McpSignInState(
     val phase: String,
     val url: String?,
     val message: String?,
+    val pasteBack: Boolean = false,
+    val expiresAt: String? = null,
 ) {
+    val terminal get() = phase in setOf("succeeded", "failed", "expired", "cancelled")
+    val canPaste get() = pasteBack || hasLoopback(url)
+
     companion object {
         fun from(o: JsonObject): McpSignInState {
             val inner = o.obj("auth") ?: o
             return McpSignInState(
+                pasteBack = inner.bool("pasteBack") == true,
+                expiresAt = inner.str("expiresAt"),
                 flowId = inner.str("flowId") ?: inner.str("id"),
                 phase = inner.str("phase") ?: inner.str("status") ?: "pending",
                 url = inner.str("authorizationUrl") ?: inner.str("url"),
@@ -479,6 +486,14 @@ suspend fun WorkspaceClient.startMcpSignIn(name: String): McpSignInState =
 suspend fun WorkspaceClient.mcpSignInStatus(name: String, flowId: String): McpSignInState =
     McpSignInState.from(request("GET", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(flowId)}") as? JsonObject ?: JsonObject(emptyMap()))
 
+suspend fun WorkspaceClient.completeMcpSignIn(name: String, flow: McpSignInState, callbackUrl: String): McpSignInState {
+    val id = requireNotNull(flow.flowId)
+    require(!flow.terminal && validCallback(flow.url, callbackUrl))
+    val result = request("POST", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(id)}",
+        buildJsonObject { put("callbackUrl", callbackUrl) }, timeoutMs = 60_000)
+    return McpSignInState.from(result as JsonObject)
+}
+
 suspend fun WorkspaceClient.cancelMcpSignIn(name: String, flowId: String) {
     request("DELETE", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(flowId)}")
 }
@@ -569,7 +584,7 @@ data class ComposioConnectAppResult(
 /** Outcome of initiating a Composio app connection from mobile, supporting both direct/managed authorize and Composio Connect. */
 sealed interface ConnectorConnectOutcome {
     data class OpenAuthUrl(val url: String, val viaComposioConnect: Boolean = false, val mcpServerName: String? = null) : ConnectorConnectOutcome
-    data class NeedsComposioSignIn(val serverName: String, val authUrl: String?, val flowId: String?, val message: String? = null) : ConnectorConnectOutcome
+    data class NeedsComposioSignIn(val serverName: String, val flow: McpSignInState) : ConnectorConnectOutcome
     data object AlreadyConnected : ConnectorConnectOutcome
     data class HostOnly(val reason: String) : ConnectorConnectOutcome
 }
@@ -628,19 +643,16 @@ suspend fun WorkspaceClient.connectComposioApp(
     }
     if (!cc.signedIn) {
         val signIn = startMcpSignIn(serverName)
-        if (signIn.phase != "succeeded" && signIn.phase != "connected") {
-            return ConnectorConnectOutcome.NeedsComposioSignIn(
-                serverName = serverName,
-                authUrl = signIn.url,
-                flowId = signIn.flowId,
-                message = signIn.message,
-            )
-        }
+        if (signIn.phase != "succeeded") return ConnectorConnectOutcome.NeedsComposioSignIn(serverName, signIn)
     }
+    return continueComposioApp(slug, serverName, cc.enabled)
+}
+
+suspend fun WorkspaceClient.continueComposioApp(slug: String, serverName: String, enabled: Boolean = false): ConnectorConnectOutcome {
     val appRes = composioConnectAppStart(slug)
     return when (appRes.status) {
         "connected" -> {
-            if (!cc.enabled) runCatching { setMcpServerEnabled(serverName, true) }
+            if (!enabled) runCatching { setMcpServerEnabled(serverName, true) }
             ConnectorConnectOutcome.AlreadyConnected
         }
         "started" -> {

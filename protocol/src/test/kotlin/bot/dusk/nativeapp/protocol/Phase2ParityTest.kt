@@ -20,6 +20,45 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class Phase2ParityTest {
+    @Test
+    fun callbackBoundToAuthorizationAndSingleResult() {
+        for (base in listOf("http://127.0.0.1:47615", "http://localhost:4567", "http://[::1]:4567", "https://example.org", "duskbot://return")) {
+            val auth = "https://example.org/start?redirect_uri=$base/back&state=expected"
+            val valid = "$base/back?state=expected&error=denied"
+            assertTrue(validCallback(auth, valid))
+            for (bad in listOf(valid.replace("expected", "other"), valid.replace("/back", "/wrong"),
+                valid.replace(":47615", ":47616").takeIf { base.endsWith("47615") } ?: "",
+                valid + "&state=expected", valid + "&code=", valid + "#fragment", valid + "&error=again",
+                valid.replace("://", "://user@"), valid + "x".repeat(16384), "$base/back?state=expected")) {
+                assertFalse(validCallback(auth, bad))
+            }
+            assertFalse(validCallback(auth + "&state=expected", valid))
+        }
+        val unsafe = "http://localhost.example.org:47615/back"
+        assertFalse(validCallback("https://example.org/?redirect_uri=$unsafe", "$unsafe?error=denied"))
+    }
+
+    @Test
+    fun mcpCallbackAndTerminalPhases() = withServer { server, client ->
+        val auth = "https://example.org/start?redirect_uri=http://127.0.0.1:47615/back&state=expected"
+        val flow = McpSignInState.from(buildJsonObject {
+            put("authorizationUrl", auth)
+            put("flowId", "flow")
+            put("expiresAt", "2030-01-01T00:00:00Z")
+        })
+        assertTrue(flow.canPaste)
+        assertNotNull(flow.expiresAt)
+        assertFalse(flow.terminal)
+        for (phase in listOf("failed", "expired", "cancelled", "succeeded")) assertTrue(flow.copy(phase = phase).terminal)
+        server.enqueue(MockResponse().setBody("""{"auth":{"phase":"succeeded","pasteBack":true}}"""))
+        val callback = "http://127.0.0.1:47615/back?state=expected&code=" + java.util.UUID.randomUUID()
+        assertTrue(client.completeMcpSignIn("vercel", flow, callback).pasteBack)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mcp/servers/vercel/sign-in/flow", request.path)
+        assertTrue(WireJson.parseToJsonElement(request.body.readUtf8()) == buildJsonObject { put("callbackUrl", callback) })
+    }
+
 
     private fun withServer(block: suspend (MockWebServer, WorkspaceClient) -> Unit) = runTest {
         val server = MockWebServer()
@@ -142,8 +181,8 @@ class Phase2ParityTest {
         assertEquals("https://linear.app/oauth", started.url)
         assertEquals("/api/mcp/servers/linear/sign-in", server.takeRequest().path)
 
-        server.enqueue(MockResponse().setBody("""{"auth":{"flowId":"f-1","phase":"connected"}}"""))
-        assertEquals("connected", client.mcpSignInStatus("linear", "f-1").phase)
+        server.enqueue(MockResponse().setBody("""{"auth":{"flowId":"f-1","phase":"succeeded"}}"""))
+        assertEquals("succeeded", client.mcpSignInStatus("linear", "f-1").phase)
         assertEquals("/api/mcp/servers/linear/sign-in/f-1", server.takeRequest().path)
 
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))

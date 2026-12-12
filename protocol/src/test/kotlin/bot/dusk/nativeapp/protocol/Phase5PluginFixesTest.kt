@@ -72,8 +72,8 @@ class Phase5PluginFixesTest {
         val out = client.connectComposioApp("googlecalendar", catalogMode = "composio-connect")
         assertIs<ConnectorConnectOutcome.NeedsComposioSignIn>(out)
         assertEquals("composio-connect", out.serverName)
-        assertEquals("https://connect.composio.dev/oauth/f-cc", out.authUrl)
-        assertEquals("f-cc", out.flowId)
+        assertEquals("https://connect.composio.dev/oauth/f-cc", out.flow.url)
+        assertEquals("f-cc", out.flow.flowId)
 
         assertEquals("/api/connectors/composio-connect", server.takeRequest().path)
         val addReq = server.takeRequest()
