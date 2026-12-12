@@ -86,6 +86,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.protocol.ConnectorConnectOutcome
 import bot.dusk.nativeapp.protocol.composioConnectAppStatus
+import bot.dusk.nativeapp.protocol.connectEmail
 import bot.dusk.nativeapp.protocol.connectComposioApp
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.AppModel
@@ -583,7 +584,7 @@ fun PluginDetailScreen(
         }
     }
 
-    fun startComposioConnect(slug: String, label: String, catalogMode: String?, alias: String? = null, replacingAccountId: String? = null) {
+    fun startComposioConnect(slug: String, label: String, catalogMode: String?, alias: String? = null) {
         if (busy) return
         busy = true
         statusNotice = null
@@ -591,7 +592,7 @@ fun PluginDetailScreen(
         scope.launch {
             try {
                 val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
-                val outcome = client.connectComposioApp(slug, alias = alias, replacingAccountId = replacingAccountId, catalogMode = catalogMode)
+                val outcome = client.connectComposioApp(slug, alias = alias, catalogMode = catalogMode)
                 if (outcome is ConnectorConnectOutcome.NeedsComposioSignIn) {
                     signIn.start(client, outcome.serverName, outcome.flow, composio = true)
                 } else showOutcome(outcome, label)
@@ -685,7 +686,7 @@ fun PluginDetailScreen(
                                             TextButton(
                                                 enabled = !busy,
                                                 onClick = {
-                                                    startComposioConnect(item.id, item.label, snap.catalogMode, alias = acc.alias, replacingAccountId = acc.id)
+                                                    startComposioConnect(item.id, item.label, snap.catalogMode, alias = acc.alias)
                                                 },
                                             ) { Text("Reconnect") }
                                         }
@@ -806,7 +807,28 @@ fun PluginDetailScreen(
                                     }
                                 }
                             }
-                            Text("Direct setup is unavailable because this API requires an unsealed password. Connect on the computer or use a secure email request card in chat.",
+                            if (email?.sealedConnect == true) {
+                                var setup by remember(ws) { mutableStateOf(false) }
+                                Button(onClick = { setup = true }) { Text("Connect email") }
+                                if (setup) {
+                                    var address by remember { mutableStateOf("") }
+                                    CredentialDialog("Connect email", "App password", "email.connect",
+                                        onDismiss = { setup = false }, action = "Connect", password = true,
+                                        before = { enabled ->
+                                            OutlinedTextField(address, { address = it.take(320) }, enabled = enabled,
+                                                label = { Text("Email address") }, singleLine = true)
+                                        },
+                                        validate = { when {
+                                            !android.util.Patterns.EMAIL_ADDRESS.matcher(address.trim()).matches() -> "Check the email address."
+                                            it.length !in 1..4096 -> "Enter an app password."
+                                            else -> null
+                                        } },
+                                    ) { password ->
+                                        checkNotNull(ws.client).connectEmail(email, address, password)
+                                        reload++
+                                    }
+                                }
+                            } else Text("Direct setup requires sealed password support. Connect on the computer or use a secure email request card in chat.",
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 

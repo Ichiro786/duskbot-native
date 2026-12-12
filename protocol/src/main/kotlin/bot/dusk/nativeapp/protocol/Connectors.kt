@@ -217,7 +217,7 @@ data class McpSignInState(
 
 data class EmailAccount(val address: String, val host: String? = null)
 
-data class EmailStatus(val state: String, val accounts: List<EmailAccount>) {
+data class EmailStatus(val state: String, val accounts: List<EmailAccount>, val sealedConnect: Boolean = false) {
     val connected: Boolean get() = state == "connected" || accounts.isNotEmpty()
 
     companion object {
@@ -229,7 +229,7 @@ data class EmailStatus(val state: String, val accounts: List<EmailAccount>) {
                     else -> null
                 }
             }.orEmpty()
-            return EmailStatus(o.str("state") ?: "disconnected", list)
+            return EmailStatus(o.str("state") ?: "disconnected", list, o.bool("sealedConnect") == true)
         }
     }
 }
@@ -424,10 +424,7 @@ suspend fun WorkspaceClient.connectorDirectory(): List<RemoteMcpApp> =
     (request("GET", "/api/connectors/directory") as? JsonObject)
         ?.arr("apps")?.mapNotNull { (it as? JsonObject)?.let(RemoteMcpApp::from) }.orEmpty()
 
-suspend fun WorkspaceClient.authorizeConnector(slug: String, alias: String? = null, replacingAccountId: String? = null): String? {
-    if (!replacingAccountId.isNullOrBlank()) {
-        disconnectConnectorAccount(slug, replacingAccountId)
-    }
+suspend fun WorkspaceClient.authorizeConnector(slug: String, alias: String? = null): String? {
     val body = buildJsonObject {
         if (!alias.isNullOrBlank()) put("alias", alias.trim())
     }
@@ -505,7 +502,6 @@ suspend fun WorkspaceClient.signOutMcpServer(name: String): List<McpServer> =
 suspend fun WorkspaceClient.emailStatus(): EmailStatus =
     EmailStatus.from(request("GET", "/api/email") as? JsonObject ?: JsonObject(emptyMap()))
 
-// POST /api/email/accounts has a strict plaintext password schema. Use sealed email request cards.
 suspend fun WorkspaceClient.disconnectEmailAccount(address: String): EmailStatus =
     EmailStatus.from(request("DELETE", "/api/email/accounts/${encSeg(address)}") as? JsonObject ?: JsonObject(emptyMap()))
 
@@ -614,13 +610,12 @@ suspend fun WorkspaceClient.composioConnectAppStart(slug: String): ComposioConne
 suspend fun WorkspaceClient.connectComposioApp(
     slug: String,
     alias: String? = null,
-    replacingAccountId: String? = null,
     catalogMode: String? = null,
 ): ConnectorConnectOutcome {
     val tryDirect = catalogMode == null || catalogMode == "composio" || catalogMode == "managed" || catalogMode == "project"
     if (tryDirect) {
         try {
-            val url = authorizeConnector(slug, alias, replacingAccountId)
+            val url = authorizeConnector(slug, alias)
             if (!url.isNullOrBlank()) return ConnectorConnectOutcome.OpenAuthUrl(url, viaComposioConnect = false)
         } catch (e: HttpError) {
             if (!isNoAppsServiceError(e)) throw e

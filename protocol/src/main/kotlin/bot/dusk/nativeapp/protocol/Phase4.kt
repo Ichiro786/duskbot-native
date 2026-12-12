@@ -83,6 +83,12 @@ private suspend fun WorkspaceClient.postSealed(
     }
 }
 
+/** Opt-in only. Never retry using the legacy plaintext schema. */
+suspend fun WorkspaceClient.connectEmail(status: EmailStatus, address: String, password: String) {
+    require(status.sealedConnect && address.trim().length in 3..320 && password.length in 1..4096)
+    postSealed("/api/email/accounts", "email.connect", mapOf("address" to address.trim(), "password" to password))
+}
+
 suspend fun WorkspaceClient.connectOnePassword(token: String): OnePasswordStatus {
     val clean = token.trim()
     require(clean.startsWith("ops_") && clean.length > 4)

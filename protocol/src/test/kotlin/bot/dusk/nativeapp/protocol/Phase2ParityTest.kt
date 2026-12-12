@@ -94,14 +94,10 @@ class Phase2ParityTest {
         assertEquals("https://mcp.linear.app/mcp", dir[0].url)
         assertEquals("/api/connectors/directory", server.takeRequest().path)
 
-        // Reconnect stale account: DELETE old account then POST authorize with alias
-        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        // A cancelled reconnect must leave the previous account intact.
         server.enqueue(MockResponse().setBody("""{"url":"https://auth.example.com/connect"}"""))
-        val url = client.authorizeConnector("gmail", alias = "Work", replacingAccountId = "acc-1")
+        val url = client.authorizeConnector("gmail", alias = "Work")
         assertEquals("https://auth.example.com/connect", url)
-        val delReq = server.takeRequest()
-        assertEquals("DELETE", delReq.method)
-        assertEquals("/api/connectors/gmail/accounts/acc-1", delReq.path)
         val authReq = server.takeRequest()
         assertEquals("POST", authReq.method)
         assertEquals("/api/connectors/gmail/authorize", authReq.path)
@@ -113,6 +109,8 @@ class Phase2ParityTest {
         server.enqueue(MockResponse().setBody("""{"state":"connected","accounts":[{"address":"me@example.com","imapHost":"imap.gmail.com"}]}"""))
         val email = client.emailStatus()
         assertTrue(email.connected)
+        assertFalse(email.sealedConnect)
+        assertTrue(EmailStatus.from(buildJsonObject { put("sealedConnect", true) }).sealedConnect)
         assertEquals("me@example.com", email.accounts.single().address)
         assertEquals("/api/email", server.takeRequest().path)
 
