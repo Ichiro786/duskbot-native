@@ -65,7 +65,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.data.CallUi
 import bot.dusk.nativeapp.data.VoiceCall
+import bot.dusk.nativeapp.data.CallService
 import bot.dusk.nativeapp.data.VoiceCallConfig
 import bot.dusk.nativeapp.protocol.GeminiLive
 import bot.dusk.nativeapp.protocol.LiveCallInfo
@@ -95,19 +95,10 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 // The navigation entry survives activity recreation and is cleared on a committed pop.
-private class CallSession : androidx.lifecycle.ViewModel(), androidx.lifecycle.DefaultLifecycleObserver {
+private class CallSession : androidx.lifecycle.ViewModel() {
     var call by mutableStateOf<VoiceCall?>(null)
     var refused by mutableStateOf(false)
-    init { ProcessLifecycleOwner.get().lifecycle.addObserver(this) }
-
-    override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
-        call?.end("Call ended because dusk bot went into the background")
-    }
-
-    override fun onCleared() {
-        ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
-        call?.end()
-    }
+    override fun onCleared() { call?.end() }
 }
 
 /**
@@ -131,13 +122,13 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) config?.let { c -> session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() } } else session.refused = true
+        if (granted) config?.let { c -> session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) } } else session.refused = true
     }
     fun startCall() {
         val c = config ?: return
         session.refused = false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() }
+            session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) }
         } else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
     LaunchedEffect(config != null) { if (config != null && session.call == null && !session.refused) startCall() }

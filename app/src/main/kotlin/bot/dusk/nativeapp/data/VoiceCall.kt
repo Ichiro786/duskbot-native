@@ -48,6 +48,8 @@ data class CallUi(
 ) {
     enum class Phase { Connecting, Listening, Thinking, Speaking, Ended }
 
+    internal fun acceptsControl(current: Int, requested: Int) = current == requested && phase != Phase.Ended
+
     internal fun afterRequest(next: String?): CallUi = if (phase == Phase.Ended) this else copy(
         asking = next,
         phase = if (next == null && phase == Phase.Thinking) Phase.Listening else phase,
