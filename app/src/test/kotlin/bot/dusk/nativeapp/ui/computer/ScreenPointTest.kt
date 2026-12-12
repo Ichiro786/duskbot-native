@@ -6,6 +6,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ScreenPointTest {
+    @Test fun jitterStaysInsideSlopAndScrollStartsWithOnlyTheExcess() {
+        val down = Offset(20f, 30f)
+        for (x in listOf(24f, 16f, 24f, 16f, 20f)) {
+            assertEquals(Offset.Zero, pastSlop(down, Offset(x, 30f), 5f))
+        }
+        near(Offset(3f, 4f), pastSlop(down, Offset(26f, 38f), 5f))
+    }
+
     private fun near(expected: Offset, actual: Offset?) {
         assertEquals(expected.x, actual!!.x, 0.001f); assertEquals(expected.y, actual.y, 0.001f)
     }

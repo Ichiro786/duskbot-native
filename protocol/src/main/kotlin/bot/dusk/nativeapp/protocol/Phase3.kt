@@ -466,7 +466,15 @@ data class ComputerFrameItem(
     val version: String?,
     val imageBase64: String?,
     val mime: String,
+    val botIds: List<String> = emptyList(),
 ) {
+    // Team members can have independent screens. Never guess which member to control.
+    fun desktopBotId(requested: String?): String? = when (kind) {
+        "bot", "vps" -> id
+        "team" -> requested?.takeIf { it in botIds }
+        else -> null
+    }
+
     companion object {
         fun from(o: JsonObject): ComputerFrameItem? {
             val id = o.str("id") ?: return null
@@ -475,6 +483,7 @@ data class ComputerFrameItem(
                 id = id,
                 label = o.str("label") ?: o.str("name") ?: id,
                 kind = o.str("kind") ?: "vm",
+                botIds = o.arr("botIds")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { it.isString }?.content }.orEmpty(),
                 status = o.str("status") ?: "ready",
                 width = frame?.int("width") ?: o.int("width") ?: 1280,
                 height = frame?.int("height") ?: o.int("height") ?: 720,
@@ -485,6 +494,18 @@ data class ComputerFrameItem(
         }
     }
 }
+
+fun List<ComputerFrameItem>.forBot(botId: String?): ComputerFrameItem? =
+    firstOrNull { it.id == botId } ?: firstOrNull { botId != null && botId in it.botIds }
+
+suspend fun WorkspaceClient.joinDesktop(botId: String): String {
+    require(botId.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid desktop ID" }
+    request("POST", "/api/bots/$botId/computer/join?viewer=proxy", buildJsonObject {})
+    return "vps/$botId"
+}
+
+suspend fun WorkspaceClient.desktopScreenshot(botId: String): String? =
+    (request("POST", "/api/bots/${p3Enc(botId)}/computer/screenshot", buildJsonObject {}) as? JsonObject)?.str("png")
 
 data class ComputerFramesSnapshot(val configured: Boolean, val available: Boolean, val computers: List<ComputerFrameItem>) {
     companion object {

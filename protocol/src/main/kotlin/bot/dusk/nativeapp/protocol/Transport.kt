@@ -129,6 +129,9 @@ class DirectTransport(
 ) : Transport {
     override val label get() = origin
 
+    fun desktopSession(target: String, onStatus: (RfbStatus) -> Unit) =
+        RfbSession(RfbProtocol.websockifyUrl(origin, target, serverHandshake = true), token, onStatus, client)
+
     override suspend fun call(method: String, path: String, headers: Map<String, String>, body: ByteArray?, stream: Boolean, timeoutMs: Long): Reply {
         require(path.startsWith("/") && !path.startsWith("//"))
         val builder = Request.Builder().url(origin + path)

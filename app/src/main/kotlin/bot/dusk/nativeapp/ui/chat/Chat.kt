@@ -288,6 +288,7 @@ private fun Conversation(
     val working = threadId in state.working || bot?.busy == true
     val hasLiveText by remember(ws, threadId) { ws.streaming.map { threadId in it }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { threadId in ws.streaming.value })
     val clean = LocalDusk.current.hideTools
+    val hideFooter = LocalDusk.current.hideMessageFooter
     // Clean mode drops the tool steps between messages; a running turn still shows its live bubble and thinking.
     val entries = remember(messages, clean) { (messages?.let(ChatWarmup::timeline) ?: emptyList()).let { all -> if (clean) all.filterNot { it is Entry.Steps } else all }.asReversed() }
     // Each turn's digest shows under the last reply of that turn.
@@ -489,7 +490,7 @@ private fun Conversation(
                             onJumpToQuote = { id -> focus = id to (focus?.second ?: 0) + 1 },
                         ) }
                     }
-                    digestAt[message.id]?.let { DigestLine(it) }
+                    if (!hideFooter) digestAt[message.id]?.let { DigestLine(it) }
                     if (helpEntry != null && message.id == helpAnchor) {
                         val (helpBotId, control) = helpEntry
                         val helpBot = state.bots.firstOrNull { it.id == helpBotId }
@@ -508,7 +509,7 @@ private fun Conversation(
                             onHandBack = { haptic(Haptic.CONFIRM); ws.handBackComputer(helpBotId) },
                         )
                     }
-                    AnimatedVisibility(message == latestReply, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
+                    AnimatedVisibility((!hideFooter && message == latestReply) || reader.speaking == message.id, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
                         ReplyActions(
                             message, reader,
                             onCopy = { clipboard.setText(AnnotatedString(splitAttachments(message.text).text)); scope.launch { snackbar.showSnackbar("Copied") } },

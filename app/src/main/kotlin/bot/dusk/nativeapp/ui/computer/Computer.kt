@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -99,9 +100,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -452,6 +455,12 @@ private fun statusLine(status: LiveStatus) = when (status) {
     is LiveStatus.NeedsBrowser -> if (status.installing) "Installing the browser…" else "No browser yet"
 }
 
+internal fun pastSlop(down: Offset, current: Offset, slop: Float): Offset {
+    val displacement = current - down
+    val distance = displacement.getDistance()
+    return if (distance <= slop) Offset.Zero else displacement * ((distance - slop) / distance)
+}
+
 /**
  * The page, fitted and zoomable; touches map back to page pixels before they leave the phone. Without control, touches
  * only move the view, and a tap says how to take control.
@@ -461,6 +470,8 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
     val frame = view.frame
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var tap by remember { mutableStateOf<Offset?>(null) }
+    var clearTap by remember { mutableStateOf<Job?>(null) }
     var fling by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val drives by rememberUpdatedState(view.controller == Controller.You && view.status == LiveStatus.Live)
@@ -502,64 +513,75 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
         }
         Box(
             Modifier.fillMaxSize()
-                .pointerInput(view.page, boxW, boxH) {
+                .pointerInput(session, view.page, boxW, boxH) {
                     var lastTapAt = 0L
                     var lastTap = Offset.Zero
                     val slop = viewConfiguration.touchSlop
                     val hold = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown()
                         fling?.cancel()
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        var moved = 0f
                         var scrolling = false
                         var pinched = false
                         var holding = false
                         var last = down.position
-                        while (true) {
-                            val event = if (!scrolling && !pinched && !holding && drives) {
-                                withTimeoutOrNull(hold) { awaitPointerEvent() }
-                            } else awaitPointerEvent()
-                            if (event == null) {
-                                holding = true
-                                haptic(Haptic.LONG)
-                                val at = toPage(last)
-                                session.inputs(listOf(BrowserInput.mouse("mouseMoved", at.x, at.y), BrowserInput.mouse("mousePressed", at.x, at.y)))
-                                continue
+                        try {
+                            while (true) {
+                                val event = if (!scrolling && !pinched && !holding && drives) {
+                                    withTimeoutOrNull(hold) { awaitPointerEvent() }
+                                } else awaitPointerEvent()
+                                if (event == null) {
+                                    haptic(Haptic.LONG)
+                                    val at = toPage(last)
+                                    holding = session.inputs(listOf(BrowserInput.mouse("mouseMoved", at.x, at.y), BrowserInput.mouse("mousePressed", at.x, at.y)))
+                                    if (!holding) return@awaitEachGesture
+                                    continue
+                                }
+                                val pressed = event.changes.filter { it.pressed }
+                                if (event.changes.any { it.isConsumed }) return@awaitEachGesture
+                                if (pressed.isEmpty()) {
+                                    val up = event.changes.singleOrNull { it.id == down.id && it.changedToUp() }
+                                    if (!pinched && up == null) return@awaitEachGesture
+                                    if (up != null) {
+                                        last = up.position
+                                        if (!scrolling && !holding && pastSlop(down.position, last, slop) != Offset.Zero) return@awaitEachGesture
+                                    }
+                                    break
+                                }
+                                if (pressed.size > 1 && !holding) {
+                                    pinched = true
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val nextZoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
+                                    val anchored = centroid - center - (centroid - center - pan) * (nextZoom / zoom)
+                                    pan = bounded(anchored + event.calculatePan(), nextZoom)
+                                    zoom = nextZoom
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+                                val change = pressed.first()
+                                val delta = if (scrolling) change.positionChange() else pastSlop(down.position, change.position, slop)
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                if (holding) {
+                                    val at = toPage(change.position)
+                                    session.input(BrowserInput.drag(at.x, at.y))
+                                    change.consume()
+                                } else if (!pinched && (scrolling || delta != Offset.Zero)) {
+                                    scrolling = true
+                                    drag(change.position, delta)
+                                    change.consume()
+                                }
+                                last = change.position
                             }
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
-                            if (pressed.size > 1 && !holding) {
-                                pinched = true
-                                val centroid = event.calculateCentroid(useCurrent = true)
-                                val nextZoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
-                                val anchored = centroid - center - (centroid - center - pan) * (nextZoom / zoom)
-                                pan = bounded(anchored + event.calculatePan(), nextZoom)
-                                zoom = nextZoom
-                                event.changes.forEach { it.consume() }
-                                continue
-                            }
-                            val change = pressed.first()
-                            val delta = change.positionChange()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            moved += hypot(delta.x, delta.y)
+                        } finally {
                             if (holding) {
-                                val at = toPage(change.position)
-                                session.input(BrowserInput.drag(at.x, at.y))
-                                change.consume()
-                            } else if (!pinched && (scrolling || moved > slop)) {
-                                scrolling = true
-                                drag(change.position, delta)
-                                change.consume()
-                            }
-                            last = change.position
-                        }
-                        when {
-                            holding -> {
                                 val at = toPage(last)
                                 session.input(BrowserInput.mouse("mouseReleased", at.x, at.y))
                             }
+                        }
+                        when {
+                            holding -> Unit
                             pinched -> if (zoom < 1.04f) { zoom = 1f; pan = Offset.Zero }
                             scrolling -> if (drives) {
                                 val velocity = tracker.calculateVelocity()
@@ -587,9 +609,14 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
                                         BrowserInput.mouse("mouseMoved", at.x, at.y),
                                         BrowserInput.mouse("mousePressed", at.x, at.y, clicks),
                                         BrowserInput.mouse("mouseReleased", at.x, at.y, clicks),
-                                    ))) haptic(Haptic.TAP)
-                                lastTapAt = if (double) 0L else now
-                                lastTap = last
+                                    ))) {
+                                    haptic(Haptic.TAP)
+                                    tap = last
+                                    clearTap?.cancel()
+                                    clearTap = scope.launch { kotlinx.coroutines.delay(220); tap = null }
+                                    lastTapAt = if (double) 0L else now
+                                    lastTap = last
+                                }
                             }
                         }
                     }
@@ -603,6 +630,12 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
                     alpha = if (live) 1f else 0.4f
                 },
             )
+            tap?.let { point ->
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(Color.Black.copy(alpha = 0.6f), 14.dp.toPx(), point, style = Stroke(4.dp.toPx()))
+                    drawCircle(Color.White, 14.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+                }
+            }
         }
         if (zoom > 1f) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             Text(
