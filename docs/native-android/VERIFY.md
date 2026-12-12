@@ -1,36 +1,42 @@
-# dusk native for Android: verifying on a device, and what comes next
+# Android 0.5.0 release checks
 
-## Install the debug build
-
-1. Open the latest run of **Native Android** for the `feat/duskbot-native-android` branch in GitHub Actions and download
-   the `duskbot-native-debug-apk` artifact. It holds `app-debug.apk` and the test APK.
-2. Install with `adb install -r app-debug.apk`, or open the APK on the phone. The app is **dusk native**
-   (`bot.dusk.nativeapp.debug`). It installs next to the existing dusk bot app and does not replace it.
-3. Later builds install over it and keep your pairing: every debug build is signed with the shared key in
-   `app/debug.keystore`, and CI fails a build that isn't. Builds from before that key existed were each signed with a
-   key of their own, so a phone holding one of those must uninstall it once first.
-
-Build it yourself instead with JDK 17 and the Android SDK (platform 36):
+Use JDK 17 and Android SDK 36 from the standalone repository root.
 
 ```sh
-cd apps/android-native
-./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin
+./gradlew :app:assembleRelease
 ```
 
-## Build the release APK
+## Install and upgrade
 
-Run **Android build** from the Actions tab (Run workflow). It tests, builds `:app:assembleRelease` (R8 full mode,
-resource shrinking, baseline profile, arm64-v8a only), checks the APK isn't debuggable and holds no other ABI, and
-uploads it:
+1. Start with a paired 0.4.3 installation. Record the package, build number, active workspace and a draft.
+2. Install the same build type signed by the same key with a higher version code. The public 0.4.3 prerelease uses the debug package. Run `adb install -r app/build/outputs/apk/debug/app-debug.apk` for that package.
+3. Verify pairing, draft, preferences and workspace connection. Run `UpgradeTest` with instrumentation argument `upgradedFrom=0.4.3` on the paired Rivet fixture. Use a separate clean emulator for the offline checks.
 
-- `duskbot-native-release-arm64-v8a`, signed, when the repository secrets `DUSK_ANDROID_KEYSTORE_BASE64` (the keystore,
-  base64), `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` are set;
-- `duskbot-native-release-arm64-v8a-UNSIGNED` otherwise. It won't install until signed:
-  `apksigner sign --ks <your keystore> app-release-unsigned.apk`.
+## Back and accessibility gates
 
-Locally, the same environment variables (`DUSK_ANDROID_KEYSTORE` as a path) or Gradle properties (`duskKeystore`,
-`duskKeystorePassword`, `duskKeyAlias`, `duskKeyPassword`) sign `./gradlew :app:assembleRelease`.
+On a clean API 35 emulator with animations enabled, CI runs the following commands.
+
+```sh
+adb shell settings put secure show_ime_with_hard_keyboard 1
+./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
+```
+
+The back test dispatches predictive progress, cancel and commit through the activity. It checks the foreground destination and chat semantics. On a gesture-navigation phone, also inspect the pixels.
+
+- Open both a pinned tile and a row. Cancel a slow edge swipe, then commit. Repeat immediately during opening and with rapid back taps. Confirm one return, the approved shrink and no translucent chat over Your bots.
+- Interrupt the gesture or settle by leaving the app. Reopen via Recents and launcher. Check cancellation keeps chat, a committed pop keeps Home, and the next open and close work. Repeat after a cold notification link and with Restore last chat.
+- Open `duskbot://bot/a%2Fb` and scan `duskbot://signin?c=%zz`. Both must leave the app usable.
+- Test TalkBack, keyboard navigation and 200% fonts. Check dialog actions, menu and sheet dismissal, Find below the status and chat bars, and call controls. Check connection and call announcements. Measure contrast in light and dark themes.
+- Rotate or change font size during a call. Verify the mic stays active, headset and speaker selection work and backgrounding ends capture with a reason. Check one notification after repeated recreation.
+- On disposable test data, simulate vault failure. Retry and Cancel must preserve the file. Confirm reset separately. Test offline edits, rejected approvals, Retry and Discard after restart.
+
+## Release artifacts
+
+The manual **Android build** workflow packages a debug update, the arm64 release APK and `SHA256SUMS`. Release signing requires the four `DUSK_ANDROID_KEYSTORE_BASE64`, `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` secrets. Without them the artifact explicitly marks the release APK unsigned.
+
+Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release certificate with `apksigner verify --print-certs`. The updater matches `duskbot-native-0.5.0-debug.apk` or `duskbot-native-0.5.0-release.apk` and requires the checksum file alongside the matching APK. Never publish an unsigned build. Artifact creation does not publish a GitHub release.
 
 ## Pair it, using a test workspace
 
@@ -58,20 +64,9 @@ Check, in order:
 9. **Second place**: pair another workspace from settings, switch between the two from the home header, and forget
    one.
 
-## Run the tests
+## Paired integration tests
 
-- JVM: `./gradlew :protocol:test :app:testDebugUnitTest`.
-- Interop against a throwaway workspace, from the repo root:
-  `node --experimental-strip-types apps/android-native/tools/phone-fixture.ts /tmp/fixture.json`. Then run
-  `./gradlew :protocol:test -Ddusk.fixture=/tmp/fixture.json` in `apps/android-native`. Start the fixture again before
-  each run: its companion link redeems once. Set `NATIVE_FIXTURE_CHROME` to a Chrome binary for the browser tests.
-  The fixture's Chrome reaches no internet, and the workspace's egress gate refuses local pages, so the tests that open
-  google.com or example.com fail there with 422; `leftViewsFreeTheirPlace*`, `liveBrowser` and the pairing tests run.
-- Instrumented, on an emulator or a phone: start the fixture with `PHONE_HOST=10.0.2.2 LINK_OUT=/tmp/link.txt`, then
-  run `tools/ci-emulator.sh <apk dir> <out dir> /tmp/link.txt`. Screenshots land in `<out dir>/shots`. On CI, a push
-  whose commit message contains `[shots]` commits them to `docs/native-android/screenshots`: home and chat in each
-  preset, Tonal in Light and Black, AMOLED Pixel in Light, the + picker over the open keyboard, a sent message, settings,
-  appearance, a profile and search.
+The TypeScript fixture imports the full upstream workspace, companion and link service. Use its monorepo checkout for `apps/android-native/tools/phone-fixture.ts`. Pass the resulting JSON to `./gradlew :protocol:test -Ddusk.fixture=/tmp/fixture.json` here. The offline emulator job needs no server.
 
 ## Check the size
 
@@ -86,21 +81,14 @@ tables); after it, 13.2 MB; with arm64-v8a only, 9,889,883 bytes. The disk cache
 measurements, and how to run the `:benchmark` Macrobenchmark on a paired phone (`./gradlew :app:installBenchmark`, pair
 it once, then `./gradlew :benchmark:connectedBenchmarkAndroidTest`).
 
-## What comes next
+## Capture a baseline profile
 
-The rows marked *Not built* or *Partial* in [PARITY.md](PARITY.md) are the remaining work. In the order that
-matters most:
+Install and pair the benchmark variant on an arm64 device with a visible bot. Run the generator separately from timing measurements.
 
-1. **Push while closed (row 28).** Register `bot.dusk.nativeapp` in the workspace's Firebase project. Then add FCM
-   and `POST /api/mobile/push` the way `apps/mobile` does.
-2. **More card kinds (row 21).** Add credential, sign-in, connector, setup, routine and model cards, one composable
-   each. Until then, an unknown kind renders as its text.
-3. **Rooms (row 16).** Add the @mention menu and the member list.
-4. **Steer and queued messages (row 14),** and the chat menu: find, model and share (row 18).
-5. **An outbox that survives a restart (row 30).** Persist failed sends and resend them with WorkManager once the
-   app is back online.
-6. **App links (row 4).** Add this app's signing key to `assetlinks.json` before `https://dusk.bot` links can open
-   it directly.
-7. **Material 3 Expressive.** `MaterialExpressiveTheme`, `MotionScheme.expressive()` and `LoadingIndicator` are
-   internal or missing in Material 3 1.4. The app uses `MaterialTheme` and its own morphing loader until the toolchain
-   moves to compileSdk 37 and AGP 9.1, which the newer Compose and Material releases need.
+```sh
+./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.benchmark.ChatBaselineProfile
+```
+
+Collect the generated baseline profile from the managed test output, review it against `app/src/main/baseline-prof.txt`, and rebuild to verify `assets/dexopt/baseline.prof`. The hand-written profile remains in place until capture and validation.
+
+See [known issues](KNOWN_ISSUES.md) for remaining release dependencies.

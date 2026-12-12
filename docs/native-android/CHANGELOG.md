@@ -1,6 +1,19 @@
 # dusk native for Android: changes
 
-## Unreleased
+## 0.5.0 release candidate
+
+- Back from chat has a Home fallback when history is missing. Interrupted Home and chat transitions release their overlay on resume. The 0.4.3 upgrade check includes the approved shrink into the originating row or pinned tile.
+- Malformed bot and sign-in links are rejected. GitHub install links prefill the import form and still require confirmation.
+- An unreadable vault offers retry and a confirmed reset. Settings recover from file corruption. Recreating the activity reuses its notification collector.
+- New sends can reach encrypted storage while another send waits. Refused messages retain Retry, Discard and follow-up mode. Failed edits keep their text, and card answers and Undo wait for acceptance.
+- Computer control comes from the initial snapshot as well as live updates. Streaming batches rapid text changes.
+- Voice calls stay awake and survive configuration changes. Leaving the app ends the call with a reason. Microphone errors stop capture and cancelled requests clear the asking indicator.
+- Provider setup supports Azure, Bedrock, Vertex and custom endpoint fields. Only the API key is sealed.
+- TalkBack gets headings, status announcements and dismissible panes. Chat measures its header including Find. Keyboard users can reach composer actions.
+
+See [verification](VERIFY.md) and [known issues](KNOWN_ISSUES.md) before publishing.
+
+## Earlier changes since the last notes
 
 ### Browser views that were left now free their place
 
