@@ -68,11 +68,11 @@ class VoiceCall(
     private val botId: String,
     private val botName: String,
     private val config: VoiceCallConfig,
-) {
+) : ServiceCall {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _ui = MutableStateFlow(CallUi())
-    val ui: StateFlow<CallUi> = _ui
+    override val ui: StateFlow<CallUi> = _ui
 
     /** Microphone and playback loudness, 0..1, for the waveform; written from audio threads. */
     @Volatile var micLevel = 0f
@@ -102,7 +102,7 @@ class VoiceCall(
     private var previousMode: Int? = null
 
     @Synchronized
-    fun start() {
+    override fun start() {
         if (previousMode != null || _ui.value.phase == CallUi.Phase.Ended) return
         try {
             val mode = audio.mode
@@ -123,7 +123,7 @@ class VoiceCall(
         }
     }
 
-    fun setMuted(muted: Boolean) {
+    override fun setMuted(muted: Boolean) {
         _ui.update { it.copy(muted = muted) }
         if (muted) socket?.send(GeminiLive.audioEnd())
     }
@@ -138,7 +138,7 @@ class VoiceCall(
     }
 
     @Synchronized
-    fun end(reason: String? = null) {
+    override fun end(reason: String?) {
         if (_ui.value.phase == CallUi.Phase.Ended) return
         _ui.update { it.copy(phase = CallUi.Phase.Ended, ended = reason, asking = null) }
         socket?.close(1000, "call ended")

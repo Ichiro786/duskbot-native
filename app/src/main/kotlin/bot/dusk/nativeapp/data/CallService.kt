@@ -11,38 +11,54 @@ import androidx.core.app.NotificationCompat
 import bot.dusk.nativeapp.MainActivity
 import bot.dusk.nativeapp.R
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
+
+interface ServiceCall {
+    val ui: StateFlow<CallUi>
+    fun start()
+    fun end(reason: String? = null)
+    fun setMuted(muted: Boolean)
+}
 
 /** Started from the visible call screen after microphone permission. No call data goes into intents. */
 class CallService : Service() {
     private val scope = MainScope()
-    private var active: VoiceCall? = null
+    private var active: ServiceCall? = null
     private var observer: Job? = null
     private var generation = 0
+    private var latestStartId = 0
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Notification controls also advance the service start id.
+        latestStartId = startId
         if (intent?.action == START) {
-            if (intent.getIntExtra(ID, -1) != sequence) return idle()
-            val call = pending ?: return idle()
-            pending = null
-            observer?.cancel()
-            active?.end()
-            active = call
-            generation = sequence
+            val requested = intent.getIntExtra(ID, -1)
             try {
                 getSystemService(NotificationManager::class.java).createNotificationChannel(
                     NotificationChannel(CHANNEL, "Voice calls", NotificationManager.IMPORTANCE_LOW)
                 )
-                if (call.ui.value.phase == CallUi.Phase.Ended) { stopSelf(); return START_NOT_STICKY }
-                startForeground(NOTICE, notification(false))
+                // Even a superseded or already ended start owes Android a foreground promotion.
+                startForeground(NOTICE, notification(false, requested))
+                if (requested != sequence) return idle(startId)
+                val call = pending ?: return idle(startId)
+                pending = null
+                observer?.cancel()
+                active?.end()
+                active = null
+                if (call.ui.value.phase == CallUi.Phase.Ended) return idle(startId)
+                active = call
+                generation = requested
                 call.start()
                 observer = scope.launch {
                     var muted = false
                     call.ui.collect { state ->
                         if (state.phase == CallUi.Phase.Ended) {
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            if (active === call) {
+                                active = null
+                                idle(latestStartId)
+                            }
                             cancel()
                         } else if (state.muted != muted) {
                             muted = state.muted
@@ -52,11 +68,17 @@ class CallService : Service() {
                     }
                 }
             } catch (_: RuntimeException) {
-                call.end("Couldn’t start microphone service. Check microphone access and retry.")
-                stopSelf()
+                if (requested == sequence) {
+                    val reason = "Couldn’t start microphone service. Check microphone access and retry."
+                    pending?.end(reason)
+                    pending = null
+                    active?.end(reason)
+                    active = null
+                }
+                return idle(startId)
             }
         } else {
-            val call = active ?: return idle()
+            val call = active ?: return idle(startId)
             val state = call.ui.value
             if (state.acceptsControl(generation, intent?.getIntExtra(ID, -1) ?: -1)) {
                 when (intent?.action) {
@@ -68,12 +90,15 @@ class CallService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun idle(): Int {
-        if (active == null && pending == null) stopSelf()
+    private fun idle(startId: Int): Int {
+        if (active == null && pending == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        }
         return START_NOT_STICKY
     }
 
-    private fun notification(muted: Boolean): Notification {
+    private fun notification(muted: Boolean, generation: Int = this.generation): Notification {
         fun control(action: String) = PendingIntent.getService(this, generation,
             Intent(this, CallService::class.java).setAction(action).putExtra(ID, generation), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
@@ -100,10 +125,10 @@ class CallService : Service() {
         private const val ID = "call"
         private const val CHANNEL = "voice_calls"
         private const val NOTICE = 5802
-        private var pending: VoiceCall? = null
+        private var pending: ServiceCall? = null
         private var sequence = 0
 
-        fun begin(context: Context, call: VoiceCall) {
+        fun begin(context: Context, call: ServiceCall) {
             pending?.end()
             pending = call
             try {
