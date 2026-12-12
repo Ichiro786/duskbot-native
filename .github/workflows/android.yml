@@ -18,7 +18,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - name: Test
-        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin
+        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin :benchmark:compileProfileKotlin
 
       - name: Check Play bundle
         run: |
@@ -39,6 +39,30 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/duskbot-native-$version-debug.apk"
 
+      - name: Configure release push
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DUSK_FCM_APP_ID: ${{ secrets.DUSK_FCM_APP_ID || vars.DUSK_FCM_APP_ID }}
+          DUSK_FCM_API_KEY: ${{ secrets.DUSK_FCM_API_KEY || vars.DUSK_FCM_API_KEY }}
+          DUSK_FCM_PROJECT_ID: ${{ secrets.DUSK_FCM_PROJECT_ID || vars.DUSK_FCM_PROJECT_ID }}
+          DUSK_FCM_SENDER_ID: ${{ secrets.DUSK_FCM_SENDER_ID || vars.DUSK_FCM_SENDER_ID }}
+        run: |
+          keys=(DUSK_FCM_APP_ID DUSK_FCM_API_KEY DUSK_FCM_PROJECT_ID DUSK_FCM_SENDER_ID)
+          count=0
+          for key in "${keys[@]}"; do
+            if [[ -n "${!key}" ]]; then
+              [[ "${!key}" =~ ^[a-zA-Z0-9._:-]+$ ]] || { echo "::error::Invalid $key"; exit 1; }
+              count=$((count+1))
+            fi
+          done
+          case "$count" in
+            0) echo "Release push disabled" >> "$GITHUB_STEP_SUMMARY" ;;
+            4)
+              for key in "${keys[@]}"; do printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_ENV"; done
+              echo "Release push enabled" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::Configure all four Firebase identifiers or none"; exit 1 ;;
+          esac
+
       # Release: R8 full mode, resource shrinking, baseline profile, arm64-v8a only, not debuggable.
       # Signed with the repository's release key when its secrets are set; never with a committed or generated key.
       - name: Decode release key
@@ -58,13 +82,28 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::No release signing secrets (DUSK_ANDROID_KEYSTORE_BASE64, DUSK_ANDROID_KEYSTORE_PASSWORD, DUSK_ANDROID_KEY_ALIAS, DUSK_ANDROID_KEY_PASSWORD): the release APK is unsigned and must be signed before it installs."
           fi
-      - name: Build release APK
+      - name: Build release APK and signed Play bundle
         if: github.event_name == 'workflow_dispatch'
         env:
           DUSK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.DUSK_ANDROID_KEYSTORE_PASSWORD }}
           DUSK_ANDROID_KEY_ALIAS: ${{ secrets.DUSK_ANDROID_KEY_ALIAS }}
           DUSK_ANDROID_KEY_PASSWORD: ${{ secrets.DUSK_ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease
+        run: |
+          ./gradlew :app:assembleRelease
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then
+            ./gradlew :app:bundlePlay --rerun-tasks
+            bundle=app/build/outputs/bundle/play/app-play.aab
+            jarsigner -J-Duser.language=en -verify "$bundle" | grep -F 'jar verified.'
+            test -s app/build/outputs/mapping/play/mapping.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && steps.key.outputs.signed == 'true'
+        with:
+          name: duskbot-native-play-signed
+          path: |
+            app/build/outputs/bundle/play/app-play.aab
+            app/build/outputs/mapping/play/mapping.txt
+          if-no-files-found: error
       - name: Check release APK
         id: apk
         if: github.event_name == 'workflow_dispatch'
@@ -135,7 +174,7 @@ jobs:
           disable-animations: false
           script: |
             adb shell settings put secure show_ime_with_hard_keyboard 1
-            ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
+            ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest,bot.dusk.nativeapp.AccessibilityTest,bot.dusk.nativeapp.CallServiceTest,bot.dusk.nativeapp.AttachmentUiTest,bot.dusk.nativeapp.ChatPartsUiTest,bot.dusk.nativeapp.GenUiUiTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

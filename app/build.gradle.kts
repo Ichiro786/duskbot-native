@@ -88,7 +88,15 @@ android {
             versionNameSuffix = "-benchmark"
             matchingFallbacks += listOf("release")
         }
+        create("profile") {
+            initWith(getByName("benchmark"))
+            isShrinkResources = false
+            isMinifyEnabled = false
+            matchingFallbacks += listOf("release")
+        }
     }
+
+    sourceSets.getByName("profile").manifest.srcFile("src/benchmark/AndroidManifest.xml")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

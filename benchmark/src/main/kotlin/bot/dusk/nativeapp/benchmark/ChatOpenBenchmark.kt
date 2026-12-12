@@ -78,25 +78,9 @@ class ChatOpenBenchmark {
     }
 }
 
-@RunWith(AndroidJUnit4::class)
-class ChatBaselineProfile {
-    @get:Rule val rule = androidx.benchmark.macro.junit4.BaselineProfileRule()
+internal const val PACKAGE = "bot.dusk.nativeapp.benchmark"
 
-    @Test fun startupAndChat() = rule.collect(packageName = PACKAGE) {
-        pressHome()
-        startActivityAndWait()
-        scrollBothWays("home")
-        openFirstChat()
-        scrollBothWays("transcript")
-        device.pressBack()
-        check(device.wait(Until.hasObject(By.res("home")), 10_000))
-        device.waitForIdle()
-    }
-}
-
-private const val PACKAGE = "bot.dusk.nativeapp.benchmark"
-
-private fun MacrobenchmarkScope.openFirstChat() {
+internal fun MacrobenchmarkScope.openFirstChat() {
     val name = InstrumentationRegistry.getArguments().getString("bot")
     val row = By.res(if (name != null) Pattern.compile("(row|tile)\\.${Pattern.quote(name)}") else Pattern.compile("(row|tile)\\..+"))
     check(device.wait(Until.hasObject(row), 30_000)) { "No chat on the home: pair the benchmark build with a workspace first" }
@@ -105,7 +89,7 @@ private fun MacrobenchmarkScope.openFirstChat() {
     device.waitForIdle()
 }
 
-private fun MacrobenchmarkScope.scrollBothWays(tag: String) {
+internal fun MacrobenchmarkScope.scrollBothWays(tag: String) {
     val bounds = checkNotNull(device.findObject(By.res(tag))).visibleBounds
     val x = bounds.centerX()
     val top = bounds.top + bounds.height() / 4
