@@ -69,6 +69,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -145,25 +146,27 @@ object Routes {
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
 
+    private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
     fun chat(botId: String, thread: String? = null, message: String? = null) =
-        "chat/$botId" + listOfNotNull(thread?.let { "thread=$it" }, message?.let { "message=$it" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
-    fun room(roomId: String, message: String? = null) = "room/$roomId" + (message?.let { "?message=${android.net.Uri.encode(it)}" } ?: "")
-    fun profile(botId: String) = "profile/$botId"
+        "chat/${encode(botId)}" + listOfNotNull(thread?.let { "thread=${encode(it)}" }, message?.let { "message=${encode(it)}" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
+    fun room(roomId: String, message: String? = null) = "room/${encode(roomId)}" + (message?.let { "?message=${encode(it)}" } ?: "")
+    fun profile(botId: String) = "profile/${encode(botId)}"
     fun browser(botId: String, thread: String?, url: String? = null): String {
         val params = listOfNotNull(
-            thread?.let { "thread=${android.net.Uri.encode(it)}" },
-            url?.takeIf { it.isNotBlank() }?.let { "url=${android.net.Uri.encode(it)}" },
+            thread?.let { "thread=${encode(it)}" },
+            url?.takeIf { it.isNotBlank() }?.let { "url=${encode(it)}" },
         )
-        return "browser/$botId" + if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return "browser/${encode(botId)}" + if (params.isEmpty()) "" else "?${params.joinToString("&")}"
     }
-    fun agent(botId: String, page: String) = "agent/$botId/$page"
-    fun instabox(placeId: String) = "settings/instabox/$placeId"
-    fun provider(id: String) = "settings/providers/$id"
-    fun chatApps(botId: String) = "settings/connectors/chat/$botId"
-    fun pluginDetail(appId: String) = "settings/plugins/${android.net.Uri.encode(appId)}"
-    fun liveCall(botId: String, thread: String? = null) = "call/$botId" + (thread?.let { "?thread=${android.net.Uri.encode(it)}" } ?: "")
-    fun desktopViewer(botId: String? = null) = "desktop" + (botId?.let { "?bot=${android.net.Uri.encode(it)}" } ?: "")
-    fun routines(botId: String? = null) = "settings/routines" + (botId?.let { "?bot=$it" } ?: "")
+    fun agent(botId: String, page: String) = "agent/${encode(botId)}/${encode(page)}"
+    fun instabox(placeId: String) = "settings/instabox/${encode(placeId)}"
+    fun provider(id: String) = "settings/providers/${encode(id)}"
+    fun chatApps(botId: String) = "settings/connectors/chat/${encode(botId)}"
+    fun pluginDetail(appId: String) = "settings/plugins/${encode(appId)}"
+    fun liveCall(botId: String, thread: String? = null) = "call/${encode(botId)}" + (thread?.let { "?thread=${encode(it)}" } ?: "")
+    fun desktopViewer(botId: String? = null) = "desktop" + (botId?.let { "?bot=${encode(it)}" } ?: "")
+    fun routines(botId: String? = null) = "settings/routines" + (botId?.let { "?bot=${encode(it)}" } ?: "")
 }
 
 val LocalSnackbar = staticCompositionLocalOf { SnackbarHostState() }
@@ -186,7 +189,7 @@ fun AppRoot(model: AppModel) {
             // Test tags double as resource ids, so UiAutomator (the Macrobenchmark) can find rows and the transcript.
             Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
-                Graph(nav, model, settled, start = if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
+                GuardedGraph(nav, model, settled, if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
                 bot.dusk.nativeapp.ui.settings.PreparedMessagePrompt(model)
                 MenuLayer(menus)
@@ -262,9 +265,13 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
             target.startsWith("room:") && snapshot.rooms.any { it.id == id } -> nav.navigate(Routes.room(id))
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(places?.places?.isNotEmpty(), pair) {
+        if (pair is bot.dusk.nativeapp.PairState.Working || pair is bot.dusk.nativeapp.PairState.Failed) return@LaunchedEffect
         model.open.collect { target ->
             if (places?.places.isNullOrEmpty()) return@collect
+            if (nav.currentDestination?.route?.startsWith("pair") == true) {
+                nav.navigate(Routes.HOME) { popUpTo(0) }
+            }
             when {
                 target.pluginId != null -> nav.navigate(Routes.pluginDetail(target.pluginId)) { launchSingleTop = true }
                 target.installUrl != null -> nav.navigate(Routes.TEMPLATES) { launchSingleTop = true }
@@ -285,6 +292,51 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     }
 }
 
+internal enum class ChatBack { Ignore, Pop, Home }
+
+internal fun chatBack(front: Boolean, hasPrevious: Boolean) = when {
+    !front -> ChatBack.Ignore
+    hasPrevious -> ChatBack.Pop
+    else -> ChatBack.Home
+}
+
+internal fun interruptedChat(routes: List<String?>) = Routes.HOME in routes && routes.any(ScreenMotion::isChat)
+
+@Composable
+private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Appearance, start: String) {
+    val visible by nav.visibleEntries.collectAsStateWithLifecycle()
+    val current by nav.currentBackStackEntryAsState()
+    // Register first. NavHost owns the gesture, including cancellation, and overlays take precedence.
+    // Keep a callback while a popped chat is still visible so another back cannot leave Home mid-close.
+    androidx.activity.compose.BackHandler(
+        enabled = ScreenMotion.isChat(current?.destination?.route) || visible.any { ScreenMotion.isChat(it.destination.route) },
+    ) {
+        current?.takeIf { ScreenMotion.isChat(it.destination.route) }?.let { ScreenNav(nav, it).popBackStack() }
+    }
+
+    // A paused seek can leave NavHost and its shared overlay between entries. Dispose both together,
+    // retaining the controller and its committed destination. Never time out a finger-held gesture.
+    var generation by remember(nav) { mutableStateOf(0) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner, nav) {
+        var interrupted = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            val moving = interruptedChat(nav.visibleEntries.value.map { it.destination.route })
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> interrupted = moving
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    if (interrupted || moving) generation++
+                    interrupted = false
+                }
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    androidx.compose.runtime.key(generation) { Graph(nav, model, appearance, start) }
+}
+
 /**
  * The navigation one screen may do: only while that screen is the one in front. A second tap during a transition then
  * doesn't stack a second copy of a chat, and a second tap on a back arrow doesn't pop past the screen behind (which, from
@@ -293,7 +345,17 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
 private class ScreenNav(private val nav: NavHostController, private val entry: NavBackStackEntry) {
     private val front get() = nav.currentBackStackEntry?.id == entry.id
     fun navigate(route: String, builder: NavOptionsBuilder.() -> Unit = {}) { if (front) nav.navigate(route, builder) }
-    fun popBackStack(): Boolean = front && nav.popBackStack()
+    fun popBackStack(): Boolean {
+        if (!ScreenMotion.isChat(entry.destination.route)) return front && nav.popBackStack()
+        return when (chatBack(front, previousBackStackEntry != null)) {
+            ChatBack.Ignore -> false
+            ChatBack.Pop -> nav.popBackStack()
+            ChatBack.Home -> {
+                nav.navigate(Routes.HOME) { popUpTo(entry.destination.id) { inclusive = true } }
+                true
+            }
+        }
+    }
     val previousBackStackEntry: NavBackStackEntry? get() = nav.previousBackStackEntry
 }
 

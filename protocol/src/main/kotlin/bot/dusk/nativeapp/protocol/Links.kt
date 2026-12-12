@@ -50,6 +50,8 @@ sealed interface Scanned {
     data class SignIn(val email: String, val code: String?, val preview: Boolean) : Scanned
 }
 
+internal val linkId = Regex("^[A-Za-z0-9_.:-]{1,200}$")
+
 object Links {
     private val B64URL = Regex("^[A-Za-z0-9_-]+$")
     private val RELAY_ID = Regex("^[a-z2-7]{10}$")
@@ -171,7 +173,10 @@ object Links {
     /** `duskbot://signin?c=...&email=...&s=...` (shared/mobile-link.ts parseSignInLink). */
     fun signIn(link: String): Scanned.SignIn {
         val query = link.substringAfter('?', "").split('&').mapNotNull {
-            val i = it.indexOf('='); if (i <= 0) null else it.substring(0, i) to java.net.URLDecoder.decode(it.substring(i + 1), "UTF-8")
+            val i = it.indexOf('=')
+            if (i <= 0) null else try {
+                it.substring(0, i) to URLDecoder.decode(it.substring(i + 1), "UTF-8")
+            } catch (_: IllegalArgumentException) { null }
         }.toMap()
         val email = query["email"].orEmpty().trim().takeIf { it.length <= 254 && Regex("^[^\\s@]+@[^\\s@]+$").matches(it) }.orEmpty()
         val code = query["c"]?.uppercase()?.takeIf { Regex("^[A-Z]{8}$").matches(it) }
@@ -215,6 +220,6 @@ object Links {
         val value = appLinkFromUniversal(link) ?: link.trim()
         val url = runCatching { URI(value) }.getOrNull() ?: return null
         if (url.scheme != "duskbot" || (url.host ?: "") != "open") return null
-        return query(url.rawQuery).filter { (key, v) -> key in setOf("env", "bot", "group", "thread", "message", "view") && Regex("^[A-Za-z0-9_.:-]{1,200}$").matches(v) }
+        return query(url.rawQuery).filter { (key, v) -> key in setOf("env", "bot", "group", "thread", "message", "view") && linkId.matches(v) }
     }
 }
