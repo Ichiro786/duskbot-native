@@ -20,6 +20,16 @@ jobs:
       - name: Test
         run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin
 
+      - name: Check Play bundle
+        run: |
+          ./gradlew :app:bundlePlay
+          bundle=app/build/outputs/bundle/play/app-play.aab
+          unzip -tq "$bundle"
+          unzip -p "$bundle" base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/play-manifest.pb"
+          test -s "$RUNNER_TEMP/play-manifest.pb"
+          if grep -aFq 'android.permission.REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/play-manifest.pb"; then exit 1; fi
+          unzip -l "$bundle" | grep 'baseline.prof'
+
       - name: Package update for existing debug installations
         if: github.event_name == 'workflow_dispatch'
         run: |

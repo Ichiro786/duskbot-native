@@ -72,6 +72,10 @@ android {
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
         /**
          * What the Macrobenchmark (`:benchmark`) measures: release code (R8, not debuggable, baseline profile applied),
          * signed with the public debug key so it installs, under its own id so it never replaces the app in use.

@@ -46,6 +46,25 @@ class ChatOpenBenchmark {
     @Test fun coldOpenChatBaselineProfile() = run(StartupMode.COLD, CompilationMode.Partial())
     @Test fun warmOpenChat() = run(StartupMode.WARM, CompilationMode.Partial())
 
+    @Test fun scrollHomeAndChat() = rule.measureRepeated(
+        packageName = PACKAGE,
+        metrics = listOf(FrameTimingMetric()),
+        iterations = 5,
+        compilationMode = CompilationMode.Partial(),
+        setupBlock = {
+            pressHome()
+            startActivityAndWait()
+            check(device.wait(Until.hasObject(By.res("home")), 30_000))
+            device.waitForIdle()
+        },
+    ) {
+        scrollBothWays("home")
+        openFirstChat()
+        scrollBothWays("transcript")
+        device.pressBack()
+        check(device.wait(Until.hasObject(By.res("home")), 10_000))
+    }
+
     private fun run(startup: StartupMode, compilation: CompilationMode) = rule.measureRepeated(
         packageName = PACKAGE,
         metrics = metrics,
@@ -66,7 +85,9 @@ class ChatBaselineProfile {
     @Test fun startupAndChat() = rule.collect(packageName = PACKAGE) {
         pressHome()
         startActivityAndWait()
+        scrollBothWays("home")
         openFirstChat()
+        scrollBothWays("transcript")
         device.pressBack()
         check(device.wait(Until.hasObject(By.res("home")), 10_000))
         device.waitForIdle()
@@ -81,5 +102,16 @@ private fun MacrobenchmarkScope.openFirstChat() {
     check(device.wait(Until.hasObject(row), 30_000)) { "No chat on the home: pair the benchmark build with a workspace first" }
     device.findObject(row).click()
     check(device.wait(Until.hasObject(By.res("transcript")), 15_000)) { "The chat didn't open" }
+    device.waitForIdle()
+}
+
+private fun MacrobenchmarkScope.scrollBothWays(tag: String) {
+    val bounds = checkNotNull(device.findObject(By.res(tag))).visibleBounds
+    val x = bounds.centerX()
+    val top = bounds.top + bounds.height() / 4
+    val bottom = bounds.bottom - bounds.height() / 4
+    check(device.swipe(x, bottom, x, top, 30))
+    device.waitForIdle()
+    check(device.swipe(x, top, x, bottom, 30))
     device.waitForIdle()
 }

@@ -190,7 +190,7 @@ fun LazyListScope.tonalHome(
     }
     if (rows.isNotEmpty()) item(key = "chats-gap") { Spacer(Modifier.height(10.dp)) }
     rows.forEachIndexed { index, row ->
-        item(key = keys[index]) {
+        item(key = keys[index], contentType = if (keys[index].startsWith("folder-")) "folder" else "chat") {
             Box(homeItem().padding(horizontal = 12.dp, vertical = 1.dp)) { row(index == 0, index == rows.lastIndex) }
         }
     }

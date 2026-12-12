@@ -481,7 +481,7 @@ fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(REQUIRED_NOTICE, style = MaterialTheme.typography.bodyMedium)
         }
-        UpdateRows()
+        if (BuildConfig.BUILD_TYPE != "play") UpdateRows()
         SectionLabel("Licences")
         SettingRow("dusk bot", "PolyForm Noncommercial 1.0.0", onClick = { reading = "LICENSE" })
         SettingRow("Google Sans Flex", "SIL Open Font License 1.1", onClick = { reading = "google-sans-flex-OFL.txt" })
