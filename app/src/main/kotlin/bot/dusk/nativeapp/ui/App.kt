@@ -41,6 +41,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -169,6 +172,21 @@ object Routes {
     fun routines(botId: String? = null) = "settings/routines" + (botId?.let { "?bot=${encode(it)}" } ?: "")
 }
 
+@Composable
+private fun VaultRecovery(model: AppModel) {
+    var confirm by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(if (confirm) "Erase saved pairings?" else "Can’t open saved pairings") },
+        text = { Text(if (confirm) "This removes all pairings, account credentials and voice keys from this phone. You’ll need to pair again."
+            else "Unlock this phone and try again. Reset only if you can’t recover your pairings.") },
+        confirmButton = {
+            TextButton(onClick = { model.loadVault(reset = confirm) }) { Text(if (confirm) "Erase pairings" else "Try again") }
+        },
+        dismissButton = { TextButton(onClick = { confirm = !confirm }) { Text(if (confirm) "Cancel" else "Reset…") } },
+    )
+}
+
 val LocalSnackbar = staticCompositionLocalOf { SnackbarHostState() }
 val LocalModel = staticCompositionLocalOf<AppModel> { error("no model") }
 
@@ -177,6 +195,11 @@ fun AppRoot(model: AppModel) {
     val appearance by model.appearance.collectAsStateWithLifecycle()
     val places by model.places.collectAsStateWithLifecycle()
     val settled = appearance ?: return
+    val unavailable by model.vaultUnavailable.collectAsStateWithLifecycle()
+    if (unavailable) {
+        DuskTheme(settled) { VaultRecovery(model) }
+        return
+    }
     val vault = places ?: return
     DuskTheme(settled) {
         val snackbar = remember { SnackbarHostState() }
@@ -266,7 +289,7 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
         }
     }
     LaunchedEffect(places?.places?.isNotEmpty(), pair) {
-        if (pair is bot.dusk.nativeapp.PairState.Working || pair is bot.dusk.nativeapp.PairState.Failed) return@LaunchedEffect
+        if (pair is bot.dusk.nativeapp.PairState.Working) return@LaunchedEffect
         model.open.collect { target ->
             if (places?.places.isNullOrEmpty()) return@collect
             if (nav.currentDestination?.route?.startsWith("pair") == true) {

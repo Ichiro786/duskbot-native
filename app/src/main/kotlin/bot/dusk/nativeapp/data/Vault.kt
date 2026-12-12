@@ -80,23 +80,32 @@ class Vault(context: Context) {
         return cipher.doFinal(raw, 12, raw.size - 12)
     }
 
-    /** Empty when there is no vault yet, or when it cannot be opened now (the app then starts unpaired). */
-    suspend fun read(): VaultContents = lock.withLock { readLocked() ?: VaultContents(install = UUID.randomUUID().toString()) }
-
-    /** Null when a vault exists but cannot be opened, so nothing is ever written over the pairings it holds. */
-    private suspend fun readLocked(): VaultContents? = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext VaultContents(install = UUID.randomUUID().toString())
-        runCatching { WireJson.decodeFromString(VaultContents.serializer(), String(open(file.readBytes()))) }.getOrNull()
+    private suspend fun <T> access(block: () -> T): T = lock.withLock {
+        withContext(Dispatchers.IO) {
+            try { block() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { throw java.io.IOException("Could not access saved pairings", e) }
+        }
     }
 
-    /** Throws when the vault exists but cannot be opened: a change is never written over pairings it could not read. */
-    suspend fun update(change: (VaultContents) -> VaultContents): VaultContents = lock.withLock {
-        val next = change(readLocked() ?: throw java.io.IOException("the vault cannot be opened"))
-        withContext(Dispatchers.IO) {
-            val temp = File(file.parentFile, "vault.tmp")
-            temp.writeBytes(seal(WireJson.encodeToString(VaultContents.serializer(), next).toByteArray()))
-            if (!temp.renameTo(file)) { file.delete(); temp.renameTo(file) }
-        }
+    private fun readLocked(): VaultContents {
+        if (!file.exists()) return VaultContents(install = UUID.randomUUID().toString())
+        return WireJson.decodeFromString(VaultContents.serializer(), String(open(file.readBytes())))
+    }
+
+    suspend fun read() = access { readLocked() }
+
+    /** Only called from the confirmed recovery dialog. Never replace an unreadable vault on update. */
+    suspend fun reset() = access {
+        java.nio.file.Files.deleteIfExists(file.toPath())
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    }
+
+    suspend fun update(change: (VaultContents) -> VaultContents): VaultContents = access {
+        val next = change(readLocked())
+        val temp = File(file.parentFile, "vault.tmp")
+        temp.writeBytes(seal(WireJson.encodeToString(VaultContents.serializer(), next).toByteArray()))
+        java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         next
     }
 

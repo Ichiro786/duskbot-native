@@ -85,6 +85,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private val _vault = MutableStateFlow<VaultContents?>(null)
     val places: StateFlow<VaultContents?> = _vault
+    private var loadingVault = false
+    val vaultUnavailable = MutableStateFlow(false)
 
     private val accounts = Accounts(viewModelScope, vault, AccountClient(AccountClient.PRODUCTION, AccountDevice(deviceName(), BuildConfig.VERSION_NAME)))
     val account: StateFlow<AccountState> = accounts.state
@@ -194,8 +196,22 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     init {
         runCatching { connectivity?.registerDefaultNetworkCallback(network) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(foreground)
+        watchNotices(application)
+        loadVault()
+    }
+
+    fun loadVault(reset: Boolean = false) {
+        if (loadingVault || _vault.value != null) return
+        loadingVault = true
+        vaultUnavailable.value = false
         viewModelScope.launch {
-            val contents = vault.read()
+            val contents = try {
+                if (reset) vault.reset()
+                vault.read()
+            } catch (_: java.io.IOException) {
+                vaultUnavailable.value = true
+                return@launch
+            } finally { loadingVault = false }
             _vault.value = contents
             accounts.restore(contents.account)
             launch { accounts.state.map { it.clouds }.distinctUntilChanged().drop(1).collect { _workspace.value?.retry() } }

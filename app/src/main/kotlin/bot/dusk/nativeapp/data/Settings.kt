@@ -51,7 +51,12 @@ data class Phase3Prefs(
     val sentFeedback: List<String> = emptyList(),
 )
 
-private val Context.store: DataStore<Preferences> by preferencesDataStore("settings")
+private val Context.store: DataStore<Preferences> by preferencesDataStore(
+    "settings",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        androidx.datastore.preferences.core.emptyPreferences()
+    },
+)
 
 private object K {
     /** One key held all three choices before they split; it stays as each one's fallback, so an update keeps the look. */
@@ -133,6 +138,12 @@ class Settings(private val context: Context) {
         it.remove(K.wakeOnOpen(placeId))
         it.remove(K.pinnedRooms(placeId))
         it.remove(K.order(placeId))
+        it.remove(K.collapsedFolders(placeId))
+        it.remove(K.folderOrder(placeId))
+        it.remove(K.folderOrderSynced(placeId))
+        it.remove(K.recentBots(placeId))
+        it.remove(K.lastChat(placeId))
+        it.remove(K.starredModels(placeId))
         val prefix = "draft.${placeId.length}:$placeId|"
         it.asMap().keys.filter { key -> key.name.startsWith(prefix) }.forEach { key -> it.remove(stringPreferencesKey(key.name)) }
     }

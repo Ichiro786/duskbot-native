@@ -16,8 +16,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import bot.dusk.nativeapp.protocol.NotificationRoute
 import bot.dusk.nativeapp.ui.AppRoot
 import bot.dusk.nativeapp.ui.avatar.Avatars
@@ -54,7 +53,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
         setContent { AppRoot(model) }
-        watchNotices()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -83,33 +81,32 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watchNotices() {
-        val process = ProcessLifecycleOwner.get()
-        process.lifecycleScope.launch {
-            process.repeatOnLifecycle(Lifecycle.State.CREATED) {
-                model.workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
-                    if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
-                    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
-                    val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId))
-                    val open = PendingIntent.getActivity(
-                        this@MainActivity, notice.hashCode(),
-                        Intent(Intent.ACTION_VIEW, target, this@MainActivity, MainActivity::class.java),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                    val avatar = if (notice.botBody != null || notice.botColor != null) {
-                        runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
-                    } else null
-                    val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
-                    if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
-                    val built = bot.dusk.nativeapp.data.Push.messaging(this@MainActivity, layout, avatar)
-                        .setGroup(NotificationRoute.stackKey(notice.botId, notice.roomId))
-                        .setContentIntent(open)
-                        .build()
-                    bot.dusk.nativeapp.data.Push.notify(this@MainActivity, notice.threadId, notice.hashCode(), built)
-                }
-            }
+// MainActivity is singleTask. Its retained model owns one collector through all recreations.
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun AppModel.watchNotices(context: android.app.Application) {
+    val process = ProcessLifecycleOwner.get()
+    viewModelScope.launch {
+        workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
+            if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
+            val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId))
+            val open = PendingIntent.getActivity(
+                context, notice.hashCode(),
+                Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val avatar = if (notice.botBody != null || notice.botColor != null) {
+                runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
+            } else null
+            val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
+            if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
+            val built = bot.dusk.nativeapp.data.Push.messaging(context, layout, avatar)
+                .setGroup(NotificationRoute.stackKey(notice.botId, notice.roomId))
+                .setContentIntent(open)
+                .build()
+            bot.dusk.nativeapp.data.Push.notify(context, notice.threadId, notice.hashCode(), built)
         }
     }
 }
