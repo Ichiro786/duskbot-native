@@ -280,7 +280,9 @@ private fun Conversation(
     openBotChat: (String) -> Unit,
     openComputer: (botId: String, thread: String?, browser: Boolean) -> Unit,
 ) {
-    val voiceReady = model.voiceCall.collectAsStateWithLifecycle().value != null
+    val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
+    val voiceReady = voiceCall != null
+    val placesState by model.places.collectAsStateWithLifecycle()
     val haze = remember { HazeState() }
     val backdrop = LocalBackdrop.current
     val snackbar = LocalSnackbar.current
@@ -666,7 +668,7 @@ private fun Conversation(
                 },
             )
             Composer(
-                composer, ws, model.settings, model.viewModelScope, model.places.value?.places?.size == 1,
+                composer, ws, model.settings, model.viewModelScope, placesState?.places?.size == 1,
                 bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
                 placeholder = bot?.let { "Message ${it.name}" } ?: "Message ${roomName ?: "the room"}",

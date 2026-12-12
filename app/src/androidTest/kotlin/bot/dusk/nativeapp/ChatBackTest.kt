@@ -79,7 +79,15 @@ class ChatBackTest {
                 scenario.onActivity { model = ViewModelProvider(it)[AppModel::class.java] }
                 scenario.recreate()
                 scenario.onActivity { assertSame(model, ViewModelProvider(it)[AppModel::class.java]) }
-                for (tag in listOf("row.Nick", "tile.Dusky")) {
+                for (wanted in listOf("Nick", "Dusky")) {
+                    // Home style decides row vs tile; either anchor must open and shrink back.
+                    val deadline = System.currentTimeMillis() + 15_000
+                    var found: String? = null
+                    while (found == null && System.currentTimeMillis() < deadline) {
+                        found = listOf("row.$wanted", "tile.$wanted").firstOrNull { device.hasObject(By.res(it)) }
+                        if (found == null) { device.swipe(500, 1600, 500, 700, 20); Thread.sleep(300) }
+                    }
+                    val tag = checkNotNull(found) { "Missing row/tile for $wanted" }
                     await(tag)
                     capture("$tag-before")
                     device.findObject(By.res(tag)).click()
