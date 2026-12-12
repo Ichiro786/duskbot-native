@@ -40,6 +40,7 @@ object SealedFields {
             put("values", buildJsonObject { values.forEach { (k, v) -> put(k, v) } })
         }.toString().toByteArray()
         return try {
+            require(payload.size <= 4096) { "Sealed fields exceed the workspace limit." }
             val x = BigInteger(1, Codec.unbase64(key.x))
             val y = BigInteger(1, Codec.unbase64(key.y))
             val point = curveSpec.curve.createPoint(x, y)
@@ -64,7 +65,7 @@ suspend fun WorkspaceClient.sealKey(): CardSealKey? =
 
 private suspend fun WorkspaceClient.postSealed(
     path: String, purpose: String, values: Map<String, String>, provider: String? = null,
-    fields: Map<String, String> = emptyMap(),
+    fields: Map<String, String> = emptyMap(), timeoutMs: Long = 20_000,
 ): JsonObject {
     val key = sealKey() ?: error("The workspace did not return a sealing key.")
     suspend fun postWith(k: CardSealKey): JsonObject {
@@ -73,20 +74,32 @@ private suspend fun WorkspaceClient.postSealed(
             if (provider != null) put("provider", provider)
             if (fields.isNotEmpty()) put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))
             put("sealed", sealed.toJson())
-        }) as? JsonObject ?: error("Missing workspace response")
+        }, timeoutMs = timeoutMs) as? JsonObject ?: error("Missing workspace response")
     }
     return try {
         postWith(key)
     } catch (e: HttpError) {
+        if (e.status != 409) throw e
         val fresh = (e.answer as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
         if (fresh != null && fresh.keyId != key.keyId) postWith(fresh) else throw e
     }
 }
 
 /** Opt-in only. Never retry using the legacy plaintext schema. */
-suspend fun WorkspaceClient.connectEmail(status: EmailStatus, address: String, password: String) {
-    require(status.sealedConnect && address.trim().length in 3..320 && password.length in 1..4096)
-    postSealed("/api/email/accounts", "email.connect", mapOf("address" to address.trim(), "password" to password))
+suspend fun WorkspaceClient.connectEmail(
+    status: EmailStatus, address: String, password: String, server: Map<String, String> = emptyMap(),
+): EmailConnectResult {
+    require(status.sealedConnect && status.state != "unavailable")
+    require(address.trim().length in 3..320 && password.length in 1..1024)
+    require(server.keys.all { it in setOf("imapHost", "imapPort", "smtpHost", "smtpPort", "username") })
+    val values = mapOf("address" to address.trim(), "password" to password) + server.filterValues { it.isNotBlank() }
+    val answer = postSealed("/api/email/accounts", "email.connect", values, timeoutMs = 90_000)
+    return EmailConnectResult(
+        ok = answer["ok"] == JsonPrimitive(true),
+        error = answer.str("error"),
+        needsServer = answer.bool("needsServer") == true,
+        sending = answer.obj("sending")?.bool("ok"),
+    )
 }
 
 suspend fun WorkspaceClient.connectOnePassword(token: String): OnePasswordStatus {

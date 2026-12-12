@@ -41,6 +41,8 @@ internal fun SecretField(
     )
 }
 
+internal class CredentialProblem(val description: String) : Exception()
+
 @Composable
 internal fun CredentialDialog(
     title: String, label: String, tag: String, onDismiss: () -> Unit,
@@ -67,6 +69,7 @@ internal fun CredentialDialog(
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) {
                         problem = when (e) {
+                            is CredentialProblem -> e.description
                             is SealTrustError -> "Could not verify this workspace. Nothing was sent."
                             is HttpError -> when {
                                 (e.answer as? JsonObject)?.str("check") == "wrong_key" -> "The provider rejected this key. Check it and try again."

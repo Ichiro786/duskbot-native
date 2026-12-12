@@ -215,6 +215,8 @@ data class McpSignInState(
     }
 }
 
+data class EmailConnectResult(val ok: Boolean, val error: String?, val needsServer: Boolean, val sending: Boolean?)
+
 data class EmailAccount(val address: String, val host: String? = null)
 
 data class EmailStatus(val state: String, val accounts: List<EmailAccount>, val sealedConnect: Boolean = false) {
@@ -229,7 +231,7 @@ data class EmailStatus(val state: String, val accounts: List<EmailAccount>, val 
                     else -> null
                 }
             }.orEmpty()
-            return EmailStatus(o.str("state") ?: "disconnected", list, o.bool("sealedConnect") == true)
+            return EmailStatus(o.str("state") ?: "disconnected", list, o["sealedConnect"] == JsonPrimitive(true) && o.str("state") != "unavailable")
         }
     }
 }

@@ -21,6 +21,75 @@ import kotlin.test.assertTrue
 
 class Phase2ParityTest {
     @Test
+    fun sealedEmailRequiresCapabilityAndResealsOnlyOnce() = runTest {
+        fun envelope(id: String) = buildJsonObject {
+            val key = signedTestSealKey(id)
+            put("sealKey", buildJsonObject {
+                put("keyId", id)
+                put("x", key.x)
+                put("y", key.y)
+                put("identity", key.identity)
+                put("signature", key.signature)
+            })
+        }.toString()
+        val answers = ArrayDeque<Pair<Int, String>>()
+        val ids = mutableListOf<String?>()
+        val transport = object : Transport {
+            override val kind = "test"
+            override val label = "test"
+            override fun close() {}
+            override suspend fun call(method: String, path: String, headers: Map<String, String>, body: ByteArray?, stream: Boolean, timeoutMs: Long): Reply {
+                if (method == "GET") {
+                    assertEquals("/api/seal-key", path)
+                    return Reply(200, emptyMap(), envelope("first").byteInputStream())
+                }
+                assertEquals("POST", method)
+                assertEquals("/api/email/accounts", path)
+                assertEquals(90_000L, timeoutMs)
+                val json = WireJson.parseToJsonElement(checkNotNull(body).decodeToString()).jsonObject
+                assertEquals(setOf("sealed"), json.keys)
+                val sealed = json.getValue("sealed").jsonObject
+                assertEquals(setOf("keyId", "encapsulatedKey", "ciphertext"), sealed.keys)
+                ids += sealed.str("keyId")
+                val (status, answer) = answers.removeFirst()
+                return Reply(status, emptyMap(), answer.byteInputStream())
+            }
+        }
+        val client = WorkspaceClient(transport)
+        val status = EmailStatus("signed-out", emptyList(), true)
+        suspend fun connect(state: EmailStatus = status) = client.connectEmail(state, "a@example.org", "test",
+            mapOf("imapHost" to "mail.example.org", "imapPort" to "993", "username" to "a"))
+        assertFailsWith<IllegalArgumentException> { connect(status.copy(sealedConnect = false)) }
+        assertFailsWith<IllegalArgumentException> { connect(status.copy(state = "unavailable")) }
+        assertEquals("""["openmausbot-sealed-value-v1","first","email.connect",[]]""", String(SealedFields.aad("first", "email.connect")))
+        answers.add(409 to envelope("second"))
+        answers.add(200 to """{"ok":false,"error":"Enter server settings","needsServer":true}""")
+        val answer = connect()
+        assertFalse(answer.ok)
+        assertTrue(answer.needsServer)
+        assertEquals("Enter server settings", answer.error)
+        assertEquals(listOf<String?>("first", "second"), ids)
+        for (failure in listOf(409 to "{}", 400 to envelope("ignored"))) {
+            answers.add(failure)
+            assertFailsWith<HttpError> { connect() }
+        }
+        answers.add(409 to envelope("second"))
+        answers.add(409 to envelope("third"))
+        assertFailsWith<HttpError> { connect() }
+        assertEquals(6, ids.size)
+    }
+
+    @Test
+    fun emailWaitsForDiscoveryAndReportsReadOnlySuccess() = withServer { server, client ->
+        val key = signedTestSealKey()
+        server.enqueue(MockResponse().setBody("""{"sealKey":{"keyId":"${key.keyId}","x":"${key.x}","y":"${key.y}","identity":"${key.identity}","signature":"${key.signature}"}}"""))
+        server.enqueue(MockResponse().setHeadersDelay(46, java.util.concurrent.TimeUnit.SECONDS)
+            .setBody("""{"ok":true,"sending":{"ok":false}}"""))
+        val result = client.connectEmail(EmailStatus("signed-out", emptyList(), true), "a@example.org", "test")
+        assertTrue(result.ok)
+        assertEquals(false, result.sending)
+    }
+    @Test
     fun providerAndSlackReturnsUseOnlyTheirOwnPayloads() = withServer { server, client ->
         val auth = "https://example.org/start?redirect_uri=http://localhost:4900/back&state=expected"
         val flow = SignInFlow("waiting", "flow", auth, null, null)

@@ -37,35 +37,6 @@ class Phase4ParityTest {
         }
     }
 
-    private fun pad32(n: BigInteger): ByteArray {
-        val raw = n.toByteArray()
-        return when {
-            raw.size == 32 -> raw
-            raw.size > 32 -> raw.copyOfRange(raw.size - 32, raw.size)
-            else -> ByteArray(32 - raw.size) + raw
-        }
-    }
-
-    private fun signedTestSealKey(keyId: String = "k-1"): CardSealKey {
-        val provider = BouncyCastleProvider()
-        val kpg = KeyPairGenerator.getInstance("EC", provider)
-        kpg.initialize(ECNamedCurveTable.getParameterSpec("secp256r1"))
-        val idPair = kpg.generateKeyPair()
-        val ephPair = kpg.generateKeyPair()
-        val idPub = idPair.public as ECPublicKey
-        val ephPub = ephPair.public as ECPublicKey
-        val identity = "${Codec.base64url(pad32(idPub.w.affineX))}.${Codec.base64url(pad32(idPub.w.affineY))}"
-        val unsigned = CardSealKey(keyId, Codec.base64url(pad32(ephPub.w.affineX)), Codec.base64url(pad32(ephPub.w.affineY)), identity, null)
-        val signer = Signature.getInstance("SHA256withECDSA", provider)
-        signer.initSign(idPair.private)
-        signer.update(CardSeal.sealKeySigningInput(unsigned, identity))
-        val der = signer.sign()
-        val seq = ASN1Sequence.getInstance(der)
-        val r = pad32((seq.getObjectAt(0) as ASN1Integer).positiveValue)
-        val s = pad32((seq.getObjectAt(1) as ASN1Integer).positiveValue)
-        return unsigned.copy(signature = Codec.base64url(r + s))
-    }
-
     @Test
     fun rfbBinaryInputEncodingAndWebsockifyUrl() {
         val ptr = RfbProtocol.encodePointerEvent(RfbProtocol.BUTTON_LEFT, 640, 360)
@@ -215,4 +186,33 @@ class Phase4ParityTest {
         assertEquals(1, FolderState.unreadCount(bots, "Work"))
         assertEquals(listOf("B", "A", "C"), FolderState.reorder(listOf("A", "B", "C"), 0, 1))
     }
+}
+
+private fun pad32(n: BigInteger): ByteArray {
+    val raw = n.toByteArray()
+    return when {
+        raw.size == 32 -> raw
+        raw.size > 32 -> raw.copyOfRange(raw.size - 32, raw.size)
+        else -> ByteArray(32 - raw.size) + raw
+    }
+}
+
+internal fun signedTestSealKey(keyId: String = "k-1"): CardSealKey {
+    val provider = BouncyCastleProvider()
+    val kpg = KeyPairGenerator.getInstance("EC", provider)
+    kpg.initialize(ECNamedCurveTable.getParameterSpec("secp256r1"))
+    val idPair = kpg.generateKeyPair()
+    val ephPair = kpg.generateKeyPair()
+    val idPub = idPair.public as ECPublicKey
+    val ephPub = ephPair.public as ECPublicKey
+    val identity = "${Codec.base64url(pad32(idPub.w.affineX))}.${Codec.base64url(pad32(idPub.w.affineY))}"
+    val unsigned = CardSealKey(keyId, Codec.base64url(pad32(ephPub.w.affineX)), Codec.base64url(pad32(ephPub.w.affineY)), identity, null)
+    val signer = Signature.getInstance("SHA256withECDSA", provider)
+    signer.initSign(idPair.private)
+    signer.update(CardSeal.sealKeySigningInput(unsigned, identity))
+    val der = signer.sign()
+    val seq = ASN1Sequence.getInstance(der)
+    val r = pad32((seq.getObjectAt(0) as ASN1Integer).positiveValue)
+    val s = pad32((seq.getObjectAt(1) as ASN1Integer).positiveValue)
+    return unsigned.copy(signature = Codec.base64url(r + s))
 }

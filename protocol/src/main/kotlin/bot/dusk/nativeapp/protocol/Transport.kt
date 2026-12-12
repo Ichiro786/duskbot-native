@@ -142,7 +142,10 @@ class DirectTransport(
         val type = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value?.toMediaTypeOrNull()
         builder.method(method, body?.toRequestBody(type) ?: if (method in setOf("POST", "PUT", "PATCH")) ByteArray(0).toRequestBody(type) else null)
         // a stream may be silent for a while: the events stream between heartbeats, a live view while its browser starts
-        val client = if (stream) client.newBuilder().readTimeout(maxOf(70_000L, timeoutMs), TimeUnit.MILLISECONDS).build() else client
+        val readMs = if (stream) maxOf(70_000L, timeoutMs) else timeoutMs
+        val client = if (stream || readMs > client.readTimeoutMillis) {
+            client.newBuilder().readTimeout(readMs, TimeUnit.MILLISECONDS).build()
+        } else client
         val call = client.newCall(builder.build())
         if (!stream) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         val response = call.await()
