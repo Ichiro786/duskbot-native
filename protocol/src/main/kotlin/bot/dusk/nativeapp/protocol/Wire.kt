@@ -621,8 +621,9 @@ data class SearchHit(val botId: String?, val groupId: String?, val threadId: Str
 object NotificationRoute {
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    fun buildOpenUri(botId: String?, roomId: String?, threadId: String?): String {
+    fun buildOpenUri(botId: String?, roomId: String?, threadId: String?, environmentId: String? = null): String {
         val params = buildList {
+            if (!environmentId.isNullOrBlank()) add("env=${enc(environmentId)}")
             if (!roomId.isNullOrBlank()) {
                 add("group=${enc(roomId)}")
             } else if (!botId.isNullOrBlank()) {

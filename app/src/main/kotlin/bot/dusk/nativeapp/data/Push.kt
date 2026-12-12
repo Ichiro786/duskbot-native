@@ -81,10 +81,12 @@ object Push {
     /** Draws a push the way the in-app notices are drawn, one per conversation, so either replaces the other. */
     fun show(context: Context, push: PushPayload) {
         val manager = NotificationManagerCompat.from(context)
-        if (push.isRead) { runCatching { manager.cancel(push.threadId, ID) }; return }
+        val prefix = push.environmentId?.let { "$it:" }.orEmpty()
+        val tag = prefix + push.threadId
+        if (push.isRead) { runCatching { manager.cancel(tag, ID) }; return }
         if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val target = Uri.parse(NotificationRoute.buildOpenUri(push.botId.ifBlank { null }, push.groupId, push.threadId))
+        val target = Uri.parse(NotificationRoute.buildOpenUri(push.botId.ifBlank { null }, push.groupId, push.threadId, push.environmentId))
         val open = PendingIntent.getActivity(
             context, push.threadId.hashCode(),
             Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
@@ -96,11 +98,11 @@ object Push {
         // The preview itself is sealed to the phone's key and not read here, so the line says what happened.
         val line = if (layout.mentionsYou) "Mentioned you" else push.line
         val built = messaging(context, layout.copy(text = line), null)
-            .setGroup(NotificationRoute.stackKey(push.botId.ifBlank { null }, push.groupId))
+            .setGroup(prefix + NotificationRoute.stackKey(push.botId.ifBlank { null }, push.groupId))
             .apply { push.badge?.let { setNumber(it) } }
             .setContentIntent(open)
             .build()
-        runCatching { manager.notify(push.threadId, ID, built) }
+        runCatching { manager.notify(tag, ID, built) }
     }
 
     /**

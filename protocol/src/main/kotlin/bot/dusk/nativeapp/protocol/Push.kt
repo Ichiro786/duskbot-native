@@ -16,6 +16,7 @@ data class PushPayload(
     val groupId: String?,
     val requestId: String?,
     val badge: Int?,
+    val environmentId: String? = null,
 ) {
     val isRead get() = kind == READ
 
@@ -42,6 +43,7 @@ data class PushPayload(
                 groupId = data["groupId"]?.takeIf { it.isNotBlank() },
                 requestId = data["requestId"]?.takeIf { it.isNotBlank() },
                 badge = data["badge"]?.toIntOrNull(),
+                environmentId = data["environmentId"]?.takeIf { it.isNotBlank() },
             )
         }
     }

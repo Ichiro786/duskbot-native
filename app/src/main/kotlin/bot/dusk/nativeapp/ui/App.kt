@@ -45,6 +45,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
+import bot.dusk.nativeapp.ui.common.DialogAction
+import bot.dusk.nativeapp.ui.common.GlassDialog
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -275,6 +277,21 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     val pair by model.pair.collectAsStateWithLifecycle()
     val places by model.places.collectAsStateWithLifecycle()
     val workspace by model.workspace.collectAsStateWithLifecycle()
+    val prompt by model.linkPrompt.collectAsStateWithLifecycle()
+    prompt?.let { pending ->
+        val dismiss = { model.linkPrompt.value = null }
+        GlassDialog(
+            if (pending.slack) "Connect Slack?" else "Continue with this link?",
+            if (pending.slack) "Only continue if you started Slack setup on ${workspace?.saved?.shown ?: "this workspace"}."
+            else "This link can sign you in or pair and switch workspaces. Only continue if you requested it.",
+            dismiss,
+            DialogAction("Continue", enabled = !pending.slack || workspace?.client != null) {
+                dismiss()
+                pending.accept(workspace)
+            },
+            DialogAction("Cancel", onClick = dismiss),
+        )
+    }
     var attempted by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(workspace) {
         val ws = workspace ?: return@LaunchedEffect
@@ -292,10 +309,30 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
             target.startsWith("room:") && snapshot.rooms.any { it.id == id } -> nav.navigate(Routes.room(id))
         }
     }
-    LaunchedEffect(places?.places?.isNotEmpty(), pair) {
+    LaunchedEffect(places?.places, pair, workspace) {
         if (pair is bot.dusk.nativeapp.PairState.Working) return@LaunchedEffect
-        model.open.collect { target ->
-            if (places?.places.isNullOrEmpty()) return@collect
+        model.open.collectLatest { incoming ->
+            if (places?.places.isNullOrEmpty()) return@collectLatest
+            val ws = workspace ?: return@collectLatest
+            val env = incoming.environmentId
+            if (env != null && env != ws.saved.place.environmentId) {
+                val saved = places?.places?.firstOrNull { it.place.environmentId == env }
+                if (saved == null) model.opened() else {
+                    nav.navigate(Routes.HOME) { popUpTo(0) }
+                    model.switchTo(saved.place.id)
+                }
+                return@collectLatest
+            }
+            var resolved = incoming
+            val thread = incoming.threadId
+            if (env != null || (thread != null && incoming.botId == null && incoming.roomId == null)) {
+                val snapshot = ws.state.first { it.loaded }
+                if (thread != null && incoming.botId == null && incoming.roomId == null) {
+                    val bot = snapshot.bots.firstOrNull { b -> b.threadId == thread || b.tasks.any { it.threadId == thread } }
+                    resolved = incoming.copy(botId = bot?.id, roomId = snapshot.rooms.firstOrNull { it.threadId == thread }?.id)
+                }
+            }
+            val target = resolved
             if (nav.currentDestination?.route?.startsWith("pair") == true) {
                 nav.navigate(Routes.HOME) { popUpTo(0) }
             }
@@ -529,6 +566,7 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             CompositionLocalProvider(LocalScreenScope provides this) {
                 ChatScreen(
                     model, botId = null, roomId = roomId, thread = null, focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
+                    openMcp = { nav.navigate(Routes.MCP_SERVERS) },
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
                     openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
                 )

@@ -531,7 +531,7 @@ sealed interface DeepLinkTarget {
     data class OpenPlugin(val appId: String) : DeepLinkTarget
     data class InstallGithub(val url: String) : DeepLinkTarget
     data object CloudAccount : DeepLinkTarget
-    data class SlackOAuth(val rawUri: String) : DeepLinkTarget
+    class SlackOAuth(internal val code: String, internal val state: String) : DeepLinkTarget
 }
 
 object DeepLinks {
@@ -572,7 +572,7 @@ object DeepLinks {
             "apps" -> pathSegs.firstOrNull()?.let { DeepLinkTarget.OpenPlugin(it.lowercase()) }
             "install" -> queryParam(uri.rawQuery, "url")?.let { DeepLinkTarget.InstallGithub(it) }
             "cloud" -> DeepLinkTarget.CloudAccount
-            "slack" -> DeepLinkTarget.SlackOAuth(raw.trim())
+            "slack" -> parseSlackReturn(uri)
             else -> null
         }
     }
@@ -596,4 +596,17 @@ object SlashCommands {
         val needle = trimmed.lowercase()
         return ALL.filter { it.name.startsWith(needle) }
     }
+}
+
+private fun parseSlackReturn(uri: URI): DeepLinkTarget.SlackOAuth? = runCatching {
+    require(uri.rawAuthority == "slack" && uri.rawPath == "/oauth" && uri.rawFragment == null)
+    val params = uri.uniqueQuery()
+    val code = params.getValue("code")
+    val state = params.getValue("state")
+    require(params.size == 2 && code.matches(Regex("[A-Za-z0-9._-]{8,256}")) && state.matches(Regex("[0-9a-f]{64}")))
+    DeepLinkTarget.SlackOAuth(code, state)
+}.getOrNull()
+
+suspend fun WorkspaceClient.exchangeSlack(link: DeepLinkTarget.SlackOAuth) {
+    request("POST", "/api/slack/oauth", buildJsonObject { put("code", link.code); put("state", link.state) })
 }

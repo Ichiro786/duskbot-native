@@ -330,7 +330,7 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
-    val token by Push.token.collectAsStateWithLifecycle()
+    val pushStatus by model.pushStatus.collectAsStateWithLifecycle()
     var granted by remember { mutableStateOf(false) }
     var importance by remember { mutableIntStateOf(-1) }
     LifecycleResumeEffect(context) {
@@ -386,8 +386,7 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
             }, style = MaterialTheme.typography.bodySmall)
             Text(when {
                 !Push.configured -> "Firebase push is not configured for this build."
-                token == null -> "Firebase configured. No device token yet."
-                else -> "Firebase device token received. Delivery depends on workspace registration."
+                else -> pushStatus
             }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.pushStatus"))
         }
 

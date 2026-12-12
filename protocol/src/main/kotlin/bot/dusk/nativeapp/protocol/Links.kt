@@ -220,6 +220,8 @@ object Links {
         val value = appLinkFromUniversal(link) ?: link.trim()
         val url = runCatching { URI(value) }.getOrNull() ?: return null
         if (url.scheme != "duskbot" || (url.host ?: "") != "open") return null
-        return query(url.rawQuery).filter { (key, v) -> key in setOf("env", "bot", "group", "thread", "message", "view") && linkId.matches(v) }
+        val params = runCatching { url.uniqueQuery() }.getOrNull() ?: return null
+        if ("env" in params && !linkId.matches(params.getValue("env"))) return null
+        return params.filter { (key, v) -> key in setOf("env", "bot", "group", "thread", "message", "view") && linkId.matches(v) }
     }
 }

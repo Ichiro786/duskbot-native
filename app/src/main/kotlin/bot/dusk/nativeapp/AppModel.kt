@@ -3,6 +3,8 @@ package bot.dusk.nativeapp
 import bot.dusk.nativeapp.ui.chat.ComposerState
 import bot.dusk.nativeapp.data.draftKey
 import bot.dusk.nativeapp.protocol.registerPush
+import bot.dusk.nativeapp.protocol.unregisterPush
+import bot.dusk.nativeapp.protocol.exchangeSlack
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -67,7 +69,7 @@ sealed interface PairState {
 
 data class SharedDraft(val text: String, val files: List<android.net.Uri>)
 
-data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null)
+data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null, val environmentId: String? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppModel(application: Application) : AndroidViewModel(application) {
@@ -251,6 +253,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (bot.dusk.nativeapp.data.Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
     }
 
+    val pushStatus = MutableStateFlow("Waiting for the workspace")
     private var pushRegistration: kotlinx.coroutines.Job? = null
     private var roomNames: kotlinx.coroutines.Job? = null
 
@@ -264,10 +267,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             workspace.state.map { it.link is bot.dusk.nativeapp.data.Link.Online }.distinctUntilChanged(),
             bot.dusk.nativeapp.data.Push.token,
         ) { online, token -> online to token }.collect { (online, token) ->
+            pushStatus.value = if (online) "Registering this phone…" else "Waiting for the workspace"
             if (!online) return@collect
-            val current = token ?: bot.dusk.nativeapp.data.Push.fetchToken(app) ?: return@collect
+            val current = token ?: bot.dusk.nativeapp.data.Push.fetchToken(app) ?: run {
+                pushStatus.value = "Firebase registration failed. Reconnect to retry."
+                return@collect
+            }
             if (token == null) return@collect // fetchToken set it; the next emission registers
-            runCatching { workspace.client?.registerPush(current) }
+            val delivering = runCatching { workspace.client?.registerPush(current) }.getOrNull()
+            if (workspace === _workspace.value) pushStatus.value = when (delivering) {
+                true -> "Registered. The workspace can send notifications."
+                false -> "Registered, but the workspace sender isn’t configured."
+                null -> "Workspace registration failed. Reconnect to retry."
+            }
         }
     }
 
@@ -324,39 +336,47 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         activate(saved)
     }
 
-    fun handleLink(text: String): Boolean {
+    class LinkPrompt(val slack: Boolean, val accept: (Workspace?) -> Unit)
+    val linkPrompt = MutableStateFlow<LinkPrompt?>(null)
+
+    fun handleLink(text: String, external: Boolean = false): Boolean {
         if (text.startsWith(AccountClient.REDIRECT)) {
             accounts.providerFinish(text)
             return true
         }
         Links.parseOpenLink(text)?.let { target ->
-            _open.tryEmit(OpenTarget(target["bot"], target["group"], target["thread"]))
+            _open.tryEmit(OpenTarget(target["bot"], target["group"], target["thread"], environmentId = target["env"]))
             return true
         }
         DeepLinks.parse(text)?.let { dl ->
             when (dl) {
                 is DeepLinkTarget.OpenBot -> _open.tryEmit(OpenTarget(botId = dl.botId, threadId = dl.threadId))
-                is DeepLinkTarget.OpenThread -> {
-                    val wsState = _workspace.value?.state?.value
-                    val bot = dl.botId ?: wsState?.bots?.firstOrNull { b -> b.threadId == dl.threadId || b.tasks.any { it.threadId == dl.threadId } }?.id
-                    val room = dl.roomId ?: wsState?.rooms?.firstOrNull { it.threadId == dl.threadId }?.id
-                    _open.tryEmit(OpenTarget(botId = bot, roomId = room, threadId = dl.threadId))
-                }
+                is DeepLinkTarget.OpenThread -> _open.tryEmit(OpenTarget(dl.botId, dl.roomId, dl.threadId))
                 is DeepLinkTarget.OpenPlugin -> _open.tryEmit(OpenTarget(pluginId = dl.appId))
                 is DeepLinkTarget.InstallGithub -> _open.tryEmit(OpenTarget(installUrl = dl.url))
                 DeepLinkTarget.CloudAccount -> _open.tryEmit(OpenTarget(openAccount = true))
-                is DeepLinkTarget.SlackOAuth -> _open.tryEmit(OpenTarget(pluginId = "slack"))
+                is DeepLinkTarget.SlackOAuth -> linkPrompt.value = LinkPrompt(true) { ws ->
+                    viewModelScope.launch {
+                        val ok = runCatching { checkNotNull(ws?.client).exchangeSlack(dl) }.isSuccess
+                        _problems.emit(if (ok) "Slack connected" else "Slack couldn’t connect. Restart from the original workspace.")
+                    }
+                }
             }
             return true
         }
         val scanned = Links.readScanned(text) ?: return false
+        if (external && scanned !is Scanned.Store) linkPrompt.value = LinkPrompt(false) { acceptScan(scanned) }
+        else acceptScan(scanned)
+        return true
+    }
+
+    private fun acceptScan(scanned: Scanned) {
         when (scanned) {
             is Scanned.Pair -> redeem(scanned.payload)
             is Scanned.Code -> if (scanned.origin != null) redeemCode(scanned.origin!!, scanned.code) else resolveCode(scanned.code)
             Scanned.Store -> _pair.value = PairState.Failed(PairFailure.StoreQr)
             is Scanned.SignIn -> if (scanned.code != null && !scanned.preview) accounts.phoneCode(scanned.code!!) else _pair.value = PairState.Failed(PairFailure.SignIn)
         }
-        return true
     }
 
     fun resetPairing() {
@@ -428,6 +448,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val current = _workspace.value
             if (current?.saved?.place?.id == placeId) {
+                pushRegistration?.cancel()
+                if (bot.dusk.nativeapp.data.Push.configured) runCatching { current.client?.unregisterPush() }
                 val deviceId = current.saved.place.deviceId
                 runCatching { if (deviceId != null) current.client?.forgetDevice(deviceId) }
                 runCatching { (current.client?.transport as? bot.dusk.nativeapp.protocol.RelayChannel)?.forget() }

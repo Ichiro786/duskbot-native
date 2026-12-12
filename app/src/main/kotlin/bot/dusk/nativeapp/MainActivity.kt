@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         intent ?: return
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.let(model::handleLink)
+            Intent.ACTION_VIEW -> intent.dataString?.let { model.handleLink(it, external = true); intent.data = null }
             Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
                 val incoming = try {
                     val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: android.os.BadParcelableException) { null }
                 if (incoming == null) {
                     android.widget.Toast.makeText(this, "Share up to 10 readable files at once", android.widget.Toast.LENGTH_LONG).show()
-                } else if (incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text))) {
+                } else if (incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text, external = true))) {
                     model.share(incoming)
                 }
             }
@@ -91,7 +91,8 @@ internal fun AppModel.watchNotices(context: android.app.Application) {
         workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
             if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
-            val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId))
+            val env = workspace.value?.saved?.place?.environmentId ?: return@collect
+            val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId, env))
             val open = PendingIntent.getActivity(
                 context, notice.hashCode(),
                 Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
@@ -103,10 +104,10 @@ internal fun AppModel.watchNotices(context: android.app.Application) {
             val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
             if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
             val built = bot.dusk.nativeapp.data.Push.messaging(context, layout, avatar)
-                .setGroup(NotificationRoute.stackKey(notice.botId, notice.roomId))
+                .setGroup(env + ":" + NotificationRoute.stackKey(notice.botId, notice.roomId))
                 .setContentIntent(open)
                 .build()
-            bot.dusk.nativeapp.data.Push.notify(context, notice.threadId, notice.hashCode(), built)
+            bot.dusk.nativeapp.data.Push.notify(context, notice.threadId?.let { "$env:$it" }, notice.hashCode(), built)
         }
     }
 }

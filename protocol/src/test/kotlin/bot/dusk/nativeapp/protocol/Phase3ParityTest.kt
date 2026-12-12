@@ -238,8 +238,12 @@ class Phase3ParityTest {
         assertIs<DeepLinkTarget.OpenPlugin>(appLink)
         assertEquals("linear", appLink.appId)
 
-        val slack = DeepLinks.parse("duskbot://slack?code=123")
-        assertIs<DeepLinkTarget.SlackOAuth>(slack)
+        val link = "duskbot://slack/oauth?code=${java.util.UUID.randomUUID()}&state=${"a".repeat(64)}"
+        assertTrue(DeepLinks.parse(link) is DeepLinkTarget.SlackOAuth)
+        assertNull(DeepLinks.parse(link + "&state=other"))
+        assertNull(DeepLinks.parse(link + "#fragment"))
+        assertNull(DeepLinks.parse(link.substringBefore("&")))
+        assertNull(DeepLinks.parse(link.replace("/oauth", "/wrong")))
 
         assertNull(DeepLinks.parse("https://example.com/nope"))
 
