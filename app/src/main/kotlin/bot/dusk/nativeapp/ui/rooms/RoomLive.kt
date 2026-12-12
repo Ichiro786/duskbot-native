@@ -5,7 +5,10 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.graphics.graphicsLayer
+import bot.dusk.nativeapp.ui.common.OverlayBack
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -242,9 +245,11 @@ fun BoxScope.PinsDrawer(
             },
     )
     AnimatedVisibility(open, Modifier.align(Alignment.CenterEnd), enter = slideInHorizontally(motion.offset) { it } + fadeIn(), exit = slideOutHorizontally(motion.offset) { it } + fadeOut()) {
+        val shown = remember { Animatable(1f) }
+        OverlayBack(shown, closing = !open, onCommit = onClose)
         var drag by remember { mutableFloatStateOf(0f) }
         Column(
-            Modifier.fillMaxHeight().width(320.dp).statusBarsPadding().padding(top = 72.dp, bottom = 96.dp, end = 8.dp)
+            Modifier.fillMaxHeight().width(320.dp).graphicsLayer { translationX = (1f - shown.value) * size.width }.statusBarsPadding().padding(top = 72.dp, bottom = 96.dp, end = 8.dp)
                 .glass(RoundedCornerShape(28.dp), surface = Surface.Overlay)
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(onDragEnd = { if (drag > 80f) onClose(); drag = 0f }) { _, d -> drag = (drag + d).coerceAtLeast(0f) }

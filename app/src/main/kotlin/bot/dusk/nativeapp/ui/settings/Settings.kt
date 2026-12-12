@@ -16,6 +16,8 @@ import android.provider.Settings as SystemSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import bot.dusk.nativeapp.ui.common.behindDetail
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -440,15 +442,7 @@ fun AboutScreen(onBack: () -> Unit) {
         value = reading?.let { name -> withContext(Dispatchers.IO) { context.assets.open("licenses/$name").bufferedReader().use { it.readText() } } }
     }
     val shown = reading
-    if (shown != null) {
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            GlassTopBar(shown, { reading = null })
-            Text(text.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
-        }
-        androidx.activity.compose.BackHandler { reading = null }
-        return
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("about")) {
+    Column(Modifier.fillMaxSize().behindDetail(shown != null).verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("about")) {
         GlassTopBar("About", onBack)
         Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("dusk native", style = MaterialTheme.typography.headlineSmall)
@@ -463,6 +457,12 @@ fun AboutScreen(onBack: () -> Unit) {
         SettingRow("JetBrains Mono", "SIL Open Font License 1.1", onClick = { reading = "jetbrains-mono-OFL.txt" })
         SettingRow("Open-source libraries", "AndroidX, Compose, Kotlin, OkHttp, Haze, Bouncy Castle, ML Kit", onClick = { reading = "third-party.txt" })
         SettingRow("Apache License 2.0", null, onClick = { reading = "apache-2.0.txt" })
+    }
+    if (shown != null) {
+        Column(Modifier.fillMaxSize().predictivePage { reading = null }.navigationBarsPadding()) {
+            GlassTopBar(shown, { reading = null })
+            Text(text.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
+        }
     }
 }
 

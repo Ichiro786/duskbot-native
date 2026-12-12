@@ -1,7 +1,6 @@
 package bot.dusk.nativeapp.ui.common
 
 import bot.dusk.nativeapp.ui.theme.Surface
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -32,9 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.foundation.layout.offset
-import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -69,20 +66,19 @@ fun GlassSheet(onDismiss: () -> Unit, tag: String = "sheet", content: @Composabl
             then()
         }
     }
-    BackHandler { close() }
+    OverlayBack(shown, closing) { close() }
     val sheet = remember { SheetScope { then -> close(then) } }
-    val p = shown.value
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f * p.coerceIn(0f, 1f)))
+            Modifier.fillMaxSize().graphicsLayer { alpha = shown.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.42f))
                 .pointerInput(Unit) { detectTapGestures { close() } },
         )
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp)
                 .heightIn(max = maxHeight)
                 .onSizeChanged { height = it.height.coerceAtLeast(1) }
-                .offset { IntOffset(0, ((1f - shown.value) * (height + 40f) + drag).roundToInt()) }
+                .graphicsLayer { translationY = (1f - shown.value) * (height + 40f) + drag }
                 .glass(RoundedCornerShape(32.dp), surface = Surface.Overlay)
                 .draggable(
                     rememberDraggableState { delta -> drag = (drag + delta).coerceAtLeast(0f) },

@@ -167,10 +167,10 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
     }
 
     /** Leaves the browser to the bot: hands control back first when this phone held it. */
-    fun stop() {
+    fun stop(releaseScope: CoroutineScope) {
         val id = viewerId
         if (id != null && _view.value.controller == Controller.You) {
-            workspace.client?.let { client -> scope.launch { runCatching { client.browserAction(botId, id, BrowserInput.simple("release")) } } }
+            workspace.client?.let { client -> releaseScope.launch { runCatching { client.browserAction(botId, id, BrowserInput.simple("release")) } } }
         }
         job?.cancel(); job = null
         viewerId = null

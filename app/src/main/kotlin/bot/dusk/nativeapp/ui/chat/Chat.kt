@@ -15,7 +15,8 @@ import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
+import bot.dusk.nativeapp.ui.common.OverlayBack
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -557,8 +558,10 @@ private fun Conversation(
             GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { list.animateScrollToItem(0) } }, size = 40)
         }
             AnimatedVisibility(findOpen, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                val shown = remember { Animatable(1f) }
+                OverlayBack(shown, closing = !findOpen) { findOpen = false; findQuery = "" }
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    Modifier.fillMaxWidth().graphicsLayer { alpha = shown.value }.padding(horizontal = 12.dp, vertical = 4.dp)
                         .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 4.dp)
                         .testTag("chat.findBar"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -840,7 +843,6 @@ private fun TasksSheet(ws: Workspace, bot: Bot, onDismiss: () -> Unit) {
 
 @Composable
 private fun ImageViewer(ws: Workspace, path: String, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
     val image by produceState<ImageBitmap?>(null, path) { value = runCatching { Images.load(ws, path, maxSide = 2880) }.getOrNull() }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -849,7 +851,7 @@ private fun ImageViewer(ws: Workspace, path: String, onClose: () -> Unit) {
         offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
     }
     Box(
-        Modifier.fillMaxSize().background(Color.Black).transformable(transform)
+        Modifier.fillMaxSize().predictivePage(onClose).background(Color.Black).transformable(transform)
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = androidx.compose.ui.geometry.Offset.Zero }) }
             .testTag("image.viewer"),
         contentAlignment = Alignment.Center,

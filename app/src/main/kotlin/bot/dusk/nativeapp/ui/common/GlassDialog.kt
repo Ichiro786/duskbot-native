@@ -83,6 +83,7 @@ fun GlassDialog(
         val haptic = rememberHaptic()
         val shown = remember { Animatable(if (tokens.reducedMotion) 1f else 0f) }
         LaunchedEffect(Unit) { shown.animateTo(1f, spring(dampingRatio = 0.74f, stiffness = 520f)) }
+        if (dismissible) DismissOnBack(shown, onDismiss)
         val shape = RoundedCornerShape(32.dp)
         Box(Modifier.imePadding().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(

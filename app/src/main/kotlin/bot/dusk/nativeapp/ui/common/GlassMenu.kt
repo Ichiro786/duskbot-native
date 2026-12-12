@@ -10,7 +10,6 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import bot.dusk.nativeapp.ui.theme.Surface
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -151,7 +150,7 @@ fun MenuLayer(menus: Menus) {
             then()
         }
     }
-    BackHandler { close() }
+    OverlayBack(shown, closing) { close() }
     val density = LocalDensity.current
     val margin = with(density) { 12.dp.toPx() }
     val gap = with(density) { 6.dp.toPx() }

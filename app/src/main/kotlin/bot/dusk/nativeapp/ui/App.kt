@@ -10,7 +10,10 @@ import androidx.compose.animation.SharedTransitionLayout
 import bot.dusk.nativeapp.ui.common.LocalScreenScope
 import bot.dusk.nativeapp.ui.common.LocalSharedScope
 import bot.dusk.nativeapp.ui.common.ScreenMotion
-import bot.dusk.nativeapp.ui.common.chatToHome
+import bot.dusk.nativeapp.ui.common.backLayer
+import androidx.compose.foundation.background
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import bot.dusk.nativeapp.ui.common.homeToChat
 import bot.dusk.nativeapp.ui.computer.BrowserScreen
 import bot.dusk.nativeapp.ui.computer.DesktopViewerScreen
@@ -267,15 +270,23 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
         route: String,
         arguments: List<NamedNavArgument> = emptyList(),
         content: @Composable AnimatedContentScope.(ScreenNav, NavBackStackEntry) -> Unit,
-    ) = composable(route, arguments) { entry -> content(remember(entry) { ScreenNav(root, entry) }, entry) }
+    ) = composable(route, arguments) { entry ->
+        // On a push the departing entry is immediately below the new top. On back it is
+        // still the top during the gesture, or already popped for a button press.
+        val layer = backLayer(still) { root.previousBackStackEntry == entry }
+        Box(Modifier.fillMaxSize().then(layer).background(MaterialTheme.colorScheme.background)) {
+            content(this@composable, remember(entry) { ScreenNav(root, entry) }, entry)
+        }
+    }
     SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedScope provides this) {
     NavHost(
         root, startDestination = start,
         enterTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still) },
         exitTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still) },
-        popEnterTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.homePopEnter(still) else ScreenMotion.popEnter(still) },
-        popExitTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.chatPopExit(still) else ScreenMotion.popExit(still) },
+        // The previous screen is opaque immediately. Only the outgoing layer moves.
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None },
     ) {
         screen(Routes.PAIR) { nav, _ -> PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
         screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }

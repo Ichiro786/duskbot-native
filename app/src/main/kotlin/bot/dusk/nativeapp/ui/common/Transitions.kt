@@ -12,7 +12,11 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -50,6 +54,10 @@ fun Modifier.chatBounds(key: String, screen: Boolean = false): Modifier {
     val shared = LocalSharedScope.current ?: return this
     val scope = LocalScreenScope.current ?: return this
     if (LocalDusk.current.reducedMotion) return this
+    // Only an entering chat may match a row. A settled chat must never shrink on back.
+    if (screen && (scope.transition.currentState != EnterExitState.PreEnter ||
+            scope.transition.targetState != EnterExitState.Visible)
+    ) return this
     return with(shared) {
         this@chatBounds.sharedBounds(
             rememberSharedContentState(key),
@@ -64,7 +72,7 @@ fun Modifier.chatBounds(key: String, screen: Boolean = false): Modifier {
 }
 
 /**
- * How screens come and go: a shared axis. The new screen slides in a short way on a spatial spring while the old one slides
+ * Forward navigation: a shared axis. The new screen slides in a short way on a spatial spring while the old one slides
  * the other way; their fades are sequenced (out first, then in), so two screens are never seen through each other. Into a
  * chat from Home, the row's container transform does the moving and the screens only fade. Reduced motion cuts.
  */
@@ -78,17 +86,9 @@ object ScreenMotion {
     fun exit(still: Boolean): ExitTransition =
         if (still) ExitTransition.None else slideOutHorizontally(axis(false)) { -shift(it) } + fadeOut(Motion.fadeThroughOut(false))
 
-    fun popEnter(still: Boolean): EnterTransition =
-        if (still) EnterTransition.None else slideInHorizontally(axis(false)) { -shift(it) } + fadeIn(Motion.fadeThroughIn(false))
-
-    fun popExit(still: Boolean): ExitTransition =
-        if (still) ExitTransition.None else slideOutHorizontally(axis(false)) { shift(it) } + fadeOut(Motion.fadeThroughOut(false))
-
-    /** Into or out of a chat from the home: the row grows into the chat, so the screens only fade, and home recedes slightly. */
+    /** The row supplies the movement on the way into a chat. */
     fun chatEnter(still: Boolean): EnterTransition = if (still) EnterTransition.None else fadeIn(Motion.effects(false))
     fun homeExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else fadeOut(Motion.effectsSlow(false)) + scaleOut(Motion.spatial(false), targetScale = 0.96f)
-    fun homePopEnter(still: Boolean): EnterTransition = if (still) EnterTransition.None else fadeIn(Motion.effects(false)) + scaleIn(Motion.spatial(false), initialScale = 0.96f)
-    fun chatPopExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else fadeOut(Motion.effectsSlow(false))
 
     fun isChat(route: String?) = route != null && (route.startsWith("chat/") || route.startsWith("room/"))
 }
@@ -97,5 +97,23 @@ object ScreenMotion {
 fun AnimatedContentTransitionScope<NavBackStackEntry>.homeToChat(home: String): Boolean =
     initialState.destination.route == home && ScreenMotion.isChat(targetState.destination.route)
 
-fun AnimatedContentTransitionScope<NavBackStackEntry>.chatToHome(home: String): Boolean =
-    targetState.destination.route == home && ScreenMotion.isChat(initialState.destination.route)
+/** Seek with NavHost so cancelling and committing both continue from the finger. */
+@Composable
+internal fun AnimatedVisibilityScope.backLayer(still: Boolean, pushedOver: () -> Boolean): Modifier {
+    if (still) return Modifier
+    val progress = transition.animateFloat(
+        transitionSpec = { tween(300, easing = LinearEasing) },
+        label = "Back",
+    ) { if (it == EnterExitState.PostExit && !pushedOver()) 1f else 0f }
+    return Modifier.backLayer { progress.value }
+}
+
+internal fun Modifier.backLayer(progress: () -> Float) = graphicsLayer {
+    val p = progress().coerceIn(0f, 1f)
+    scaleX = BackMotion.scale(p)
+    scaleY = scaleX
+    translationX = size.width * BackMotion.shift(p)
+    alpha = BackMotion.alpha(p)
+    clip = p > 0f
+    if (clip) shape = RoundedCornerShape(28.dp * p)
+}

@@ -5,7 +5,8 @@ import bot.dusk.nativeapp.ui.theme.Motion
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.DisposableEffect
 import bot.dusk.nativeapp.ui.theme.Surface
-import androidx.activity.compose.BackHandler
+import bot.dusk.nativeapp.ui.common.OverlayBack
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +91,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import bot.dusk.nativeapp.protocol.Reaction
 import bot.dusk.nativeapp.ui.common.Haptic
 import bot.dusk.nativeapp.ui.common.GlassTopBar
@@ -168,10 +169,9 @@ fun MessageMenu(
             then()
         }
     }
-    BackHandler { close() }
+    OverlayBack(progress, closing) { close() }
 
-    val p = progress.value.coerceIn(0f, 1.2f)
-    val fade = p.coerceIn(0f, 1f)
+    val fade = remember { { progress.value.coerceIn(0f, 1f) } }
     val topInset = WindowInsets.statusBars.getTop(density) + with(density) { 12.dp.roundToPx() }
     val bottomInset = WindowInsets.navigationBars.getBottom(density) + with(density) { 12.dp.roundToPx() }
     val gap = with(density) { 10.dp.roundToPx() }
@@ -182,7 +182,7 @@ fun MessageMenu(
     ) {
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer { alpha = fade }
+                .graphicsLayer { alpha = fade() }
                 .let { m ->
                     if (haze != null) m.hazeEffect(state = haze, style = HazeStyle(
                         backgroundColor = Color.Black, tints = listOf(HazeTint(Color.Black.copy(alpha = if (dusk.dark) 0.42f else 0.18f))),
@@ -219,22 +219,28 @@ fun MessageMenu(
             val right = left + bubblePlaceable.width
             fun side(width: Int) = (if (mine) right - width else left).coerceIn(edge, (constraints.maxWidth - width - edge).coerceAtLeast(edge))
             layout(constraints.maxWidth, constraints.maxHeight) {
-                val top = lerp(startTop.toFloat(), restTop.toFloat(), fade).roundToInt()
-                bubblePlaceable.placeWithLayer(left, top) {
+                fun offset() = (restTop - startTop) * fade()
+                bubblePlaceable.placeWithLayer(left, startTop) {
+                    translationY = offset()
+                    val p = progress.value
                     val lift = 1f + 0.03f * p
                     scaleX = lift; scaleY = lift
-                    shadowElevation = 24f * fade
+                    shadowElevation = 24f * fade()
                     shape = RoundedCornerShape(24.dp)
                     clip = false
                 }
-                pill?.placeWithLayer(side(pill.width), top - gap - pill.height) {
-                    alpha = fade
+                pill?.placeWithLayer(side(pill.width), startTop - gap - pill.height) {
+                    translationY = offset()
+                    val p = progress.value
+                    alpha = fade()
                     val s = 0.6f + 0.4f * p
                     scaleX = s; scaleY = s
                     transformOrigin = TransformOrigin(if (mine) 1f else 0f, 1f)
                 }
-                card.placeWithLayer(side(card.width), top + bubblePlaceable.height + gap) {
-                    alpha = fade
+                card.placeWithLayer(side(card.width), startTop + bubblePlaceable.height + gap) {
+                    translationY = offset()
+                    val p = progress.value
+                    alpha = fade()
                     val s = 0.82f + 0.18f * p
                     scaleX = s; scaleY = s
                     transformOrigin = TransformOrigin(if (mine) 1f else 0f, 0f)
@@ -245,7 +251,7 @@ fun MessageMenu(
 }
 
 @Composable
-private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, onPick: (String) -> Unit) {
+private fun ReactionBar(mine: Set<String>, appear: () -> Float, modifier: Modifier, onPick: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val still = LocalDusk.current.reducedMotion
     Row(
@@ -254,8 +260,9 @@ private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, on
     ) {
         Reaction.ALL.forEachIndexed { index, emoji ->
             val chosen = emoji in mine
+            val visible by remember(appear, index) { derivedStateOf { appear() > 0.2f + index * 0.08f } }
             val pop by animateFloatAsState(
-                if (appear > 0.2f + index * 0.08f || still) 1f else 0f,
+                if (visible || still) 1f else 0f,
                 spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "pop$index",
             )
             Box(
@@ -272,7 +279,7 @@ private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, on
 }
 
 @Composable
-private fun ActionCard(groups: List<List<MenuItem>>, appear: Float, modifier: Modifier, onPick: (MenuItem) -> Unit) {
+private fun ActionCard(groups: List<List<MenuItem>>, appear: () -> Float, modifier: Modifier, onPick: (MenuItem) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier.width(252.dp).glass(RoundedCornerShape(26.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).verticalScroll(rememberScrollState()).padding(vertical = 6.dp).testTag("menu.actions"),
@@ -285,7 +292,7 @@ private fun ActionCard(groups: List<List<MenuItem>>, appear: Float, modifier: Mo
                     Modifier.fillMaxWidth().heightIn(min = 46.dp)
                         .clickable(role = Role.Button) { onPick(item) }
                         .padding(horizontal = 18.dp, vertical = 10.dp)
-                        .graphicsLayer { alpha = appear }
+                        .graphicsLayer { alpha = appear() }
                         .testTag("menu.${item.tag}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -399,8 +406,7 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
 /** Every word of a message, selectable, on its own page (src/mobile/viewers select-text). */
 @Composable
 fun SelectTextPage(text: String, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("select.text")) {
+    Column(Modifier.fillMaxSize().predictivePage(onClose).testTag("select.text")) {
         GlassTopBar("Select text", onClose)
         SelectionContainer(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp).navigationBarsPadding()) {
             Text(text, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp))

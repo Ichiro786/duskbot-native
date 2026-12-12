@@ -16,6 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import bot.dusk.nativeapp.ui.common.behindDetail
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -315,8 +317,7 @@ private fun MemoryPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
     val (load, retry) = rememberLoad(ws, bot.id) { it.memoryFiles(bot.id) }
     var open by remember { mutableStateOf<String?>(null) }
     val current = open
-    if (current != null) return MemoryNote(ws, bot, current, onBack = { open = null; retry() })
-    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("agent.memory")) {
+    Column(Modifier.fillMaxSize().behindDetail(current != null).navigationBarsPadding().testTag("agent.memory")) {
         GlassTopBar("Memory", onBack, subtitle = bot.name)
         Text(
             "What ${bot.name} keeps between conversations. MEMORY.md is the index it reads first; the notes hold the details.",
@@ -337,6 +338,7 @@ private fun MemoryPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
             }
         }
     }
+    if (current != null) MemoryNote(ws, bot, current, onBack = { open = null; retry() })
 }
 
 @Composable
@@ -346,8 +348,7 @@ private fun MemoryNote(ws: Workspace, bot: Bot, path: String, onBack: () -> Unit
     val scope = rememberCoroutineScope()
     val haptic = rememberHaptic()
     var deleting by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().testTag("memory.note")) {
+    Column(Modifier.fillMaxSize().predictivePage(onBack).imePadding().navigationBarsPadding().testTag("memory.note")) {
         GlassTopBar(path.substringAfterLast('/'), onBack, subtitle = "${bot.name}'s memory") {
             if (path != "MEMORY.md") IconButton(onClick = { deleting = true }) { Icon(Icons.Rounded.Delete, "Delete this note") }
         }
@@ -407,8 +408,7 @@ private fun SkillsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
     var reading by remember { mutableStateOf<Skill?>(null) }
     var adding by remember { mutableStateOf(false) }
     val skill = reading
-    if (skill != null) return SkillText(ws, bot, skill, onBack = { reading = null }, onRemoved = { reading = null; retry() })
-    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("agent.skills")) {
+    Column(Modifier.fillMaxSize().behindDetail(skill != null).navigationBarsPadding().testTag("agent.skills")) {
         GlassTopBar("Skills", onBack, subtitle = bot.name) {
             GlassIconButton(Icons.Rounded.Add, "Add a skill", { haptic(Haptic.TAP); adding = true }, Modifier.testTag("skills.add"))
         }
@@ -443,6 +443,7 @@ private fun SkillsPage(ws: Workspace, bot: Bot, onBack: () -> Unit) {
         }
     }
     if (adding) AddSkillSheet(ws, bot, onDismiss = { adding = false }, onAdded = { message -> retry(); scope.launch { snackbar.showSnackbar(message) } })
+    if (skill != null) SkillText(ws, bot, skill, onBack = { reading = null }, onRemoved = { reading = null; retry() })
 }
 
 /**
@@ -519,8 +520,7 @@ private fun SkillText(ws: Workspace, bot: Bot, skill: Skill, onBack: () -> Unit,
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("skill.text")) {
+    Column(Modifier.fillMaxSize().predictivePage(onBack).navigationBarsPadding().testTag("skill.text")) {
         GlassTopBar(skill.name, onBack, subtitle = if (skill.enabled) "On" else "Off") {
             GlassIconButton(Icons.Rounded.Delete, "Remove skill", { deleting = true }, Modifier.testTag("skill.remove"))
         }

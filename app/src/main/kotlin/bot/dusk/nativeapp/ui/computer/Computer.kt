@@ -6,6 +6,7 @@ import bot.dusk.nativeapp.ui.theme.tint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.viewModelScope
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -203,12 +204,12 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> session.start()
-                Lifecycle.Event.ON_STOP -> session.stop()
+                Lifecycle.Event.ON_STOP -> session.stop(model.viewModelScope)
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); session.stop() }
+        onDispose { lifecycle.removeObserver(observer); session.stop(model.viewModelScope) }
     }
     LaunchedEffect(session) { session.notices.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(session) {
@@ -217,12 +218,13 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
             snackbar.showSnackbar("Copied from the page")
         }
     }
-    fun leave() { session.stop(); onBack() }
-    BackHandler(onBack = ::leave)
 
     var typing by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var landscape by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = typing || fullscreen) {
+        if (typing) typing = false else fullscreen = false
+    }
     Immersive(fullscreen)
     Landscape(landscape)
     val busy = bot != null && (bot.busy || bot.threadId in state.working)
@@ -244,7 +246,7 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
                 !fullscreen, Modifier.align(Alignment.TopCenter).onSizeChanged { topPx = it.height },
                 enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
             ) {
-                TopBar(name, view, session, onBack = ::leave, fullscreen = { fullscreen = true }, landscape = landscape, rotate = { landscape = !landscape })
+                TopBar(name, view, session, onBack = onBack, fullscreen = { fullscreen = true }, landscape = landscape, rotate = { landscape = !landscape })
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomPx = it.height }
@@ -330,6 +332,7 @@ private fun TopBar(name: String, view: LiveView, session: BrowserSession, onBack
     val url = view.address
     val host = hostOf(url)
     var editing by remember { mutableStateOf(false) }
+    BackHandler(enabled = editing) { editing = false }
     val menus = LocalMenus.current
     var menuAt by remember { mutableStateOf(Rect.Zero) }
     val ink = MaterialTheme.colorScheme.onSurface
