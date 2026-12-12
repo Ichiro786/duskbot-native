@@ -124,6 +124,12 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
     val bot = state.bots.firstOrNull { it.id == botId } ?: return Loading(Modifier.fillMaxSize())
     val context = LocalContext.current
     val session = androidx.lifecycle.viewmodel.compose.viewModel<CallSession> { CallSession() }
+    val activity = androidx.activity.compose.LocalActivity.current
+    DisposableEffect(session, activity, ws) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) session.call?.end("Call ended when you left the call screen")
+        }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) config?.let { c -> session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() } } else session.refused = true
     }

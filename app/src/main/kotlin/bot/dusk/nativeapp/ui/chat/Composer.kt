@@ -515,7 +515,7 @@ private fun SendOrStopButton(
     onSendAs: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val showStop = working && !state.canSend
+    val showStop = working && !state.canSend && !state.savingEdit
     val lit = showStop || state.canSend
     val chooses = onSendAs != null && working && state.canSend && state.editing == null
     var menu by remember { mutableStateOf(false) }

@@ -123,7 +123,9 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: false
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
+          script: |
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

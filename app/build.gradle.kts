@@ -119,7 +119,7 @@ android {
         unitTests.isReturnDefaultValues = true
         // -Pchatcost prints ChatOpenCostTest's timings (see that test).
         unitTests.all { if (project.hasProperty("chatcost")) it.systemProperty("chatcost", "1") }
-        animationsDisabled = true
+        animationsDisabled = !providers.gradleProperty("testMotion").isPresent
     }
 }
 
