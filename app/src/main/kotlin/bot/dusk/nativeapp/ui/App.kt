@@ -280,12 +280,13 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     val prompt by model.linkPrompt.collectAsStateWithLifecycle()
     prompt?.let { pending ->
         val dismiss = { model.linkPrompt.value = null }
+        val online = if (pending.slack) workspace?.state?.collectAsStateWithLifecycle()?.value?.link is bot.dusk.nativeapp.data.Link.Online else true
         GlassDialog(
             if (pending.slack) "Connect Slack?" else "Continue with this link?",
             if (pending.slack) "Only continue if you started Slack setup on ${workspace?.saved?.shown ?: "this workspace"}."
             else "This link can sign you in or pair and switch workspaces. Only continue if you requested it.",
             dismiss,
-            DialogAction("Continue", enabled = !pending.slack || workspace?.client != null) {
+            DialogAction("Continue", enabled = online) {
                 dismiss()
                 pending.accept(workspace)
             },
@@ -317,22 +318,20 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
             val env = incoming.environmentId
             if (env != null && env != ws.saved.place.environmentId) {
                 val saved = places?.places?.firstOrNull { it.place.environmentId == env }
-                if (saved == null) model.opened() else {
+                if (saved == null) model.unavailableLink() else {
                     nav.navigate(Routes.HOME) { popUpTo(0) }
                     model.switchTo(saved.place.id)
                 }
                 return@collectLatest
             }
-            var resolved = incoming
-            val thread = incoming.threadId
-            if (env != null || (thread != null && incoming.botId == null && incoming.roomId == null)) {
-                val snapshot = ws.state.first { it.loaded }
-                if (thread != null && incoming.botId == null && incoming.roomId == null) {
-                    val bot = snapshot.bots.firstOrNull { b -> b.threadId == thread || b.tasks.any { it.threadId == thread } }
-                    resolved = incoming.copy(botId = bot?.id, roomId = snapshot.rooms.firstOrNull { it.threadId == thread }?.id)
+            val target = if (env != null || (incoming.threadId != null && incoming.botId == null && incoming.roomId == null)) {
+                // A cached snapshot can predate the thread. Wait for a live snapshot before giving up.
+                val snapshot = ws.state.first { incoming.resolve(it) != null || it.link is bot.dusk.nativeapp.data.Link.Online }
+                incoming.resolve(snapshot) ?: run {
+                    model.unavailableLink()
+                    return@collectLatest
                 }
-            }
-            val target = resolved
+            } else incoming
             if (nav.currentDestination?.route?.startsWith("pair") == true) {
                 nav.navigate(Routes.HOME) { popUpTo(0) }
             }

@@ -26,7 +26,7 @@ internal fun hasLoopback(url: String?): Boolean = runCatching {
 }.getOrDefault(false)
 
 // Never propagate URI parser exceptions: they contain the input.
-fun validCallback(authorizationUrl: String?, value: String): Boolean = runCatching {
+fun validCallback(authorizationUrl: String?, value: String, requireState: Boolean = false): Boolean = runCatching {
     if (value.length > MAX_RETURN_LENGTH || !safeAuthorizationUrl(authorizationUrl)) return false
     val start = URI(authorizationUrl).uniqueQuery()
     val expected = URI(start.getValue("redirect_uri"))
@@ -39,8 +39,9 @@ fun validCallback(authorizationUrl: String?, value: String): Boolean = runCatchi
             actual.scheme !in setOf("http", "https", "file", "content", "javascript", "intent", "data") &&
             !actual.isOpaque && actual.rawPath.startsWith("/")))
     val params = actual.uniqueQuery()
+    require((params["code"]?.length ?: 0) <= 4096)
     if (expected.rawQuery != null) require(params.entries.containsAll(expected.uniqueQuery().entries))
-    if ("state" in start) require(!start["state"].isNullOrBlank() && params["state"] == start["state"])
+    if (requireState || "state" in start) require(!start["state"].isNullOrBlank() && params["state"] == start["state"])
     require("state" !in params || !params["state"].isNullOrBlank())
     (("code" in params) xor ("error" in params)) && !(params["code"] ?: params["error"]).isNullOrBlank()
 }.getOrDefault(false)

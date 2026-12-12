@@ -11,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatSliceTest {
+    @Test fun coldThreadWaitsForItsOwner() {
+        val target = bot.dusk.nativeapp.OpenTarget(threadId = "t1")
+        assertEquals(null, target.resolve(WorkspaceState()))
+        assertEquals(null, target.resolve(WorkspaceState(loaded = true)))
+        val snapshot = WorkspaceState(loaded = true, bots = workspace().bots)
+        assertEquals("bot1", target.resolve(snapshot)?.botId)
+    }
+
     private fun workspace() = Snapshot.from(WireJson.parseToJsonElement(ChatOpenCostTest.workspaceJson(bots = 4, messages = 6)).jsonObject)
 
     @Test fun aChatIgnoresOtherBotsChanges() {

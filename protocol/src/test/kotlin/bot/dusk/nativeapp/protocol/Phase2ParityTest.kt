@@ -21,6 +21,37 @@ import kotlin.test.assertTrue
 
 class Phase2ParityTest {
     @Test
+    fun providerAndSlackReturnsUseOnlyTheirOwnPayloads() = withServer { server, client ->
+        val auth = "https://example.org/start?redirect_uri=http://localhost:4900/back&state=expected"
+        val flow = SignInFlow("waiting", "flow", auth, null, null)
+        val response = java.util.UUID.randomUUID().toString()
+        val callback = "http://localhost:4900/back?state=expected&code=$response"
+        assertFalse(validProviderReturn(flow, response, allowCode = false))
+        assertFalse(validProviderReturn(flow, callback.replace("4900", "5000"), allowCode = true))
+        for (isCode in listOf(false, true)) {
+            server.enqueue(MockResponse().setBody("{}"))
+            val value = if (isCode) response else callback
+            client.finishSignIn("provider", flow, value, isCode)
+            val req = server.takeRequest()
+            assertEquals("/api/instances/provider/auth/complete", req.path)
+            assertTrue(WireJson.parseToJsonElement(req.body.readUtf8()) == buildJsonObject {
+                put("flowId", "flow")
+                put(if (isCode) "code" else "callbackUrl", value)
+            })
+        }
+        val state = "a".repeat(64)
+        val link = DeepLinks.parse("duskbot://slack/oauth?code=$response&state=$state") as DeepLinkTarget.SlackOAuth
+        server.enqueue(MockResponse().setBody("{}"))
+        client.exchangeSlack(link)
+        val req = server.takeRequest()
+        assertEquals("/api/slack/oauth", req.path)
+        assertTrue(WireJson.parseToJsonElement(req.body.readUtf8()) == buildJsonObject {
+            put("code", response)
+            put("state", state)
+        })
+    }
+
+    @Test
     fun callbackBoundToAuthorizationAndSingleResult() {
         for (base in listOf("http://127.0.0.1:47615", "http://localhost:4567", "http://[::1]:4567", "https://example.org", "duskbot://return")) {
             val auth = "https://example.org/start?redirect_uri=$base/back&state=expected"
@@ -33,6 +64,8 @@ class Phase2ParityTest {
                 assertFalse(validCallback(auth, bad))
             }
             assertFalse(validCallback(auth + "&state=expected", valid))
+            assertFalse(validCallback(auth, valid.replace("error=denied", "code=" + "x".repeat(4097))))
+            assertFalse(validCallback(auth, valid.replace("error=denied", "error=")))
         }
         val unsafe = "http://localhost.example.org:47615/back"
         assertFalse(validCallback("https://example.org/?redirect_uri=$unsafe", "$unsafe?error=denied"))

@@ -66,7 +66,7 @@ internal class ReturnSession : ViewModel() {
         val mcp = provider == null
         flow = null
         client = null
-        if (id != null && !f.terminal) viewModelScope.launch {
+        if (id != null && f?.terminal == false) viewModelScope.launch {
             runCatching { if (mcp) owner.cancelMcpSignIn(target, id) else owner.cancelSignIn(target, id) }
         }
     }
@@ -77,7 +77,9 @@ internal class ReturnSession : ViewModel() {
         if (busy || f.terminal) return
         val auth = SignInFlow(f.phase, f.flowId, f.url, null, null)
         val allowCode = provider == SignIn.PasteCode
-        if (!validProviderReturn(auth, value, allowCode)) {
+        val valid = if (provider == null) validCallback(f.url, value, requireState = true)
+            else validProviderReturn(auth, value, allowCode)
+        if (!valid) {
             error = "That response doesn’t match this sign-in. Copy it again from the browser."
             return
         }
@@ -193,7 +195,7 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
             })
             busy -> { Text("Finishing sign-in…"); LinearProgressIndicator() }
             else -> {
-                Text("Finish signing in in your browser, then return here.")
+                Text("Finish signing in with your browser, then return here.")
                 if (f.canPaste) {
                     val code = session.provider == SignIn.PasteCode
                     Text(if (code) "Paste the code shown or the full return URL."

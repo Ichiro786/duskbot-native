@@ -69,7 +69,15 @@ sealed interface PairState {
 
 data class SharedDraft(val text: String, val files: List<android.net.Uri>)
 
-data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null, val environmentId: String? = null)
+data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null, val environmentId: String? = null) {
+    fun resolve(snapshot: bot.dusk.nativeapp.data.WorkspaceState): OpenTarget? {
+        if (!snapshot.loaded) return null
+        if (threadId == null || botId != null || roomId != null) return this
+        val bot = snapshot.bots.firstOrNull { b -> b.threadId == threadId || b.tasks.any { it.threadId == threadId } }
+        if (bot != null) return copy(botId = bot.id)
+        return snapshot.rooms.firstOrNull { it.threadId == threadId }?.let { copy(roomId = it.id) }
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppModel(application: Application) : AndroidViewModel(application) {
@@ -334,6 +342,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val saved = _vault.value?.places?.firstOrNull { it.place.id == placeId } ?: return
         if (_workspace.value?.saved?.place?.id == placeId) return
         activate(saved)
+    }
+
+    fun unavailableLink() {
+        opened()
+        _problems.tryEmit("This conversation isn’t available in the paired workspaces.")
     }
 
     class LinkPrompt(val slack: Boolean, val accept: (Workspace?) -> Unit)

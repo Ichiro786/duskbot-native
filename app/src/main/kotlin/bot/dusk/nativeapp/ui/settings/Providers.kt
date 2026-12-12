@@ -402,7 +402,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
         }
         if (canSignIn && flow == null) SettingRow(
             "Sign in",
-            if (p.signIn == SignIn.DeviceCode) "Approve this workspace with a code" else "Sign in in your browser and return here",
+            if (p.signIn == SignIn.DeviceCode) "Approve this workspace with a code" else "Use your browser to sign in and return here",
             Icons.AutoMirrored.Rounded.Login,
             onClick = {
                 if (p.signIn != SignIn.DeviceCode) returns.start(checkNotNull(client), p.id, provider = p.signIn)

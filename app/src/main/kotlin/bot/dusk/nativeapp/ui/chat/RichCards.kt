@@ -379,7 +379,7 @@ fun ConnectorCardView(
                             scope.launch {
                                 try {
                                     val url = workspace.authorizeConnector(botId, message.id, threadId, connector.alias)
-                                    if (!url.isNullOrBlank()) {
+                                    if (bot.dusk.nativeapp.protocol.safeAuthorizationUrl(url)) {
                                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                             .onFailure { localError = "No browser could open the authorization link." }
                                     } else {
