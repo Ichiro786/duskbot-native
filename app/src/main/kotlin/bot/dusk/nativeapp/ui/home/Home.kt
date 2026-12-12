@@ -299,13 +299,7 @@ fun HomeScreen(
                 }
             }
             if (!state.loaded) {
-                item { Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
-            } else if (state.bots.isEmpty()) {
-                item {
-                    Empty("No bots yet", "Make your first bot and it shows up here and on the computer.") {
-                        TextButton(onClick = createBot) { Text("New bot") }
-                    }
-                }
+                if (state.link is Link.Connecting || state.link is Link.Syncing || state.link is Link.Waking || online) item { Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
             } else {
                 val toggle: (String) -> Unit = { name -> scope.launch { model.settings.toggleFolderCollapsed(placeId, name) } }
                 val enter = { room: Room -> openRoom(room.id) }
@@ -316,6 +310,13 @@ fun HomeScreen(
                     Preset.Tonal -> tonalHome(state, tiles, chats, folders, collapsed, toggle, open, enter)
                     Preset.Amoled -> flatHome(FlatStyle.Pixel, state, tiles, chats, folders, collapsed, toggle, open, enter)
                     Preset.Ink -> flatHome(FlatStyle.Ink, state, tiles, chats, folders, collapsed, toggle, open, enter)
+                }
+                if (state.rooms.isEmpty() && !home.selecting && group == null) item(key = "rooms.empty") {
+                    val enough = state.bots.count { !it.hidden } >= 2
+                    Empty("No rooms yet", if (enough) "Bring bots together in a shared conversation." else "Create at least two bots to start a room.", Modifier.fillMaxWidth()) {
+                        if (enough) TextButton(onClick = { home.newRoom = emptySet() }) { Text("New room") }
+                        else TextButton(onClick = createBot) { Text("New bot") }
+                    }
                 }
                 when (group) {
                     Reorder.Chats ->
@@ -394,7 +395,7 @@ private fun reorderAction(home: HomeControl, pinned: Boolean, tag: String): Menu
 
 fun Room.members(state: WorkspaceState): List<Bot> = memberIds.mapNotNull { id -> state.bots.firstOrNull { it.id == id } }
 
-fun Room.title(members: List<Bot>): String = name.ifBlank { members.joinToString { it.name } }
+fun Room.title(members: List<Bot>): String = name.ifBlank { members.joinToString { it.name }.ifBlank { "Room" } }
 
 /** A room's hold menu. Its pin is this phone's own: the workspace keeps no pins for rooms. */
 @Composable

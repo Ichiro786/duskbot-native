@@ -122,7 +122,34 @@ class Phase4ParityTest {
         assertEquals("/api/logins/1password", postReq.path)
         val body = WireJson.parseToJsonElement(postReq.body.readUtf8()).jsonObject
         assertNotNull(body.obj("sealed")?.str("ciphertext"))
-        assertNull(body["token"]) // never sent in plaintext
+        assertNull(body["token"])
+
+        server.enqueue(MockResponse().setBody(sealKeyJson.toString()))
+        server.enqueue(MockResponse().setBody("""{"instanceId":"groq-2"}"""))
+        assertEquals("groq-2", client.addProviderKey("groq", "private-key"))
+        assertEquals("/api/seal-key", server.takeRequest().path)
+        val request = server.takeRequest()
+        assertEquals("/api/model-providers/connect", request.path)
+        val json = request.body.readUtf8()
+        assertFalse(json.contains("private-key"))
+        val payload = WireJson.parseToJsonElement(json).jsonObject
+        assertEquals("groq", payload.str("provider"))
+        assertNotNull(payload.obj("sealed")?.str("ciphertext"))
+        assertNull(payload["key"])
+        assertEquals(65, Codec.unbase64(payload.obj("sealed")!!.str("encapsulatedKey")!!).size)
+    }
+
+    @Test
+    fun catalogOnlyOffersProvidersThatCanConnectWithJustAKey() = withServer { server, client ->
+        server.enqueue(MockResponse().setBody("""{"providers":[
+            {"id":"groq","label":"Groq","offered":true},
+            {"id":"local","label":"Local","offered":true,"keyless":true},
+            {"id":"custom","label":"Custom","offered":true,"fields":[{"id":"baseUrl"}]},
+            {"id":"hidden","label":"Unavailable","offered":false}
+        ]}"""))
+        assertEquals(listOf(KeyProvider("groq", "Groq")), client.keyProviders())
+        assertEquals("/api/model-providers", server.takeRequest().path)
+        assertFailsWith<IllegalArgumentException> { client.addProviderKey("groq", " ") }
     }
 
     @Test

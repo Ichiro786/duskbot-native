@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import androidx.compose.runtime.rememberUpdatedState
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.Motion
 import androidx.compose.runtime.snapshotFlow
@@ -88,7 +89,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import bot.dusk.nativeapp.protocol.Reaction
@@ -356,7 +356,7 @@ fun replyOffset(dx: Float, threshold: Float, max: Float): Float = when {
 
 /** Drag a message right to reply to it: the reply arrow grows in behind it and arms at the threshold with a tick. */
 @Composable
-fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: @Composable () -> Unit) {
+fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, timestamp: Long? = null, content: @Composable () -> Unit) {
     if (!enabled) return content()
     val density = LocalDensity.current
     val haptic = rememberHaptic()
@@ -365,16 +365,17 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
     val max = with(density) { REPLY_MAX.dp.toPx() }
     val edge = with(density) { BACK_EDGE.dp.toPx() }
     val shift = remember { Animatable(0f) }
+    val reply by rememberUpdatedState(onReply)
     var pulled by remember { mutableFloatStateOf(0f) }
     var armed by remember { mutableStateOf(false) }
     var ignored by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().pointerInput(mine) {
+        Modifier.fillMaxWidth().pointerInput(mine, timestamp) {
             detectHorizontalDragGestures(
                 onDragStart = { start -> ignored = start.x < edge; pulled = 0f; armed = false },
                 onDragEnd = {
-                    if (armed && !ignored) onReply()
+                    if (armed && !ignored) reply()
                     armed = false
                     scope.launch { shift.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 700f)) }
                 },
@@ -382,8 +383,8 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
                 onHorizontalDrag = { change, dx ->
                     if (ignored) return@detectHorizontalDragGestures
                     pulled += dx
-                    val next = replyOffset(pulled, threshold, max)
-                    if (next > 0f) change.consume()
+                    val next = if (timestamp != null && pulled < 0) pulled.coerceAtLeast(-max) else replyOffset(pulled, threshold, max)
+                    if (next != 0f) change.consume()
                     val nowArmed = next >= threshold
                     if (nowArmed && !armed) haptic(Haptic.CONFIRM)
                     armed = nowArmed
@@ -392,14 +393,24 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
             )
         },
     ) {
-        val reach = (shift.value / threshold).coerceIn(0f, 1f)
+        if (timestamp != null) {
+            Text(remember(timestamp) { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(timestamp)) },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).graphicsLayer {
+                    alpha = (-shift.value / max).coerceIn(0f, 1f)
+                }, style = MaterialTheme.typography.labelSmall)
+        }
         Box(
             Modifier.align(Alignment.CenterStart).padding(start = 14.dp).size(34.dp)
-                .graphicsLayer { alpha = reach; scaleX = 0.5f + 0.5f * reach; scaleY = 0.5f + 0.5f * reach }
+                .graphicsLayer {
+                    val reach = (shift.value / threshold).coerceIn(0f, 1f)
+                    alpha = reach
+                    scaleX = 0.5f + 0.5f * reach
+                    scaleY = scaleX
+                }
                 .background(if (armed) scheme.primary else scheme.surfaceContainerHighest, CircleShape),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.AutoMirrored.Rounded.Reply, null, Modifier.size(18.dp), tint = if (armed) scheme.onPrimary else scheme.onSurfaceVariant) }
-        Box(Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }) { content() }
+        Box(Modifier.graphicsLayer { translationX = shift.value }) { content() }
     }
 }
 

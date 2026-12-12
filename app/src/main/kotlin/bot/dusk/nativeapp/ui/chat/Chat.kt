@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.data.Phase3Prefs
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewModelScope
 import bot.dusk.nativeapp.data.forChat
 import bot.dusk.nativeapp.data.AsyncTrace
 import bot.dusk.nativeapp.ui.theme.tint
@@ -223,7 +227,7 @@ fun ChatScreen(
     if (messages != null) LaunchedEffect(opening) { androidx.compose.runtime.withFrameNanos { }; opening.end() }
     androidx.compose.runtime.DisposableEffect(opening) { onDispose { opening.end() } }
     val online = state.link is Link.Online
-    val composer = remember(threadId) { ComposerState() }
+    val composer = remember(ws, botId, roomId, threadId) { model.composer(ws.saved.place.id, botId, roomId, threadId) }
 
     LaunchedEffect(Unit) { model.takeShared()?.let { composer.insert(it) } }
     LaunchedEffect(bot?.id, ws.saved.place.id) {
@@ -330,6 +334,15 @@ private fun Conversation(
     val handoff = remember(threadId) { IntArray(1) }
     val played = remember(threadId) { HashSet<String>() }
     val arrived = remember(threadId, messages, initial) { arrivals(messages, initial, openedAt) }
+    val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val completed = remember(showLive, entries) { if (showLive) null else latestReply(entries) }
+    val spoken = remember(threadId) { mutableSetOf<String>() }
+    LaunchedEffect(completed?.id) {
+        val reply = completed ?: return@LaunchedEffect
+        if (reply.id in arrived && spoken.add(reply.id) && prefs.voiceAutoRead &&
+            lifecycle.currentState == Lifecycle.State.RESUMED && reader.speaking != reply.id) reader.toggle(reply)
+    }
     var held by remember { mutableStateOf<Pair<Message, Rect>?>(null) }
     var selecting by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Message?>(null) }
@@ -428,7 +441,7 @@ private fun Conversation(
                     val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
                     thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
                 }
-                val latestReply = if (showLive) null else latestReply(entries)
+                val latestReply = completed
                 // The bot that asked for help on its computer here, and the message its pill sits under.
                 val helpEntry = state.control.entries.firstOrNull { it.value.help?.threadId == threadId && (it.value.needsYou || it.value.held) }?.toPair()
                     ?: bot?.let { b -> state.control[b.id]?.takeIf { it.needsYou || it.held }?.let { b.id to it } }
@@ -476,7 +489,8 @@ private fun Conversation(
                         else -> SwipeToReply(
                             enabled = online && !message.id.startsWith(Workspace.LOCAL),
                             mine = message.isUser,
-                            onReply = { composer.replyTo = message; composer.editing = null },
+                            timestamp = if (prefs.dragTimestamps) message.at else null,
+                            onReply = { composer.cancelEdit(); composer.replyTo = message },
                         ) { Bubble(
                             message, ws, bot?.id, threadId,
                             speaker = message.from?.let { speakers[it] },
@@ -623,7 +637,8 @@ private fun Conversation(
                 },
             )
             Composer(
-                composer, ws, model.settings, bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
+                composer, ws, model.settings, model.viewModelScope, model.places.value?.places?.size == 1,
+                bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
                 placeholder = bot?.let { "Message ${it.name}" } ?: "Message ${roomName ?: "the room"}",
                 onSent = { scope.launch { list.animateScrollToItem(0) } },
@@ -644,7 +659,7 @@ private fun Conversation(
             fun copy(text: String, what: String) { clipboard.setText(AnnotatedString(text)); scope.launch { snackbar.showSnackbar("$what copied") } }
             fun run(act: Act) {
                 when (act) {
-                    Act.Reply -> { composer.replyTo = message; composer.editing = null }
+                    Act.Reply -> { composer.cancelEdit(); composer.replyTo = message }
                     Act.Copy -> copy(split.text, "Message")
                     Act.Select -> selecting = full
                     Act.Share -> shareText(context, split.text)
@@ -652,14 +667,14 @@ private fun Conversation(
                     Act.Regenerate -> if (bot != null) lastUserBefore(messages.orEmpty(), message)?.let { ws.regenerate(bot.id, threadId, it) }
                     Act.Edit -> composer.startEdit(message)
                     Act.DeleteDown -> deleting = message
-                    Act.Pin -> { ws.pin(bot?.id, roomId, threadId, message.id); scope.launch { snackbar.showSnackbar("Pinned") } }
+                    Act.Pin -> ws.pin(bot?.id, roomId, threadId, message.id)
                     Act.Unpin -> ws.pin(bot?.id, roomId, threadId, null)
                     Act.Branch -> {
                         val target = bot?.id ?: message.from ?: composer.replyTo?.from
                         if (target != null) scope.launch {
                             val thread = ws.branch(target)
                             if (thread == null) { snackbar.showSnackbar("Couldn't start a new chat"); return@launch }
-                            model.settings.saveDraft(thread, branchQuote(split.text))
+                            model.composer(ws.saved.place.id, target, null, thread).insert(branchQuote(split.text))
                             if (bot == null) openBotChat(target) else snackbar.showSnackbar("New chat started with the quote ready to send")
                         }
                     }
@@ -796,7 +811,7 @@ private fun roomIdOf(state: WorkspaceState, threadId: String) = state.rooms.firs
 private fun TasksSheet(ws: Workspace, bot: Bot, onDismiss: () -> Unit) {
     var renaming by remember { mutableStateOf<Task?>(null) }
     var deleting by remember { mutableStateOf<Task?>(null) }
-    val tasks = remember(bot.tasks) { bot.tasks.filter { !it.hidden && !it.archived }.sortedWith(compareByDescending<Task> { it.pinned }.thenByDescending { it.updatedAt }) }
+    val tasks = remember(bot.tasks) { bot.tasks.filter { !it.hidden }.sortedWith(compareBy<Task> { it.archived }.thenByDescending { it.pinned }.thenByDescending { it.updatedAt }) }
     GlassSheet(onDismiss, tag = "tasks") { sheet ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Conversations", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -807,7 +822,7 @@ private fun TasksSheet(ws: Workspace, bot: Bot, onDismiss: () -> Unit) {
                 val current = task.threadId == bot.threadId
                 ListItem(
                     headlineContent = { Text(task.title.ifBlank { "Untitled conversation" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = { Text(listOfNotNull(if (task.busy) "Working" else null, if (task.unread) "Unread" else null, whenText(task.updatedAt)).joinToString(" · ")) },
+                    supportingContent = { Text(listOfNotNull(if (task.archived) "Archived" else null, if (task.busy) "Working" else null, if (task.unread) "Unread" else null, whenText(task.updatedAt)).joinToString(" · ")) },
                     trailingContent = {
                         Row {
                             Icon(Icons.Rounded.Edit, "Rename", Modifier.clip(CircleShape).clickable { renaming = task }.padding(8.dp))

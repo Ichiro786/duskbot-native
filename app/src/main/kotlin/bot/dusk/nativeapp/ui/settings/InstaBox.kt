@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.settings
 
+import bot.dusk.nativeapp.ui.common.SecretField
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -8,14 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
@@ -26,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,8 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
@@ -103,16 +99,28 @@ fun InstaBoxScreen(model: AppModel, placeId: String, onBack: () -> Unit, openLog
     val link = saved.instabox
     var replacing by remember(placeId) { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("instabox")) {
         GlassTopBar("InstaBox wake", onBack, subtitle = saved.shown)
         if (link != null && !replacing) Linked(model, link, onReplace = { replacing = true }, onRemove = { removing = true }, openLog = openLog)
-        else SetupSteps(model, saved.place.origin, onDone = { model.linkInstaBox(placeId, it); replacing = false }, onCancel = if (link != null) ({ replacing = false }) else null)
+        else SetupSteps(model, saved.place.origin, saving = saving, onDone = { link ->
+            saving = true
+            scope.launch {
+                try { if (model.linkInstaBox(placeId, link)) replacing = false } finally { saving = false }
+            }
+        }, onCancel = if (link != null) ({ replacing = false }) else null)
     }
     if (removing) GlassDialog(
         "Stop waking this machine?",
         "dusk bot forgets the InstaBox key on this phone. The key still works on InstaBox until you delete it there.",
         onDismiss = { removing = false },
-        confirm = DialogAction("Remove", "instabox.remove.confirm", destructive = true) { model.linkInstaBox(placeId, null); removing = false },
+        confirm = DialogAction("Remove", "instabox.remove.confirm", destructive = true, enabled = !saving) {
+            saving = true
+            scope.launch {
+                try { if (model.linkInstaBox(placeId, null)) removing = false } finally { saving = false }
+            }
+        },
         dismiss = DialogAction("Cancel") { removing = false },
         tag = "instabox.remove",
     )
@@ -153,10 +161,11 @@ private fun Linked(model: AppModel, link: InstaBoxLink, onReplace: () -> Unit, o
 }
 
 @Composable
-private fun SetupSteps(model: AppModel, origin: String?, onDone: (InstaBoxLink) -> Unit, onCancel: (() -> Unit)?) {
+private fun SetupSteps(model: AppModel, origin: String?, saving: Boolean, onDone: (InstaBoxLink) -> Unit, onCancel: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var setup by remember { mutableStateOf<Setup>(Setup.Key) }
+    var entering by remember { mutableStateOf(false) }
     var pasted by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     fun check() {
@@ -167,7 +176,10 @@ private fun SetupSteps(model: AppModel, origin: String?, onDone: (InstaBoxLink) 
             setup = try {
                 model.instabox.check(key)
                 val machines = model.instabox.machines(key)
-                Setup.Pick(key, machines, matching(model.instabox, key, machines, origin))
+                val pick = Setup.Pick(key, machines, matching(model.instabox, key, machines, origin))
+                pasted = ""
+                entering = false
+                pick
             } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = instaboxReason(e); Setup.Key }
         }
     }
@@ -183,34 +195,26 @@ private fun SetupSteps(model: AppModel, origin: String?, onDone: (InstaBoxLink) 
                 onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(InstaBoxClient.KEYS_PAGE))) } },
                 modifier = Modifier.padding(start = 36.dp, bottom = 12.dp).testTag("instabox.keysPage"),
             ) { Text("Open InstaBox API keys") }
-            Step(2, "Copy the key and paste it here.")
-            OutlinedTextField(
-                pasted, { pasted = it.trim().take(256); problem = null },
-                singleLine = true,
-                placeholder = { Text("ibk_…") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                isError = problem != null,
-                supportingText = problem?.let { { Text(it) } },
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("instabox.key"),
-            )
-            Text(
-                "The key stays sealed on this phone and is only sent to InstaBox. You can delete it on InstaBox at any time.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = ::check, enabled = s == Setup.Key && pasted.isNotBlank(), modifier = Modifier.testTag("instabox.continue")) { Text("Continue") }
-                if (onCancel != null) TextButton(onClick = onCancel) { Text("Cancel") }
-                if (s == Setup.Checking) Loading(Modifier.padding(start = 8.dp))
+            Step(2, "Copy the key and check it with InstaBox.")
+            Button(onClick = { entering = true }, modifier = Modifier.testTag("instabox.enter")) { Text("Enter API key") }
+            if (onCancel != null) TextButton(onClick = onCancel) { Text("Cancel") }
+            if (entering) {
+                val close = { pasted = ""; problem = null; entering = false }
+                GlassDialog("InstaBox API key", onDismiss = close, dismissible = s != Setup.Checking, scrollBody = true,
+                    confirm = DialogAction(if (s == Setup.Checking) "Checking…" else "Continue", "instabox.continue", enabled = s != Setup.Checking) { check() },
+                    dismiss = DialogAction("Cancel", enabled = s != Setup.Checking, onClick = close),
+                ) {
+                    Text("This key is sent only to InstaBox and stored in the phone’s sealed vault when linked.")
+                    SecretField(pasted, { pasted = it.trim(); problem = null }, "API key", Modifier.testTag("instabox.key"), enabled = s != Setup.Checking)
+                    problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
+
         is Setup.Pick -> Column(Modifier.fillMaxSize()) {
             Step(3, "Choose the machine this workspace runs on.", Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
             if (s.machines.isEmpty()) Empty("No machines", "This key's InstaBox workspace has no machines.", Modifier.fillMaxWidth()) {
-                TextButton(onClick = { setup = Setup.Key }) { Text("Use another key") }
+                TextButton(enabled = !saving, onClick = { setup = Setup.Key }) { Text("Use another key") }
             } else {
                 LazyColumn(Modifier.weight(1f)) {
                     items(s.machines, key = { it.id }) { m ->
@@ -222,10 +226,10 @@ private fun SetupSteps(model: AppModel, origin: String?, onDone: (InstaBoxLink) 
                 Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { s.machines.firstOrNull { it.id == s.chosen }?.let { onDone(InstaBoxLink(s.key, it.id, it.name)) } },
-                        enabled = s.chosen != null,
+                        enabled = !saving && s.chosen != null,
                         modifier = Modifier.testTag("instabox.save"),
-                    ) { Text("Link machine") }
-                    TextButton(onClick = { setup = Setup.Key }) { Text("Back") }
+                    ) { Text(if (saving) "Saving…" else "Link machine") }
+                    TextButton(enabled = !saving, onClick = { setup = Setup.Key }) { Text("Back") }
                 }
             }
         }

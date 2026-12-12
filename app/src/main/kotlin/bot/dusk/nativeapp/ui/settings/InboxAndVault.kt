@@ -1,11 +1,10 @@
 package bot.dusk.nativeapp.ui.settings
 
-import android.Manifest
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import bot.dusk.nativeapp.data.Push
 import android.app.NotificationManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -64,7 +62,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.BuildConfig
@@ -113,7 +110,7 @@ fun NotificationsInboxScreen(
     openTarget: (botId: String?, roomId: String?, threadId: String?) -> Unit,
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
 
@@ -150,7 +147,7 @@ fun NotificationsInboxScreen(
                 IconButton(onClick = {
                     scope.launch {
                         try {
-                            ws.client?.markAllNotificationsRead()
+                            checkNotNull(ws.client).markAllNotificationsRead()
                             items = items.map { it.copy(read = true) }
                             snackbar.showSnackbar("All notifications marked read")
                         } catch (e: CancellationException) { throw e }
@@ -206,7 +203,7 @@ fun NotificationsInboxScreen(
 @Composable
 fun VaultScreen(model: AppModel, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
 
@@ -226,8 +223,8 @@ fun VaultScreen(model: AppModel, onBack: () -> Unit) {
         }
         loading = true; error = null
         try {
-            logins = runCatching { client.savedLogins() }.getOrDefault(emptyList())
-            secrets = runCatching { client.savedSecrets() }.getOrDefault(emptyList())
+            logins = client.savedLogins()
+            secrets = client.savedSecrets()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -241,8 +238,9 @@ fun VaultScreen(model: AppModel, onBack: () -> Unit) {
         GlassTopBar("Vault", onBack, subtitle = "Values stay encrypted on ${ws.saved.shown}") {
             IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Refresh") }
         }
+        WorkspaceBanner(ws)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-            listOf("Saved logins (${logins.size})", "Saved secrets (${secrets.size})").forEachIndexed { i, label ->
+            (if (loading || error != null) listOf("Saved logins", "Saved secrets") else listOf("Saved logins (${logins.size})", "Saved secrets (${secrets.size})")).forEachIndexed { i, label ->
                 SegmentedButton(selected = tab == i, onClick = { tab = i }, shape = SegmentedButtonDefaults.itemShape(i, 2)) {
                     Text(label, maxLines = 1)
                 }
@@ -300,7 +298,7 @@ fun VaultScreen(model: AppModel, onBack: () -> Unit) {
             confirm = DialogAction("Delete", "vault.login.delete", destructive = true) {
                 deletingLogin = null
                 scope.launch {
-                    try { ws.client?.deleteSavedLogin(login.id); logins = logins.filterNot { it.id == login.id }; snackbar.showSnackbar("Deleted login") }
+                    try { checkNotNull(ws.client).deleteSavedLogin(login.id); logins = logins.filterNot { it.id == login.id }; snackbar.showSnackbar("Deleted login") }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { snackbar.showSnackbar(p3Err(e, "login")) }
                 }
@@ -317,7 +315,7 @@ fun VaultScreen(model: AppModel, onBack: () -> Unit) {
             confirm = DialogAction("Delete", "vault.secret.delete", destructive = true) {
                 deletingSecret = null
                 scope.launch {
-                    try { ws.client?.deleteSavedSecret(secret.id); secrets = secrets.filterNot { it.id == secret.id }; snackbar.showSnackbar("Deleted secret") }
+                    try { checkNotNull(ws.client).deleteSavedSecret(secret.id); secrets = secrets.filterNot { it.id == secret.id }; snackbar.showSnackbar("Deleted secret") }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { snackbar.showSnackbar(p3Err(e, "secret")) }
                 }
@@ -332,11 +330,13 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
-    val permGranted = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    val channelImportance = remember(context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(DuskApp.CHANNEL_MESSAGES)?.importance ?: -1
-        } else 4
+    val token by Push.token.collectAsStateWithLifecycle()
+    var granted by remember { mutableStateOf(false) }
+    var importance by remember { mutableIntStateOf(-1) }
+    LifecycleResumeEffect(context) {
+        granted = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        importance = context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(DuskApp.CHANNEL_MESSAGES)?.importance ?: -1
+        onPauseOrDispose {}
     }
 
     fun openUrl(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -346,17 +346,17 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
         SectionLabel("Voice & dictation")
         SettingRow(
             "Inline streaming dictation",
-            "Stream speech straight into the composer using SpeechRecognizer",
+            "Show speech as you dictate with Android speech recognition",
             trailing = { Switch(prefs.voiceInlineDictation, { scope.launch { model.settings.setVoiceInlineDictation(it) } }) },
         )
         SettingRow(
             "Clean up dictated text",
-            "Polish punctuation and filler words via /api/voice/clean",
+            "Send dictated text to your workspace AI for punctuation and cleanup",
             trailing = { Switch(prefs.voiceCleanup, { scope.launch { model.settings.setVoiceCleanup(it) } }) },
         )
         SettingRow(
             "Auto-read bot replies",
-            "Read new replies aloud using server TTS when configured",
+            "Read new replies with Android speech while the chat is open",
             trailing = { Switch(prefs.voiceAutoRead, { scope.launch { model.settings.setVoiceAutoRead(it) } }) },
         )
 
@@ -368,26 +368,8 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
         )
         SettingRow(
             "Drag-to-reveal timestamps",
-            "Swipe horizontally on messages to reveal exact send times",
+            "Drag a message left to see its send time",
             trailing = { Switch(prefs.dragTimestamps, { scope.launch { model.settings.setDragTimestamps(it) } }) },
-        )
-
-        SectionLabel("Language & consent")
-        val langs = listOf("system" to "System", "en" to "English", "es" to "Español", "fr" to "Français", "de" to "Deutsch", "ja" to "日本語")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-            langs.take(4).forEachIndexed { i, (code, label) ->
-                SegmentedButton(
-                    selected = prefs.appLanguage == code,
-                    onClick = { scope.launch { model.settings.setAppLanguage(code) } },
-                    shape = SegmentedButtonDefaults.itemShape(i, 4),
-                ) { Text(label, maxLines = 1) }
-            }
-        }
-        SettingRow(
-            "AI data & safety notice acknowledged",
-            if (prefs.aiConsentAccepted) "Accepted on this device" else "Tap to confirm AI-generated responses may contain mistakes",
-            Icons.Rounded.Language,
-            trailing = { Switch(prefs.aiConsentAccepted, { scope.launch { model.settings.setAiConsent(it) } }) },
         )
 
         SectionLabel("Push diagnostics")
@@ -396,16 +378,17 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
                 .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("Notification permission: ${if (permGranted) "Granted" else "Denied"}", style = MaterialTheme.typography.bodyMedium)
-            Text("Messages channel importance: $channelImportance (high = 4)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                if (bot.dusk.nativeapp.data.Push.configured) "Push: built in. Notifications arrive while the app is closed."
-                else "Push: not in this build. Notifications arrive while the app is running.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("settings.pushStatus"),
-            )
-            Text("Delivery mode: In-process SSE stream while app process is alive", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Background FCM push: Blocked (no google-services.json or server FCM token registration endpoint in repository)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Text(if (granted) "Notifications allowed by Android" else "Android notifications are off")
+            Text(when (importance) {
+                -1 -> "Messages channel unavailable"
+                0 -> "Messages channel blocked"
+                else -> "Messages channel importance $importance"
+            }, style = MaterialTheme.typography.bodySmall)
+            Text(when {
+                !Push.configured -> "Firebase push is not configured for this build."
+                token == null -> "Firebase configured. No device token yet."
+                else -> "Firebase device token received. Delivery depends on workspace registration."
+            }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.pushStatus"))
         }
 
         SectionLabel("Legal & support")
@@ -445,7 +428,7 @@ fun FeedbackScreen(model: AppModel, onBack: () -> Unit) {
                     sending = true
                     scope.launch {
                         try {
-                            val id = workspace?.client?.sendFeedback(text, account.profile?.email)
+                            val id = checkNotNull(workspace?.client).sendFeedback(text, account.profile?.email)
                             model.settings.recordFeedback("${id ?: "sent"} · ${text.trim().take(120)}")
                             text = ""
                             snackbar.showSnackbar("Feedback sent${id?.let { " (#$it)" }.orEmpty()}")
@@ -474,7 +457,7 @@ fun FeedbackScreen(model: AppModel, onBack: () -> Unit) {
 @Composable
 fun UpdatesScreen(model: AppModel, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var check by remember { mutableStateOf<UpdateCheckResult?>(null) }
@@ -486,8 +469,8 @@ fun UpdatesScreen(model: AppModel, onBack: () -> Unit) {
         if (client == null) { error = "${ws.saved.shown} isn't connected"; loading = false; return@LaunchedEffect }
         loading = true; error = null
         try {
-            check = runCatching { client.updateCheck() }.getOrNull()
-            changelog = runCatching { client.updateChangelog() }.getOrDefault(emptyList())
+            check = client.updateCheck()
+            changelog = client.updateChangelog()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = p3Err(e, "updates") }
         finally { loading = false }
@@ -497,6 +480,7 @@ fun UpdatesScreen(model: AppModel, onBack: () -> Unit) {
         GlassTopBar("Updates & what's new", onBack) {
             IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Check again") }
         }
+        WorkspaceBanner(ws)
         when {
             loading -> Loading(Modifier.fillMaxWidth().padding(32.dp))
             error != null -> Empty("Updates unavailable", error!!, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
@@ -511,7 +495,11 @@ fun UpdatesScreen(model: AppModel, onBack: () -> Unit) {
                             Icon(Icons.Rounded.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                if (check?.available == true) "Update available: ${check?.latest}" else "Up to date",
+                                when {
+                                    check?.available == true -> "Update available" + check?.latest?.let { " · $it" }.orEmpty()
+                                    check?.latest == null -> "No newer version reported"
+                                    else -> "Workspace up to date"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }

@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.common
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
@@ -72,6 +74,7 @@ fun GlassDialog(
     dismiss: DialogAction? = null,
     tag: String = "dialog",
     dismissible: Boolean = true,
+    scrollBody: Boolean = false,
     body: @Composable ColumnScope.() -> Unit = {},
 ) {
     Dialog(
@@ -103,7 +106,9 @@ fun GlassDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
-                Column(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
+                val contentModifier = if (scrollBody) Modifier.weight(1f, fill = false).heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()) else Modifier.heightIn(max = 420.dp)
+                Column(contentModifier, verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
                 Spacer(Modifier.height(2.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     if (dismiss != null) DialogButton(dismiss, strong = false) { haptic(Haptic.TAP); dismiss.onClick() }

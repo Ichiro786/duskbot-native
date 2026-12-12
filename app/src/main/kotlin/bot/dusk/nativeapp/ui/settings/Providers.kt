@@ -1,5 +1,11 @@
 package bot.dusk.nativeapp.ui.settings
 
+import androidx.compose.foundation.layout.imePadding
+import bot.dusk.nativeapp.ui.common.CredentialDialog
+import bot.dusk.nativeapp.data.keyError
+import bot.dusk.nativeapp.protocol.KeyProvider
+import bot.dusk.nativeapp.protocol.addProviderKey
+import bot.dusk.nativeapp.protocol.keyProviders
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -154,7 +160,7 @@ private class Loaded(val list: List<Provider>?, val problem: String?)
 
 @Composable
 private fun rememberProviders(ws: Workspace, reload: Int, fresh: () -> Boolean): Loaded {
-    var loaded by remember { mutableStateOf(Loaded(null, null)) }
+    var loaded by remember(ws) { mutableStateOf(Loaded(null, null)) }
     LaunchedEffect(reload, ws.client) {
         loaded = try {
             Loaded((ws.client ?: throw IllegalStateException()).providers(fresh()), null)
@@ -169,7 +175,7 @@ private fun rememberProviders(ws: Workspace, reload: Int, fresh: () -> Boolean):
 @Composable
 fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     var reload by remember { mutableIntStateOf(0) }
     var fresh by remember { mutableStateOf(false) }
     var resumed by remember { mutableIntStateOf(0) }
@@ -178,15 +184,19 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
         onPauseOrDispose {}
     }
     val loaded = rememberProviders(ws, reload) { fresh.also { fresh = false } }
+    var addKey by remember(ws) { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("providers")) {
         GlassTopBar("Providers", onBack, subtitle = ws.saved.shown) {
             IconButton(onClick = { adding = true }, modifier = Modifier.testTag("providers.add")) { Icon(Icons.Rounded.Add, "Add an account") }
             IconButton(onClick = { fresh = true; reload++ }, modifier = Modifier.testTag("providers.refresh")) { Icon(Icons.Rounded.Refresh, "Check again") }
         }
+        WorkspaceBanner(ws)
+        SettingRow("Add API key", "Create a provider connection on ${ws.saved.shown}", Icons.Rounded.Key,
+            onClick = { addKey = true }, modifier = Modifier.testTag("providers.key"))
         val all = loaded.list
         when {
-            all == null && loaded.problem != null -> Empty("Providers unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
+            loaded.problem != null -> Empty("Providers unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
             all == null -> Loading(Modifier.fillMaxWidth().padding(32.dp))
             all.isEmpty() -> Empty("No providers", "${ws.saved.shown} doesn't list any AI providers.", Modifier.fillMaxWidth())
             else -> LazyColumn(Modifier.weight(1f), contentPadding = contentPadding) {
@@ -208,6 +218,7 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
             }
         }
     }
+    if (addKey) ProviderKeyDialog(ws, { addKey = false }) { id -> fresh = true; reload++; open(id) }
     if (adding) AddAccountSheet(ws, onDismiss = { adding = false }, onAdded = { newId -> reload++; open(newId) })
 }
 
@@ -233,9 +244,9 @@ private class Note(val text: String, val ok: Boolean)
 @Composable
 fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     var reload by remember { mutableIntStateOf(0) }
-    val loaded = rememberProviders(ws, reload) { false }
+    val loaded = rememberProviders(ws, reload) { reload > 0 }
     val p = loaded.list?.firstOrNull { it.id == id }
     var removing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -247,7 +258,7 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
         confirm = DialogAction("Remove", "provider.remove.confirm", destructive = true) {
             removing = false
             scope.launch {
-                try { ws.client?.removeAccount(id); onBack() }
+                try { checkNotNull(ws.client).removeAccount(id); onBack() }
                 catch (e: CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(said(e)) }
             }
         },
@@ -261,8 +272,8 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
             }
         }
         when {
-            p != null -> ProviderBody(model, ws, p, changed = { reload++ })
             loaded.problem != null -> Empty("Provider unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
+            p != null -> ProviderBody(model, ws, p, changed = { reload++ })
             loaded.list != null -> Empty("Not found", "${ws.saved.shown} no longer lists this provider.", Modifier.fillMaxWidth())
             else -> Loading(Modifier.fillMaxWidth().padding(32.dp))
         }
@@ -280,7 +291,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
     var busy by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<Note?>(null) }
     var flow by remember { mutableStateOf<SignInFlow?>(null) }
-    var code by remember { mutableStateOf("") }
+    var code by remember(flow?.flowId) { mutableStateOf("") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var signingOut by remember { mutableStateOf(false) }
     fun openPage(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
@@ -300,25 +311,32 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
         val f = flow ?: return@LaunchedEffect
         val flowId = f.flowId ?: return@LaunchedEffect
         if (!f.waiting || p.signIn != SignIn.DeviceCode) return@LaunchedEffect
-        while (true) {
+        repeat(200) {
             delay(3_000)
-            val next = runCatching { client?.signInStatus(p.id, flowId) }.getOrNull() ?: continue
+            val next = runCatching { client?.signInStatus(p.id, flowId) }.getOrNull() ?: return@repeat
             if (!next.waiting) {
                 flow = null
                 if (next.done) { haptic(Haptic.CONFIRM); note = Note("${p.name} is signed in", ok = true); changed() }
                 else note = Note(next.message ?: "The sign-in ${next.phase}", ok = false)
-                break
+                return@LaunchedEffect
             }
         }
+        flow = null
+        note = Note("Sign-in timed out. Start again to get a new code.", ok = false)
     }
     DisposableEffect(Unit) {
         onDispose { flow?.takeIf { it.waiting }?.flowId?.let { fid -> model.viewModelScope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } } }
+    }
+    var addKey by remember(ws) { mutableStateOf(false) }
+    if (addKey) ProviderKeyDialog(ws, { addKey = false }) { id ->
+        note = Note("Saved connection $id. Choose it in your bot’s model settings.", ok = true)
+        changed()
     }
     val editable = client != null && !p.readOnly
     val canSignIn = editable && !p.keyed && !p.missing && p.signedIn != true && (p.signIn == SignIn.PasteCode || p.signIn == SignIn.DeviceCode)
     fun busyMark(label: String): @Composable () -> Unit = { if (busy == label) LoadingIndicator(Modifier.size(28.dp)) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Header(p)
         AnimatedVisibility(note != null) {
             note?.let { NoteCard(it) }
@@ -349,7 +367,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
                         Text("Sign in on the page that opened, then paste the code it shows.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         f.url?.let { url -> FilledTonalButton(onClick = { openPage(url) }, modifier = Modifier.fillMaxWidth()) { Text("Open sign-in page again") } }
                         OutlinedTextField(
-                            code, { code = it.take(600) }, singleLine = true, placeholder = { Text("Code") },
+                            code, { code = it.take(600) }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), singleLine = true, placeholder = { Text("Code") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().testTag("provider.code"),
                         )
@@ -360,7 +378,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
                     }
                     else -> Unit
                 }
-                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } }; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
+                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } }; code = ""; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
             }
         }
 
@@ -373,6 +391,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
 
         val actions = editable || p.docsUrl != null
         if (actions) SectionLabel("Actions")
+        if (editable && p.keyed) SettingRow("Add API key", "Choose a provider for a new connection", Icons.Rounded.Key, onClick = { addKey = true })
         if (editable && p.missing && p.installable) {
             SettingRow(
                 if (busy == "install") "Installing…" else "Install",
@@ -461,7 +480,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
 private fun explanation(ws: Workspace, p: Provider, connected: Boolean): String? = when {
     !connected -> "Connect to ${ws.saved.shown} to change its providers."
     p.readOnly -> "This provider is managed for you and can't be changed here."
-    p.keyed && !p.ready -> "Add its API key in dusk bot on the computer, in Settings, API keys. A key has to be sealed for the workspace before it leaves a device, and this phone can't seal one yet."
+    p.keyed && !p.ready -> "Adding a key creates a separate connection. Select it in your bot’s model settings."
     p.missing && !p.installable -> "Install ${p.name} on the computer first; the workspace can't install it by itself."
     p.signIn == SignIn.OnComputer && !p.ready -> "Sign in to ${p.name} in dusk bot on the computer. Its sign-in page returns to the computer itself, so it can't finish on a phone."
     else -> null
@@ -517,7 +536,7 @@ private fun AddAccountSheet(ws: Workspace, onDismiss: () -> Unit, onAdded: (Stri
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     GlassSheet(onDismiss, tag = "providers.addSheet") { sheet ->
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Add an account", style = MaterialTheme.typography.titleLarge)
             Text("Use more than one subscription: each account is its own engine your bots can pick.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -543,6 +562,47 @@ private fun AddAccountSheet(ws: Workspace, onDismiss: () -> Unit, onAdded: (Stri
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("providers.addSave"),
             ) { Text(if (busy) "Adding…" else "Add and sign in") }
+        }
+    }
+}
+
+@Composable
+private fun ProviderKeyDialog(ws: Workspace, close: () -> Unit, added: (String) -> Unit) {
+    var catalog by remember { mutableStateOf<List<KeyProvider>?>(null) }
+    var selected by remember { mutableStateOf<KeyProvider?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(ws.client, retry) {
+        problem = null
+        try {
+            catalog = checkNotNull(ws.client).keyProviders()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            problem = when {
+                e is HttpError && e.status == 404 -> "This workspace lacks the model provider API. Update it to add keys."
+                e is HttpError && e.status == 403 -> "This account cannot manage providers."
+                else -> "Could not load providers. Check your connection."
+            }
+        }
+    }
+    val provider = selected
+    if (provider == null) {
+        GlassDialog("Choose provider", onDismiss = close, confirm = DialogAction("Cancel", onClick = close), scrollBody = true) {
+            when {
+                problem != null -> Empty("Providers unavailable", problem!!, Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { retry++ }) { Text("Try again") }
+                }
+                catalog == null -> Loading(Modifier.fillMaxWidth())
+                catalog.isNullOrEmpty() -> Text("No providers accept a key alone on this workspace.")
+                else -> catalog.orEmpty().forEach { entry ->
+                    SettingRow(entry.label, onClick = { selected = entry })
+                }
+            }
+        }
+    } else {
+        CredentialDialog(provider.label, "API key", "provider.key", close, validate = ::keyError,
+            before = { Text("This key will be sealed for ${ws.saved.shown}.") }) { key ->
+            added(checkNotNull(ws.client).addProviderKey(provider.id, key))
         }
     }
 }

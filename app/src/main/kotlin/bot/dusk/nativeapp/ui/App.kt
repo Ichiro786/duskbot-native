@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.collectLatest
@@ -234,6 +236,24 @@ private fun Errors(model: AppModel, snackbar: SnackbarHostState) {
 private fun OpenLinks(model: AppModel, nav: NavHostController) {
     val pair by model.pair.collectAsStateWithLifecycle()
     val places by model.places.collectAsStateWithLifecycle()
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    var attempted by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(workspace) {
+        val ws = workspace ?: return@LaunchedEffect
+        if (attempted) return@LaunchedEffect
+        attempted = true
+        if (!model.settings.phase3.first().restoreLastChat) return@LaunchedEffect
+        val target = model.settings.lastChat(ws.saved.place.id) ?: return@LaunchedEffect
+        val home = nav.currentBackStackEntry ?: return@LaunchedEffect
+        if (home.destination.route != Routes.HOME) return@LaunchedEffect
+        val snapshot = ws.state.first { it.loaded }
+        if (nav.currentBackStackEntry != home || model.shared.value != null || model.open.replayCache.isNotEmpty()) return@LaunchedEffect
+        val id = target.substringAfter(':')
+        when {
+            target.startsWith("bot:") && snapshot.bots.any { it.id == id && !it.hidden } -> nav.navigate(Routes.chat(id))
+            target.startsWith("room:") && snapshot.rooms.any { it.id == id } -> nav.navigate(Routes.room(id))
+        }
+    }
     LaunchedEffect(Unit) {
         model.open.collect { target ->
             if (places?.places.isNullOrEmpty()) return@collect

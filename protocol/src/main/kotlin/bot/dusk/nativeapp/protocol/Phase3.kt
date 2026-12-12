@@ -400,7 +400,7 @@ data class SavedSecretItem(
 
 suspend fun WorkspaceClient.savedLogins(): List<SavedLoginItem> =
     (request("GET", "/api/logins") as? JsonObject)
-        ?.arr("logins")?.mapNotNull { (it as? JsonObject)?.let(SavedLoginItem::from) }.orEmpty()
+        ?.arr("logins")?.mapNotNull { (it as? JsonObject)?.let(SavedLoginItem::from) } ?: error("Invalid vault response")
 
 suspend fun WorkspaceClient.deleteSavedLogin(id: String) {
     request("DELETE", "/api/logins/${p3Enc(id)}")
@@ -408,7 +408,7 @@ suspend fun WorkspaceClient.deleteSavedLogin(id: String) {
 
 suspend fun WorkspaceClient.savedSecrets(): List<SavedSecretItem> =
     (request("GET", "/api/saved-secrets") as? JsonObject)
-        ?.arr("secrets")?.mapNotNull { (it as? JsonObject)?.let(SavedSecretItem::from) }.orEmpty()
+        ?.arr("secrets")?.mapNotNull { (it as? JsonObject)?.let(SavedSecretItem::from) } ?: error("Invalid vault response")
 
 suspend fun WorkspaceClient.deleteSavedSecret(id: String) {
     request("DELETE", "/api/saved-secrets/${p3Enc(id)}")
@@ -446,7 +446,8 @@ data class ChangelogEntry(val version: String, val date: String?, val notes: Lis
 }
 
 suspend fun WorkspaceClient.updateCheck(): UpdateCheckResult =
-    UpdateCheckResult.from(request("GET", "/api/updates/check") as? JsonObject ?: JsonObject(emptyMap()))
+    UpdateCheckResult.from((request("GET", "/api/updates/check") as? JsonObject)
+        ?.takeIf { it.bool("available") != null || it.bool("updateAvailable") != null } ?: error("Invalid update status"))
 
 suspend fun WorkspaceClient.updateChangelog(): List<ChangelogEntry> {
     val o = request("GET", "/api/updates/changelog") as? JsonObject ?: return emptyList()

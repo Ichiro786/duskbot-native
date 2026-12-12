@@ -1,5 +1,13 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.settings.InlineDictation
+import bot.dusk.nativeapp.data.Phase3Prefs
+import bot.dusk.nativeapp.protocol.voiceClean
+import androidx.compose.runtime.rememberUpdatedState
+import bot.dusk.nativeapp.data.draftKey
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import bot.dusk.nativeapp.ui.theme.tint
@@ -90,7 +98,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -103,7 +110,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -177,6 +183,12 @@ class ComposerState {
     var editing by mutableStateOf<Message?>(null)
     var picker by mutableStateOf(false)
 
+    internal var restored = false
+    private var beforeEdit by mutableStateOf<TextFieldValue?>(null)
+    private var priorReply: Message? = null
+    private var priorUploads = emptyList<Upload>()
+    val draftText get() = beforeEdit?.text ?: text.text
+
     val busyUploading get() = uploads.any { it.path == null && it.failed == null }
     val hasFailedUploads get() = uploads.any { it.failed != null }
     val canSend get() = !busyUploading && !hasFailedUploads && (text.text.isNotBlank() || uploads.any { it.path != null })
@@ -207,6 +219,11 @@ class ComposerState {
     }
 
     fun startEdit(message: Message) {
+        if (editing == null) {
+            beforeEdit = text
+            priorReply = replyTo
+            priorUploads = uploads.toList()
+        }
         editing = message
         replyTo = null
         uploads.clear()
@@ -214,7 +231,28 @@ class ComposerState {
         text = TextFieldValue(shown, TextRange(shown.length))
     }
 
+    fun cancelEdit() {
+        if (editing == null) return
+        text = beforeEdit ?: TextFieldValue("")
+        replyTo = priorReply
+        uploads.clear()
+        uploads.addAll(priorUploads)
+        editing = null
+        beforeEdit = null
+        priorReply = null
+        priorUploads = emptyList()
+    }
+
+    internal fun hasUpload(id: String) = uploads.any { it.id == id } || priorUploads.any { it.id == id }
+
+    internal fun updateUpload(id: String, change: (Upload) -> Upload) {
+        val at = uploads.indexOfFirst { it.id == id }
+        if (at >= 0) uploads[at] = change(uploads[at])
+        else priorUploads = priorUploads.map { if (it.id == id) change(it) else it }
+    }
+
     fun clear() {
+        if (editing != null) return cancelEdit()
         text = TextFieldValue("")
         uploads.clear()
         replyTo = null
@@ -560,7 +598,6 @@ private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Mod
 @Composable
 private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val thumb by produceState<ImageBitmap?>(null, upload.preview) { value = upload.preview?.let { runCatching { Images.decode(it, 256) }.getOrNull() } }
     val failed = upload.failed != null
     Box(
         modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
@@ -568,7 +605,7 @@ private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Uni
             .let { if (failed) it.border(1.5.dp, scheme.error, RoundedCornerShape(18.dp)) else it }
             .let { if (failed && onRetry != null) it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry) else it },
     ) {
-        val image = thumb
+        val image = upload.preview
         if (image != null) Image(image, upload.name, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp))
         else Column(Modifier.padding(8.dp)) {
             Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.Description, null, Modifier.size(20.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
@@ -691,6 +728,8 @@ internal fun uploadErrorMessage(e: Throwable): String = when (e) {
 }
 
 /** Reads a picked document/photo, normalizes MIME/HEIC/size, and uploads it to the workspace, surfacing errors cleanly. */
+private val uploadLock = Mutex()
+
 private fun CoroutineScope.attach(
     context: Context,
     workspace: Workspace,
@@ -699,19 +738,13 @@ private fun CoroutineScope.attach(
     snackbar: SnackbarHostState?,
     replaceId: String? = null,
 ) {
-    val (rawName, size) = nameOf(context, uri)
-    val declaredMime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-    val initialMime = declaredMime ?: "application/octet-stream"
+    var rawName = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
     val id = replaceId ?: UUID.randomUUID().toString()
-    val initialImage = initialMime.startsWith("image/") && initialMime != "image/svg+xml"
-    val entry = Upload(id, rawName, initialMime, size, image = initialImage, sourceUri = uri.toString())
+    val entry = Upload(id, rawName, "application/octet-stream", -1, sourceUri = uri.toString())
     val existingIndex = state.uploads.indexOfFirst { it.id == id }
     if (existingIndex >= 0) state.uploads[existingIndex] = entry else state.uploads += entry
 
-    fun update(change: (Upload) -> Upload) {
-        val at = state.uploads.indexOfFirst { it.id == id }
-        if (at >= 0) state.uploads[at] = change(state.uploads[at])
-    }
+    fun update(change: (Upload) -> Upload) = state.updateUpload(id, change)
 
     suspend fun fail(reason: String) {
         update { it.copy(failed = reason) }
@@ -720,35 +753,50 @@ private fun CoroutineScope.attach(
 
     launch {
         try {
-            if (size > MAX_UPLOAD_BYTES) { fail("Larger than 50 MB"); return@launch }
-            val rawBytes = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        if (total > MAX_UPLOAD_BYTES) return@use null
-                        out.write(buffer, 0, read)
-                    }
-                    out.toByteArray()
+            uploadLock.withLock {
+                if (!state.hasUpload(id)) return@withLock
+                val (metadata, declaredMime) = withContext(Dispatchers.IO) {
+                    nameOf(context, uri) to runCatching { context.contentResolver.getType(uri) }.getOrNull()
                 }
+                rawName = metadata.first
+                val size = metadata.second
+                update { it.copy(name = rawName, size = size) }
+                require(size <= MAX_UPLOAD_BYTES) { "Larger than 50 MB" }
+                // Transport accepts a ByteArray. Stage one bounded file at a time, avoiding a growing
+                // in-memory stream and its second full-size copy, including for unknown-length URIs.
+                val rawBytes = withContext(Dispatchers.IO) {
+                    val file = File.createTempFile("upload-", ".tmp", context.cacheDir)
+                    try {
+                        val input = context.contentResolver.openInputStream(uri) ?: error("Could not open attachment")
+                        input.use {
+                            file.outputStream().use { out ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    total += read
+                                    require(total <= MAX_UPLOAD_BYTES) { "Larger than 50 MB" }
+                                    out.write(buffer, 0, read)
+                                }
+                                require(total > 0) { "The file is empty" }
+                            }
+                        }
+                        file.readBytes()
+                    } finally { file.delete() }
+                }
+                val detectedMime = UploadMedia.normalizeMime(declaredMime, rawName, rawBytes)
+                val (uploadBytes, uploadMime, uploadName) = withContext(Dispatchers.IO) {
+                    prepareImageBytesForUpload(rawBytes, detectedMime, rawName)
+                }
+                val isImage = uploadMime.startsWith("image/") && uploadMime != "image/svg+xml"
+                val thumbnail = if (isImage) runCatching { Images.decode(uploadBytes, 128) }.getOrNull() else null
+                if (!state.hasUpload(id)) return@withLock
+                update { it.copy(name = uploadName, mime = uploadMime, size = uploadBytes.size.toLong(), image = isImage, preview = thumbnail) }
+                val client = workspace.client ?: error("Not connected to workspace")
+                val saved = client.upload(uploadName, uploadMime, uploadBytes)
+                update { it.copy(path = saved.path, name = saved.name, mime = saved.mime ?: uploadMime, image = saved.image, size = saved.bytes, failed = null) }
             }
-            if (rawBytes == null || rawBytes.isEmpty()) {
-                fail("Couldn't read file bytes")
-                return@launch
-            }
-            val detectedMime = UploadMedia.normalizeMime(declaredMime, rawName, rawBytes)
-            val (uploadBytes, uploadMime, uploadName) = withContext(Dispatchers.IO) {
-                prepareImageBytesForUpload(rawBytes, detectedMime, rawName)
-            }
-            val isImage = uploadMime.startsWith("image/") && uploadMime != "image/svg+xml"
-            update { it.copy(name = uploadName, mime = uploadMime, size = uploadBytes.size.toLong(), image = isImage, preview = if (isImage) uploadBytes else it.preview) }
-            val client = workspace.client ?: run { fail("Not connected to workspace"); return@launch }
-            val saved = client.upload(uploadName, uploadMime, uploadBytes)
-            update { it.copy(path = saved.path, name = saved.name, mime = saved.mime ?: uploadMime, image = saved.image, size = saved.bytes, failed = null) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -764,6 +812,8 @@ fun Composer(
     state: ComposerState,
     workspace: Workspace,
     settings: Settings,
+    draftScope: CoroutineScope,
+    singleWorkspace: Boolean,
     botId: String?,
     roomId: String?,
     threadId: String,
@@ -783,28 +833,41 @@ fun Composer(
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
 
-    LaunchedEffect(threadId) {
-        val draft = settings.draft(threadId)
-        if (state.text.text.isEmpty() && draft.isNotEmpty()) state.text = TextFieldValue(draft, TextRange(draft.length))
-        snapshotFlow { state.text.text to state.editing }.debounce(400).collect { (text, editing) ->
-            if (editing == null) settings.saveDraft(threadId, text)
+    val key = remember(state) { draftKey(workspace.saved.place.id, botId, roomId, threadId) }
+    suspend fun saveDraft() {
+        try { settings.saveDraft(key, state.draftText) }
+        catch (_: java.io.IOException) { snackbar.showSnackbar("Draft kept in memory. Could not save it on this phone.") }
+    }
+    LaunchedEffect(state) {
+        if (!state.restored) {
+            val draft = try { settings.draft(key, threadId.takeIf { singleWorkspace }) }
+            catch (_: java.io.IOException) { snackbar.showSnackbar("Could not load this draft."); return@LaunchedEffect }
+            if (!state.restored && state.draftText.isEmpty() && draft.isNotEmpty() && state.editing == null) state.insert(draft)
+            state.restored = true
+        }
+        snapshotFlow { state.draftText }.debounce(400).collect { saveDraft() }
+    }
+    DisposableEffect(state) {
+        onDispose {
+            state.picker = false
+            if (state.restored || state.draftText.isNotEmpty()) draftScope.launch { saveDraft() }
         }
     }
 
     fun refocus() { runCatching { focus.requestFocus() } }
 
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
-        uris.forEach { scope.attach(context, workspace, state, it, snackbar) }
+        uris.forEach { draftScope.attach(context.applicationContext, workspace, state, it, snackbar) }
         refocus()
     }
     val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.take(10).forEach { scope.attach(context, workspace, state, it, snackbar) }
+        uris.take(10).forEach { draftScope.attach(context.applicationContext, workspace, state, it, snackbar) }
         refocus()
     }
-    var shot by remember { mutableStateOf<Uri?>(null) }
+    var shot by androidx.compose.runtime.saveable.rememberSaveable(key) { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = shot
-        if (ok && uri != null) scope.attach(context, workspace, state, uri, snackbar)
+        if (ok && uri != null) draftScope.attach(context.applicationContext, workspace, state, uri, snackbar)
         refocus()
     }
     fun takePhoto() {
@@ -821,14 +884,50 @@ fun Composer(
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) takePhoto() else scope.launch { snackbar.showSnackbar("Camera permission is needed to take photos") }
     }
+    val prefs by settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
+    var partial by remember(state) { mutableStateOf<String?>(null) }
+    val dictate by rememberUpdatedState<(String) -> Unit> { text ->
+        partial = null
+        state.insert(text)
+        val original = state.text
+        if (prefs.voiceCleanup) draftScope.launch {
+            try {
+                val cleaned = checkNotNull(workspace.client).voiceClean(text)
+                if (state.text == original && cleaned.isNotBlank()) {
+                    val next = original.text.removeSuffix(text) + cleaned
+                    state.text = TextFieldValue(next, TextRange(next.length))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { snackbar.showSnackbar("Cleanup unavailable. Kept your dictation.") }
+        }
+    }
+    val inline = remember(state, context) {
+        InlineDictation(context, { partial = it }, { dictate(it) }) { reason ->
+            partial = null
+            scope.launch { snackbar.showSnackbar(reason) }
+        }
+    }
+    DisposableEffect(inline) { onDispose { inline.stop() } }
+    fun listen() {
+        partial = "Listening…"
+        try { inline.start(prefs.voiceLanguage) }
+        catch (_: Exception) {
+            partial = null
+            scope.launch { snackbar.showSnackbar("Speech recognition unavailable") }
+        }
+    }
+    val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) listen() else scope.launch { snackbar.showSnackbar("Allow microphone access to dictate") }
+    }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { state.insert(it) }
+        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { dictate(it) }
         refocus()
     }
     val voiceIntent = remember {
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     }
-    val canDictate = remember { voiceIntent.resolveActivity(context.packageManager) != null }
+    val useInline = remember(inline, prefs.voiceInlineDictation) { prefs.voiceInlineDictation && inline.isAvailable() }
+    val canDictate = remember(useInline) { useInline || voiceIntent.resolveActivity(context.packageManager) != null }
 
     fun sendNow(followUp: String?) {
         val editing = state.editing
@@ -846,7 +945,8 @@ fun Composer(
             )
         }
         state.clear()
-        scope.launch { settings.saveDraft(threadId, "") }
+        state.restored = true
+        draftScope.launch { saveDraft() }
         onSent()
     }
 
@@ -854,6 +954,7 @@ fun Composer(
     val matches = query?.let { q -> members.filter { it.name.startsWith(q, ignoreCase = true) || it.name.contains(" $q", ignoreCase = true) } }.orEmpty()
     val everyone = query != null && members.size > 1 && "everyone".startsWith(query, ignoreCase = true)
     Column(modifier) {
+        partial?.let { Text(it, Modifier.padding(horizontal = 20.dp), maxLines = 2, style = MaterialTheme.typography.bodyMedium) }
         if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
         AnimatedVisibility(matches.isNotEmpty() || everyone, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             MentionChips(matches, everyone, onEveryone = { state.completeMention("everyone"); focus.requestFocus() }) { state.completeMention(it.name); focus.requestFocus() }
@@ -869,7 +970,7 @@ fun Composer(
             onModel = onModel,
             onRetryUpload = { failedUpload ->
                 val rawUri = failedUpload.sourceUri ?: return@ComposerBar
-                scope.attach(context, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)
+                draftScope.attach(context.applicationContext, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)
             },
             onSend = { sendNow(null) },
             onSendAs = if (botId != null && roomId == null) ({ followUp -> sendNow(followUp) }) else null,
@@ -891,7 +992,14 @@ fun Composer(
                 runCatching { documents.launch(arrayOf("*/*")) }
                     .onFailure { scope.launch { snackbar.showSnackbar("Couldn't open file picker") } }
             },
-            onVoice = if (canDictate) ({ voice.launch(voiceIntent) }) else null,
+            onVoice = if (canDictate) ({
+                when {
+                    !useInline -> voice.launch(voiceIntent)
+                    partial != null -> { inline.stop(); partial = null }
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> listen()
+                    else -> mic.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }) else null,
             onCall = onCall,
         )
     }

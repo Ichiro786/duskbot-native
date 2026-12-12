@@ -1,5 +1,11 @@
 package bot.dusk.nativeapp.ui.settings
 
+import bot.dusk.nativeapp.ui.common.SecretField
+import bot.dusk.nativeapp.data.emailError
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import android.Manifest
 import android.content.Intent
 import androidx.core.net.toUri
@@ -15,8 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +37,6 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
@@ -97,6 +99,7 @@ fun ConnectorsScreen(model: AppModel, onBack: () -> Unit, openPhoneApps: () -> U
     val bots = state?.value?.bots.orEmpty()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("connectors")) {
         GlassTopBar("Connectors", onBack, subtitle = ws?.saved?.shown)
+        ws?.let { WorkspaceBanner(it) }
         SectionLabel("On this phone")
         SettingRow(
             "Phone apps",
@@ -109,7 +112,7 @@ fun ConnectorsScreen(model: AppModel, onBack: () -> Unit, openPhoneApps: () -> U
         )
         if (ws != null) {
             SectionLabel("Chat apps")
-            if (bots.isEmpty()) Text("No bots yet.", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (bots.isEmpty() && state?.value?.loaded == true) Empty("No bots yet", "Create a bot on Home to connect a chat app.", Modifier.fillMaxWidth())
             bots.forEach { bot ->
                 SettingRow(bot.name, "Telegram, Discord, SMS and Email accounts it answers on", Icons.Rounded.SmartToy, onClick = { openChatApps(bot.id) }, modifier = Modifier.testTag("connectors.chat.${bot.id}"))
             }
@@ -301,7 +304,7 @@ fun PreparedMessagePrompt(model: AppModel) {
 @Composable
 fun ChatAppsScreen(model: AppModel, botId: String, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val state by ws.state.collectAsStateWithLifecycle()
     val bot = state.bots.firstOrNull { it.id == botId }
     val snackbar = LocalSnackbar.current
@@ -325,10 +328,12 @@ fun ChatAppsScreen(model: AppModel, botId: String, onBack: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("chatApps")) {
         GlassTopBar("Chat apps", onBack, subtitle = bot?.name)
+        WorkspaceBanner(ws)
         val list = statuses
         when {
-            list == null && failure != null -> Empty("Chat apps unavailable", failure!!, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
+            failure != null -> Empty("Chat apps unavailable", failure!!, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
             list == null -> Loading(Modifier.fillMaxWidth().padding(32.dp))
+            list.isEmpty() -> Empty("No chat apps", "This workspace offers no chat apps for this bot.", Modifier.fillMaxWidth())
             else -> LazyColumn {
                 items(list, key = { it.platform }) { s ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(16.dp).animateContentSize().testTag("chatApps.${s.platform}")) {
@@ -415,8 +420,23 @@ private fun ConnectChatSheet(platform: String, onDismiss: () -> Unit, submit: (M
     val values = remember { mutableStateMapOf<String, String>() }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    GlassSheet(onDismiss, tag = "chatApps.connectSheet") { sheet ->
-        Text("Connect ${Messengers.label(platform)}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp))
+    val close = { values.clear(); onDismiss() }
+    GlassDialog("Connect ${Messengers.label(platform)}", onDismiss = close, tag = "chatApps.connectSheet",
+        dismissible = !busy, scrollBody = true, dismiss = DialogAction("Cancel", enabled = !busy, onClick = close),
+        confirm = DialogAction(if (busy) "Working…" else "Connect", "chatApps.connect.submit", enabled = !busy) {
+            val missing = fields.firstOrNull { !it.second.contains("optional") && values[it.first].isNullOrBlank() }
+            val mailbox = values["mailbox"].orEmpty()
+            error = when {
+                missing != null -> "Enter ${missing.second}."
+                mailbox.isNotEmpty() -> emailError(mailbox)
+                else -> null
+            }
+            if (error == null) {
+                busy = true
+                submit(values.toMap()) { problem -> busy = false; if (problem == null) close() else error = problem }
+            }
+        },
+    ) {
         Text(
             when (platform) {
                 "telegram" -> "Create a bot with @BotFather, then paste its token. Open the pairing link after to become its owner."
@@ -426,30 +446,24 @@ private fun ConnectChatSheet(platform: String, onDismiss: () -> Unit, submit: (M
             },
             Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        fields.forEach { (key, label) ->
-            val secret = key == "token" || key == "authToken"
-            OutlinedTextField(
-                values[key].orEmpty(), { values[key] = it.trim() }, singleLine = true, label = { Text(label) },
-                visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = if (key == "phoneNumber") KeyboardType.Phone else if (secret) KeyboardType.Password else KeyboardType.Text),
+        fields.forEachIndexed { index, (key, label) ->
+            val next = index < fields.lastIndex
+            val modifier = Modifier.fillMaxWidth().testTag("chatApps.field.$key")
+            val change: (String) -> Unit = { values[key] = it.trim(); error = null }
+            if (key == "token" || key == "authToken") {
+                SecretField(values[key].orEmpty(), change, label, modifier, enabled = !busy, next = next)
+            } else OutlinedTextField(
+                values[key].orEmpty(), change, singleLine = true, label = { Text(label) }, enabled = !busy,
+                keyboardOptions = KeyboardOptions(keyboardType = when (key) {
+                    "phoneNumber" -> KeyboardType.Phone
+                    "mailbox" -> KeyboardType.Email
+                    else -> KeyboardType.Text
+                }, imeAction = if (next) ImeAction.Next else ImeAction.Done),
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp).testTag("chatApps.field.$key"),
+                modifier = modifier.semantics { if (key == "mailbox") contentType = ContentType.EmailAddress },
             )
         }
-        error?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 4.dp).testTag("chatApps.connect.error"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        val required = fields.filterNot { it.second.contains("optional") }.map { it.first }
-        Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            if (busy) CircularProgressIndicator(Modifier.size(24.dp).padding(end = 8.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    busy = true; error = null
-                    submit(values.toMap()) { problem -> busy = false; if (problem == null) sheet.close(onDismiss) else error = problem }
-                },
-                enabled = !busy && required.all { !values[it].isNullOrBlank() },
-                modifier = Modifier.testTag("chatApps.connect.submit"),
-            ) { Text("Connect") }
-        }
+        error?.let { Text(it, Modifier.testTag("chatApps.connect.error"), color = MaterialTheme.colorScheme.error) }
     }
 }
 

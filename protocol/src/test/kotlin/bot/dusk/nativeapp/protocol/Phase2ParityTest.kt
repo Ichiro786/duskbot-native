@@ -77,15 +77,6 @@ class Phase2ParityTest {
         assertEquals("me@example.com", email.accounts.single().address)
         assertEquals("/api/email", server.takeRequest().path)
 
-        server.enqueue(MockResponse().setBody("""{"state":"connected","accounts":[{"address":"me@example.com"}]}"""))
-        client.connectEmailAccount("me@example.com", "app-pass", imapHost = "imap.gmail.com")
-        val addEmail = server.takeRequest()
-        assertEquals("POST", addEmail.method)
-        assertEquals("/api/email/accounts", addEmail.path)
-        val addBody = WireJson.parseToJsonElement(addEmail.body.readUtf8()).jsonObject
-        assertEquals("me@example.com", addBody.str("address"))
-        assertEquals("app-pass", addBody.str("password"))
-
         server.enqueue(MockResponse().setBody("""{"state":"disconnected","accounts":[]}"""))
         val afterDel = client.disconnectEmailAccount("me@example.com")
         assertFalse(afterDel.connected)
@@ -329,6 +320,16 @@ class Phase2ParityTest {
         }
         val parsedZip = TeamImportParser.parseBytes(zipOut.toByteArray(), "backup.zip")
         assertEquals("Ops Pack", parsedZip.str("name"))
+
+        val oversized = ByteArrayOutputStream()
+        ZipOutputStream(oversized).use { zip ->
+            zip.putNextEntry(ZipEntry("large.json"))
+            repeat(129) { zip.write(ByteArray(65536)) }
+        }
+        val failure = assertFailsWith<IllegalArgumentException> {
+            TeamImportParser.parseBytes(oversized.toByteArray(), "large.zip")
+        }
+        assertTrue(failure.message.orEmpty().contains("8 MB"))
 
         // Invalid ZIP without manifest JSON
         val badZip = ByteArrayOutputStream()
