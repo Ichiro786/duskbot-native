@@ -2,12 +2,16 @@
 
 ## 0.5.0 release candidate
 
+- Plugins and supported providers share browser sign-in with manual return, expiry, retry and cancellation. For Vercel, copy the whole localhost URL even if the browser reports a connection error. Composio finishes workspace sign-in before opening the app connection. Reconnect preserves old accounts until explicitly disconnected.
+- External pairing and Slack returns ask for confirmation. Notification taps identify the workspace and thread-only links wait for conversation data. Advanced shows registration results.
+- Model controls have larger targets. Custom colours support hue and saturation sliders. CI checks a separate Play bundle and the benchmark covers scrolling.
+
 - Back from chat has a Home fallback when history is missing. Interrupted Home and chat transitions release their overlay on resume. The 0.4.3 upgrade check includes the approved shrink into the originating row or pinned tile.
 - Malformed bot and sign-in links are rejected. GitHub install links prefill the import form and still require confirmation.
 - An unreadable vault offers retry and a confirmed reset. Settings recover from file corruption. Recreating the activity reuses its notification collector.
 - New sends can reach encrypted storage while another send waits. Refused messages retain Retry, Discard and follow-up mode. Failed edits keep their text, and card answers and Undo wait for acceptance.
 - Computer control comes from the initial snapshot as well as live updates. Streaming batches rapid text changes.
-- Voice calls stay awake and survive configuration changes. Leaving the app ends the call with a reason. Microphone errors stop capture and cancelled requests clear the asking indicator.
+- Voice calls stay awake and survive configuration changes. A microphone foreground service keeps calls active in the background. The notification offers Mute and End. Microphone errors stop capture and cancelled requests clear the asking indicator.
 - Provider setup supports Azure, Bedrock, Vertex and custom endpoint fields. Only the API key is sealed.
 - TalkBack gets headings, status announcements and dismissible panes. Chat measures its header including Find. Keyboard users can reach composer actions.
 

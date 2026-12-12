@@ -6,7 +6,7 @@
 
 Kotlin · Jetpack Compose · Material 3 Expressive · Android 8.0+
 
-[Get the prerelease APK](https://github.com/Ichiro786/duskbot-native/releases/tag/v0.0.1) · [What’s new](docs/native-android/CHANGELOG.md) · [Feature coverage](docs/native-android/PARITY.md)
+[Published APKs](https://github.com/Ichiro786/duskbot-native/releases) · [What’s new](docs/native-android/CHANGELOG.md) · [Feature coverage](docs/native-android/PARITY.md)
 
 <br>
 
@@ -36,21 +36,21 @@ Pick the home layout and conversation style separately. **AMOLED Pixel** is the 
 
 ## Install and pair
 
-1. Download the APK from the [v0.0.1 prerelease](https://github.com/Ichiro786/duskbot-native/releases/tag/v0.0.1). The tag starts this repo’s release history; the APK itself is **0.4.3-debug (build 177)**.
-2. Install it on Android 8.0 or later. It sits beside the original DuskBot app. If you already have the matching native debug build 177, this is the same APK.
+1. Choose a signed APK from [Releases](https://github.com/Ichiro786/duskbot-native/releases) and verify its checksum. See the [0.5.0 candidate notes](docs/native-android/CHANGELOG.md) for changes under review.
+2. Install it on Android 8.0 or later. For an upgrade, match the existing package and signing identity.
 3. Open the app and scan your workspace’s pairing QR or enter its pairing code. See the [architecture notes](docs/native-android/ARCHITECTURE.md) for pairing and connection details.
 
 > **Debug prerelease.** The test signing key is public by design and is not a production signing identity. Check the release’s `SHA256SUMS`. Push while the app is closed and other parity features are not finished.
 
 ## Build locally
 
-Use **JDK 21** and **Android SDK platform 36**.
+Use **JDK 17** and **Android SDK platform 36**.
 
 ```sh
 ./gradlew :app:assembleDebug :protocol:test :app:testDebugUnitTest :app:lintDebug
 ```
 
-The APK goes to `app/build/outputs/apk/debug/app-debug.apk`. The original fork still hosts the server-backed integration fixture and emulator workflow. The standalone build workflow is an [inactive template](docs/ci/README.md).
+The APK goes to `app/build/outputs/apk/debug/app-debug.apk`. The [Android workflow](.github/workflows/android.yml) runs on pull requests and manual dispatch. It checks a Play bundle and runs offline emulator checks. The original fork hosts the server-backed integration fixture. See [release checks](docs/native-android/VERIFY.md).
 
 ## Credits and license
 

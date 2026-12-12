@@ -1,3 +1,3 @@
-# Android CI template
+# Android CI
 
-The sample workflow assembles, verifies and tests the Android project. It is not active in this location. A maintainer with workflow permissions can review it and install it under `.github/workflows/android.yml`. Protocol and emulator integration tests against the full workspace still run in the original DuskBot fork.
+The active [Android workflow](../../.github/workflows/android.yml) uses JDK 17 and SDK 36. The sample in this directory is historical. See [verification](../native-android/VERIFY.md) for local commands and artifact checks. Server-backed integration still requires the original DuskBot fixture.
