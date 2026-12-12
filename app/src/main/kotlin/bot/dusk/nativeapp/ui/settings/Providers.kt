@@ -57,6 +57,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +84,7 @@ import bot.dusk.nativeapp.protocol.Provider
 import bot.dusk.nativeapp.protocol.ProviderRefusal
 import bot.dusk.nativeapp.protocol.SignIn
 import bot.dusk.nativeapp.protocol.SignInFlow
+import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.cancelSignIn
 import bot.dusk.nativeapp.protocol.checkProvider
 import bot.dusk.nativeapp.protocol.installProgress
@@ -117,12 +120,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 private fun said(e: Exception): String = when (e) {
     is ProviderRefusal -> e.message
-    is HttpError -> ((e.answer as? JsonObject)?.get("error") as? JsonPrimitive)?.content?.take(200) ?: "The workspace answered ${e.status}"
+    is HttpError -> e.signInMessage() ?: "The workspace answered ${e.status}"
     else -> "Couldn't reach the workspace"
 }
 
@@ -156,13 +157,13 @@ private fun Provider.icon(): ImageVector = if (keyed) Icons.Rounded.Key else Ico
 private class Loaded(val list: List<Provider>?, val problem: String?)
 
 @Composable
-private fun rememberProviders(ws: Workspace, reload: Int, fresh: () -> Boolean): Loaded {
+private fun rememberProviders(ws: Workspace, reload: Int, client: WorkspaceClient?, fresh: () -> Boolean): Loaded {
     var loaded by remember(ws) { mutableStateOf(Loaded(null, null)) }
-    LaunchedEffect(reload, ws.client) {
+    LaunchedEffect(reload, client) {
         loaded = try {
-            Loaded((ws.client ?: throw IllegalStateException()).providers(fresh()), null)
+            Loaded((client ?: throw IllegalStateException()).providers(fresh()), null)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            Loaded(loaded.list, if (ws.client == null) "${ws.saved.shown} isn't connected" else said(e))
+            Loaded(loaded.list, if (client == null) "${ws.saved.shown} isn't connected" else said(e))
         }
     }
     return loaded
@@ -180,7 +181,7 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
         if (resumed++ > 0) reload++
         onPauseOrDispose {}
     }
-    val loaded = rememberProviders(ws, reload) { fresh.also { fresh = false } }
+    val loaded = rememberProviders(ws, reload, ws.signInClient()) { fresh.also { fresh = false } }
     var addKey by remember(ws) { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("providers")) {
@@ -243,7 +244,9 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return MissingWorkspace(onBack)
     var reload by remember { mutableIntStateOf(0) }
-    val loaded = rememberProviders(ws, reload) { reload > 0 }
+    val client = ws.signInClient()
+    val returns = signInReturnDialog(ws.saved.place.id, client) { reload++ }
+    val loaded = rememberProviders(ws, reload, client) { reload > 0 }
     val p = loaded.list?.firstOrNull { it.id == id }
     var removing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -269,8 +272,10 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
             }
         }
         when {
+            p != null -> key(ws.saved.place.id, p.id) {
+                ProviderBody(model, ws, p, client, returns, changed = { reload++ })
+            }
             loaded.problem != null -> Empty("Provider unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
-            p != null -> ProviderBody(model, ws, p, changed = { reload++ })
             loaded.list != null -> Empty("Not found", "${ws.saved.shown} no longer lists this provider.", Modifier.fillMaxWidth())
             else -> Loading(Modifier.fillMaxWidth().padding(32.dp))
         }
@@ -278,17 +283,17 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: () -> Unit) {
+private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: WorkspaceClient?, returns: ReturnSession, changed: () -> Unit) {
     val context = LocalContext.current
     @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
-    val client = ws.client
     var busy by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<Note?>(null) }
     var flow by remember { mutableStateOf<SignInFlow?>(null) }
-    val returns = signInReturnDialog(client) { changed() }
+    var lastClient by remember { mutableStateOf(client) }
+    SideEffect { if (client != null) lastClient = client }
     var progress by remember { mutableStateOf<Float?>(null) }
     var signingOut by remember { mutableStateOf(false) }
     fun openPage(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
@@ -304,13 +309,22 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
             } finally { busy = null }
         }
     }
-    LaunchedEffect(flow?.flowId, flow?.waiting) {
+    LaunchedEffect(client, flow?.flowId, flow?.waiting) {
+        if (client == null) return@LaunchedEffect
         val f = flow ?: return@LaunchedEffect
         val flowId = f.flowId ?: return@LaunchedEffect
         if (!f.waiting || p.signIn != SignIn.DeviceCode) return@LaunchedEffect
         repeat(200) {
             delay(3_000)
-            val next = runCatching { client?.signInStatus(p.id, flowId) }.getOrNull() ?: return@repeat
+            val next = try {
+                client.signInStatus(p.id, flowId)
+            } catch (e: CancellationException) { throw e }
+            catch (e: HttpError) {
+                if (e.status !in listOf(401, 403, 404)) return@repeat
+                SignInFlow("failed", flowId, null, null, e.signInMessage())
+            }
+            catch (_: Exception) { null } ?: return@repeat
+            if (flow !== f) return@LaunchedEffect
             if (!next.waiting) {
                 flow = null
                 if (next.done) { haptic(Haptic.CONFIRM); note = Note("${p.name} is signed in", ok = true); changed() }
@@ -322,7 +336,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
         note = Note("Sign-in timed out. Start again to get a new code.", ok = false)
     }
     DisposableEffect(Unit) {
-        onDispose { flow?.takeIf { it.waiting }?.flowId?.let { fid -> model.viewModelScope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } } }
+        onDispose { flow?.takeIf { it.waiting }?.flowId?.let { fid -> model.viewModelScope.launch { runCatching { lastClient?.cancelSignIn(p.id, fid) } } } }
     }
     var addKey by remember(ws) { mutableStateOf(false) }
     if (addKey) ProviderKeyDialog(ws, { addKey = false }) { id ->
@@ -348,6 +362,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
             Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (p.signIn) {
                     SignIn.DeviceCode -> {
+                        if (client == null) Text("Reconnecting…")
                         Text("Open the sign-in page and enter this code. It finishes by itself once you approve it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         f.userCode?.let { userCode ->
                             Row(
@@ -362,7 +377,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
                     }
                     else -> Unit
                 }
-                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } }; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
+                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { lastClient?.cancelSignIn(p.id, fid) } } }; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
             }
         }
 
@@ -408,7 +423,11 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
                 if (p.signIn != SignIn.DeviceCode) returns.start(checkNotNull(client), p.id, provider = p.signIn)
                 else run("signin") {
                     val started = client!!.startSignIn(p.id) ?: throw IllegalStateException()
-                    if (started.done) { changed(); "${p.name} is signed in" } else { flow = started; started.url?.let(::openPage); null }
+                    when {
+                        started.done -> { changed(); "${p.name} is signed in" }
+                        started.waiting -> { flow = started; started.url?.let(::openPage); null }
+                        else -> { note = Note(started.message ?: "Sign-in failed.", ok = false); null }
+                    }
                 }
             },
             modifier = Modifier.testTag("provider.signIn"),

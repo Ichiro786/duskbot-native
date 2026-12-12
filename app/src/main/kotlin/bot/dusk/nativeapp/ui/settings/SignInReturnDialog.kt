@@ -13,15 +13,39 @@ import bot.dusk.nativeapp.protocol.*
 import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.GlassDialog
 import bot.dusk.nativeapp.ui.common.SecretField
-import java.time.Instant
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import bot.dusk.nativeapp.data.Workspace
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 
+@Composable
+internal fun Workspace.signInClient(): WorkspaceClient? =
+    key(this) { remember { state.map { client } }.collectAsStateWithLifecycle(client).value }
+
+internal fun HttpError.signInMessage(): String? =
+    ((answer as? JsonObject)?.get("error") as? JsonPrimitive)?.content
+
 // Scoped to the navigation entry. Only the authorization request survives rotation.
 internal class ReturnSession : ViewModel() {
-    var client by mutableStateOf<WorkspaceClient?>(null)
+    var placeId by mutableStateOf<String?>(null)
+        private set
+    private var client: WorkspaceClient? = null
+    private var lastClient: WorkspaceClient? = null
+
+    fun bind(place: String, current: WorkspaceClient?) {
+        if (placeId != place) {
+            close()
+            placeId = place
+        }
+        client = current
+        if (current != null) lastClient = current
+    }
+
     private var operation: kotlinx.coroutines.Job? = null
     var name = ""
     var provider: SignIn? = null
@@ -34,7 +58,8 @@ internal class ReturnSession : ViewModel() {
     fun start(client: WorkspaceClient, name: String, initial: McpSignInState? = null,
               provider: SignIn? = null, composio: Boolean = false) {
         if (busy || flow?.terminal == false) return
-        this.client = client
+        if (client !== this.client) return
+        lastClient = client
         this.name = name
         this.provider = provider
         this.composio = composio
@@ -47,11 +72,11 @@ internal class ReturnSession : ViewModel() {
             try {
                 val next = if (provider == null) client.startMcpSignIn(name) else {
                     val f = checkNotNull(client.startSignIn(name))
-                    McpSignInState(f.flowId, f.phase, f.url, null, true, f.expiresAt)
+                    McpSignInState(f.flowId, f.phase, f.url, f.message, true, f.expiresAt)
                 }
                 if (isActive) flow = next
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (isActive) flow = McpSignInState(null, "failed", null, null) }
+            catch (e: Exception) { if (isActive) flow = McpSignInState(null, "failed", null, (e as? HttpError)?.signInMessage()) }
             finally { if (isActive) busy = false }
         }
     }
@@ -61,13 +86,32 @@ internal class ReturnSession : ViewModel() {
         busy = false
         val f = flow
         val id = f?.flowId
-        val owner = client ?: return
+        val owner = lastClient
         val target = name
         val mcp = provider == null
         flow = null
-        client = null
-        if (id != null && f?.terminal == false) viewModelScope.launch {
+        lastClient = null
+        if (owner != null && id != null && f?.terminal == false) viewModelScope.launch {
             runCatching { if (mcp) owner.cancelMcpSignIn(target, id) else owner.cancelSignIn(target, id) }
+        }
+    }
+
+    suspend fun poll(owner: WorkspaceClient, f: McpSignInState, id: String) {
+        val retrying = "Can’t check sign-in yet. Retrying…"
+        val next = try {
+            if (provider == null) owner.mcpSignInStatus(name, id)
+            else owner.signInStatus(name, id)?.let { f.copy(phase = it.phase, message = it.message) }
+        } catch (e: CancellationException) { throw e }
+        catch (e: HttpError) {
+            if (e.status in listOf(401, 403, 404)) f.copy(phase = "failed", message = e.signInMessage()) else null
+        }
+        catch (_: Exception) { null }
+        if (client !== owner || flow !== f || busy) return
+        if (next == null) {
+            if (error == null) error = retrying
+        } else {
+            if (error == retrying) error = null
+            if (next.terminal) flow = next
         }
     }
 
@@ -93,7 +137,13 @@ internal class ReturnSession : ViewModel() {
                 }
                 if (isActive) flow = next
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (isActive) error = "Couldn’t finish. Check the response or cancel and start again." }
+            catch (e: Exception) {
+                if (isActive) {
+                    val reason = (e as? HttpError)?.signInMessage()
+                    if (e is HttpError && e.status in listOf(401, 403, 404)) flow = f.copy(phase = "failed", message = reason)
+                    else error = reason ?: "Couldn’t finish. Check the response or cancel and start again."
+                }
+            }
             finally { if (isActive) busy = false }
         }
     }
@@ -101,13 +151,11 @@ internal class ReturnSession : ViewModel() {
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSession) -> Unit): ReturnSession {
+internal fun signInReturnDialog(place: String, client: WorkspaceClient?, success: (ReturnSession) -> Unit): ReturnSession {
     val session = viewModel<ReturnSession>()
+    SideEffect { session.bind(place, client) }
     val f = session.flow
-    if (session.client !== client || client == null) {
-        if (session.client != null) LaunchedEffect(client) { session.close() }
-        return session
-    }
+    if (session.placeId != place) return session
     if (f == null) {
         if (session.busy) GlassDialog("Starting sign-in…", session::close, DialogAction("Cancel", onClick = session::close)) { LinearProgressIndicator() }
         return session
@@ -117,53 +165,22 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
     var input by remember(f) { mutableStateOf("") }
     val busy = session.busy
     val id = f.flowId
-    val deadline = remember(f) { runCatching { Instant.parse(f.expiresAt).toEpochMilli() }.getOrNull() }
-    var now by remember(f) { mutableLongStateOf(System.currentTimeMillis()) }
     fun open() {
         if (!safeAuthorizationUrl(f.url) || runCatching {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(requireNotNull(f.url))))
             }.isFailure) session.error = "Couldn’t open the sign-in page."
     }
-    LaunchedEffect(f, busy) {
-        if (f.terminal || busy) return@LaunchedEffect
+    LaunchedEffect(client, f, busy) {
+        if (client == null || f.terminal || busy) return@LaunchedEffect
         if (id.isNullOrBlank() || !safeAuthorizationUrl(f.url)) {
             session.flow = f.copy(phase = "failed")
             return@LaunchedEffect
         }
         if (!session.opened) { session.opened = true; open() }
-        var poll = true
-        val retrying = "Can’t check sign-in yet. Retrying…"
-        while (true) {
+        // Only the workspace knows whether the flow expired. Phone clocks can be ahead.
+        while (session.flow === f && !session.busy) {
             delay(2_000)
-            now = System.currentTimeMillis()
-            if (deadline != null && now >= deadline) {
-                session.flow = f.copy(phase = "expired")
-                break
-            }
-            if (!poll) continue
-            val phase = try {
-                if (session.provider == null) client.mcpSignInStatus(session.name, id).phase
-                else client.signInStatus(session.name, id)?.phase
-            } catch (e: CancellationException) { throw e }
-            catch (e: HttpError) {
-                if (e.status == 404 && session.provider != null) {
-                    // Manual providers may have no status endpoint.
-                    poll = false
-                    continue
-                }
-                if (e.status in listOf(401, 403, 404)) "failed" else null
-            }
-            catch (_: Exception) { null }
-            if (phase == null) {
-                if (session.error == null) session.error = retrying
-                continue
-            }
-            if (session.error == retrying) session.error = null
-            val next = f.copy(phase = phase)
-            if (next.terminal && session.flow === f && !session.busy) {
-                session.flow = next
-                break
-            }
+            session.poll(client, f, id)
         }
     }
     val done = f.phase == "succeeded"
@@ -174,11 +191,11 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
     }
     GlassDialog("Sign in · ${session.name}", close,
         confirm = when {
-            done -> DialogAction(if (session.composio) "Continue" else "Done", onClick = close)
-            f.terminal -> DialogAction("Retry") {
-                session.start(client, session.name, provider = session.provider, composio = session.composio)
+            done -> DialogAction(if (session.composio) "Continue" else "Done", enabled = !session.composio || client != null, onClick = close)
+            f.terminal -> DialogAction("Retry", enabled = client != null) {
+                session.start(client ?: return@DialogAction, session.name, provider = session.provider, composio = session.composio)
             }
-            f.canPaste -> DialogAction("Finish", enabled = !busy && input.isNotBlank()) {
+            f.canPaste -> DialogAction("Finish", enabled = client != null && !busy && input.isNotBlank()) {
                 val response = input.trim()
                 input = ""
                 session.finish(response)
@@ -188,9 +205,10 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
         dismiss = if (done) null else DialogAction("Cancel", enabled = !busy, onClick = close),
         tag = "signIn.return", dismissible = !busy, scrollBody = true,
     ) {
+        if (client == null) Text("Reconnecting…")
         when {
             done -> Text("Signed in successfully.")
-            f.terminal -> Text(when (f.phase) {
+            f.terminal -> Text(f.message ?: when (f.phase) {
                 "expired" -> "Sign-in expired. Start again for a new link."
                 "cancelled" -> "Sign-in cancelled."
                 else -> "Sign-in failed. Check your connection and try again."
@@ -210,7 +228,6 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
                     TextButton(onClick = { change(runCatching { clipboard.getText()?.text }.getOrNull().orEmpty()) }) { Text("Paste from clipboard") }
                     TextButton(onClick = ::open) { Text("Open page again") }
                 }
-                deadline?.let { Text("Expires in ${((it - now) / 1000).coerceAtLeast(0)} seconds") }
                 session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LinearProgressIndicator()
             }

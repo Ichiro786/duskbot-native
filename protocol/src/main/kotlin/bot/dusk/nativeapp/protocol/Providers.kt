@@ -83,12 +83,16 @@ data class SignInFlow(val phase: String, val flowId: String?, val url: String?, 
     companion object {
         fun from(o: JsonObject?): SignInFlow? {
             val auth = o?.obj("auth") ?: return null
+            val code = auth.str("userCode")
+            if (code != null && code.length > 32) {
+                return SignInFlow("failed", auth.str("flowId"), null, null, "The sign-in code is too long. Start again.")
+            }
             return SignInFlow(
                 auth.str("phase") ?: return null,
                 auth.str("flowId"),
                 auth.str("authorizationUrl")?.takeIf { it.startsWith("https://") },
-                auth.str("userCode")?.take(32),
-                auth.str("message")?.take(300),
+                code,
+                auth.str("message") ?: auth.str("error"),
                 auth.str("expiresAt"),
             )
         }

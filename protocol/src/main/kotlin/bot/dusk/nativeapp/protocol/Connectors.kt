@@ -587,6 +587,7 @@ data class ComposioConnectAppResult(
 sealed interface ConnectorConnectOutcome {
     data class OpenAuthUrl(val url: String, val viaComposioConnect: Boolean = false, val mcpServerName: String? = null) : ConnectorConnectOutcome
     data class NeedsComposioSignIn(val serverName: String, val flow: McpSignInState) : ConnectorConnectOutcome
+    data class Waiting(val serverName: String, val message: String) : ConnectorConnectOutcome
     data object AlreadyConnected : ConnectorConnectOutcome
     data class HostOnly(val reason: String) : ConnectorConnectOutcome
 }
@@ -661,8 +662,8 @@ suspend fun WorkspaceClient.continueComposioApp(slug: String, serverName: String
             if (!link.isNullOrBlank()) ConnectorConnectOutcome.OpenAuthUrl(link, viaComposioConnect = true, mcpServerName = serverName)
             else ConnectorConnectOutcome.HostOnly(appRes.message ?: "Composio did not return a sign-in link.")
         }
-        "waiting" -> ConnectorConnectOutcome.HostOnly("Finish signing in to $slug in your browser, then tap Refresh.")
-        else -> throw IllegalStateException(appRes.message ?: "Could not connect $slug via Composio Connect.")
+        "waiting" -> ConnectorConnectOutcome.Waiting(serverName, appRes.message ?: "Finish signing in to $slug in your browser, then tap Refresh.")
+        else -> ConnectorConnectOutcome.HostOnly(appRes.message ?: "Could not connect $slug via Composio Connect.")
     }
 }
 

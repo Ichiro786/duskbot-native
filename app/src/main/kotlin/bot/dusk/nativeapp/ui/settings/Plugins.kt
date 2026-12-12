@@ -519,21 +519,22 @@ fun PluginDetailScreen(
         scope.launch {
             try {
                 val client = checkNotNull(ws.client)
-                when (client.composioConnectAppStatus(appId).status) {
+                val result = client.composioConnectAppStatus(appId)
+                when (result.status) {
                     "connected" -> {
                         client.setMcpServerEnabled(name, true)
                         awaitingOAuth = null
                         statusNotice = null
                         toast("Connected $appId")
                     }
-                    "waiting" -> statusNotice = "Waiting for approval. Refresh after signing in."
+                    "waiting" -> statusNotice = result.message ?: "Waiting for approval. Refresh after signing in."
                     else -> {
                         awaitingOAuth = null
-                        statusNotice = "Connection didn’t finish. Try Connect again."
+                        statusNotice = result.message ?: "Connection didn’t finish. Try Connect again."
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { statusNotice = "Couldn’t check the connection. Try refreshing." }
+            catch (e: Exception) { statusNotice = (e as? HttpError)?.signInMessage() ?: "Couldn’t check the connection. Try refreshing." }
             finally { busy = false; reload++ }
         }
     }
@@ -576,6 +577,10 @@ fun PluginDetailScreen(
                     statusNotice = "Finish signing in to $label in your browser, then return here."
                 }
             }
+            is ConnectorConnectOutcome.Waiting -> {
+                awaitingOAuth = outcome.serverName
+                statusNotice = outcome.message
+            }
             ConnectorConnectOutcome.AlreadyConnected -> {
                 toast("Connected $label")
                 reload++
@@ -587,7 +592,7 @@ fun PluginDetailScreen(
         }
     }
 
-    val signIn = signInReturnDialog(ws.client) { completed ->
+    val signIn = signInReturnDialog(ws.saved.place.id, ws.signInClient()) { completed ->
         reload++
         if (completed.composio) {
             busy = true
@@ -595,7 +600,7 @@ fun PluginDetailScreen(
                 try {
                     showOutcome(checkNotNull(ws.client).continueComposioApp(appId, completed.name), appId)
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { statusNotice = "Couldn’t start the app connection. Try Connect again." }
+                catch (e: Exception) { statusNotice = (e as? HttpError)?.signInMessage() ?: "Couldn’t start the app connection. Try Connect again." }
                 finally { busy = false }
             }
         }
@@ -616,7 +621,7 @@ fun PluginDetailScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = "Couldn’t start sign-in for $label. Check the workspace and retry."
+                val msg = (e as? HttpError)?.signInMessage() ?: "Couldn’t start sign-in for $label. Check the workspace and retry."
                 statusNotice = msg
                 toast(msg)
             } finally {
@@ -1008,7 +1013,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     var state by remember { mutableStateOf<PluginLoad<List<McpServer>>>(PluginLoad.Loading) }
     var editing by remember { mutableStateOf<Pair<Boolean, McpServerDraft>?>(null) } // isNew to draft
     var deleting by remember { mutableStateOf<McpServer?>(null) }
-    val signIn = signInReturnDialog(ws.client) { reload++ }
+    val signIn = signInReturnDialog(ws.saved.place.id, ws.signInClient()) { reload++ }
     var busyServer by remember { mutableStateOf<String?>(null) }
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 

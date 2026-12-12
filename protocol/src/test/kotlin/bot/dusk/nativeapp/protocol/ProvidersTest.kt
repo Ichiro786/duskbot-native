@@ -44,6 +44,14 @@ class ProvidersTest {
         assertEquals(SignIn.None, managed.signIn)
     }
 
+    @Test fun oversizedDeviceCodeIsRejectedInsteadOfCopiedPartially() {
+        val code = "a".repeat(33)
+        val flow = SignInFlow.from(WireJson.parseToJsonElement("""{"auth":{"phase":"waiting","flowId":"f","userCode":"$code"}}""").jsonObject)!!
+        assertEquals("failed", flow.phase)
+        assertNull(flow.userCode)
+        assertTrue(!flow.message.isNullOrBlank())
+    }
+
     @Test fun aDeviceSignInFlow() {
         val flow = SignInFlow.from(WireJson.parseToJsonElement("""{"auth":{"phase":"waiting","flowId":"f","authorizationUrl":"https://example.test/device","userCode":"ABCD-1234"}}""").jsonObject)!!
         assertTrue(flow.waiting)
