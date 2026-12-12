@@ -593,16 +593,27 @@ private fun ProviderKeyDialog(ws: Workspace, close: () -> Unit, added: (String) 
                     TextButton(onClick = { retry++ }) { Text("Try again") }
                 }
                 catalog == null -> Loading(Modifier.fillMaxWidth())
-                catalog.isNullOrEmpty() -> Text("No providers accept a key alone on this workspace.")
+                catalog.isNullOrEmpty() -> Text("No supported providers accept a key on this workspace.")
                 else -> catalog.orEmpty().forEach { entry ->
                     SettingRow(entry.label, onClick = { selected = entry })
                 }
             }
         }
     } else {
-        CredentialDialog(provider.label, "API key", "provider.key", close, validate = ::keyError,
-            before = { Text("This key will be sealed for ${ws.saved.shown}.") }) { key ->
-            added(checkNotNull(ws.client).addProviderKey(provider.id, key))
+        val fields = remember(provider) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+        CredentialDialog(provider.label, "API key", "provider.key", close, validate = { key ->
+            keyError(key) ?: provider.fields.firstOrNull { !it.optional && fields[it.id].isNullOrBlank() }
+                ?.let { "Enter ${it.label}." }
+        }, before = { enabled ->
+            Text("This key will be sealed for ${ws.saved.shown}.")
+            if (provider.fields.isNotEmpty()) Text("Only the API key is secret. Don’t include credentials in the other fields. Use HTTPS for remote URLs.")
+            provider.fields.forEach { field ->
+                OutlinedTextField(fields[field.id].orEmpty(), { fields[field.id] = it },
+                    Modifier.fillMaxWidth().testTag("provider.${field.id}"), enabled = enabled, singleLine = true,
+                    label = { Text(field.label + if (field.optional) " (optional)" else "") })
+            }
+        }) { key ->
+            added(checkNotNull(ws.client).addProviderKey(provider.id, key, fields.toMap()))
         }
     }
 }

@@ -126,7 +126,7 @@ class Phase4ParityTest {
 
         server.enqueue(MockResponse().setBody(sealKeyJson.toString()))
         server.enqueue(MockResponse().setBody("""{"instanceId":"groq-2"}"""))
-        assertEquals("groq-2", client.addProviderKey("groq", "private-key"))
+        assertEquals("groq-2", client.addProviderKey("groq", "private-key", mapOf("region" to "us-east-1")))
         assertEquals("/api/seal-key", server.takeRequest().path)
         val request = server.takeRequest()
         assertEquals("/api/model-providers/connect", request.path)
@@ -134,20 +134,27 @@ class Phase4ParityTest {
         assertFalse(json.contains("private-key"))
         val payload = WireJson.parseToJsonElement(json).jsonObject
         assertEquals("groq", payload.str("provider"))
+        assertEquals("us-east-1", payload.obj("fields")?.str("region"))
+        assertFailsWith<IllegalArgumentException> { client.addProviderKey("x", "private-key", mapOf("key" to "private-key")) }
+        assertFailsWith<IllegalArgumentException> { client.addProviderKey("x", "private-key", mapOf("model" to "private-key")) }
         assertNotNull(payload.obj("sealed")?.str("ciphertext"))
         assertNull(payload["key"])
         assertEquals(65, Codec.unbase64(payload.obj("sealed")!!.str("encapsulatedKey")!!).size)
     }
 
     @Test
-    fun catalogOnlyOffersProvidersThatCanConnectWithJustAKey() = withServer { server, client ->
+    fun catalogIncludesSupportedPublicFields() = withServer { server, client ->
         server.enqueue(MockResponse().setBody("""{"providers":[
             {"id":"groq","label":"Groq","offered":true},
             {"id":"local","label":"Local","offered":true,"keyless":true},
             {"id":"custom","label":"Custom","offered":true,"fields":[{"id":"baseUrl"}]},
+            {"id":"vertex","label":"Vertex","offered":true,"fields":[{"id":"project"},{"id":"location"}]},
+            {"id":"unknown","label":"Unknown","offered":true,"fields":[{"id":"secret"}]},
             {"id":"hidden","label":"Unavailable","offered":false}
         ]}"""))
-        assertEquals(listOf(KeyProvider("groq", "Groq")), client.keyProviders())
+        val providers = client.keyProviders()
+        assertEquals(listOf("groq", "custom", "vertex"), providers.map { it.id })
+        assertEquals(listOf("project", "location"), providers.last().fields.map { it.id })
         assertEquals("/api/model-providers", server.takeRequest().path)
         assertFailsWith<IllegalArgumentException> { client.addProviderKey("groq", " ") }
     }

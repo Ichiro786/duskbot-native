@@ -64,12 +64,14 @@ suspend fun WorkspaceClient.sealKey(): CardSealKey? =
 
 private suspend fun WorkspaceClient.postSealed(
     path: String, purpose: String, values: Map<String, String>, provider: String? = null,
+    fields: Map<String, String> = emptyMap(),
 ): JsonObject {
     val key = sealKey() ?: error("The workspace did not return a sealing key.")
     suspend fun postWith(k: CardSealKey): JsonObject {
         val sealed = SealedFields.sealValues(values, k, purpose, listOfNotNull(provider))
         return request("POST", path, buildJsonObject {
             if (provider != null) put("provider", provider)
+            if (fields.isNotEmpty()) put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))
             put("sealed", sealed.toJson())
         }) as? JsonObject ?: error("Missing workspace response")
     }
@@ -88,21 +90,38 @@ suspend fun WorkspaceClient.connectOnePassword(token: String): OnePasswordStatus
     return OnePasswordStatus(op?.bool("connected") == true, op?.arr("vaults")?.size ?: 0, op?.str("error"))
 }
 
-data class KeyProvider(val id: String, val label: String)
+private val publicFields = mapOf("resource" to 64, "region" to 64, "project" to 64, "location" to 64, "baseUrl" to 512, "model" to 200)
+
+data class ProviderField(val id: String, val label: String, val optional: Boolean)
+data class KeyProvider(val id: String, val label: String, val fields: List<ProviderField> = emptyList())
 
 suspend fun WorkspaceClient.keyProviders(): List<KeyProvider> {
     val providers = (request("GET", "/api/model-providers") as? JsonObject)?.arr("providers") ?: error("Missing provider catalog")
     return providers.mapNotNull { entry ->
         val p = entry as? JsonObject ?: return@mapNotNull null
-        if (p.bool("offered") != true || p.bool("keyless") == true ||
-            p.arr("fields")?.any { (it as? JsonObject)?.bool("optional") != true } == true) return@mapNotNull null
-        KeyProvider(p.str("id") ?: return@mapNotNull null, p.str("label") ?: return@mapNotNull null)
+        if (p.bool("offered") != true || p.bool("keyless") == true) return@mapNotNull null
+        val fields = mutableListOf<ProviderField>()
+        for (raw in p.arr("fields").orEmpty()) {
+            val field = raw as? JsonObject ?: return@mapNotNull null
+            val id = field.str("id") ?: return@mapNotNull null
+            val optional = field.bool("optional") == true
+            if (id in publicFields) fields += ProviderField(id, field.str("label") ?: id, optional)
+            else if (!optional) return@mapNotNull null
+        }
+        KeyProvider(p.str("id") ?: return@mapNotNull null, p.str("label") ?: return@mapNotNull null, fields)
     }
 }
 
-suspend fun WorkspaceClient.addProviderKey(provider: String, key: String): String {
+suspend fun WorkspaceClient.addProviderKey(provider: String, key: String, fields: Map<String, String> = emptyMap()): String {
     require(provider.isNotBlank() && key.trim().length in 1..4096 && key.trim().none(Char::isWhitespace))
-    val result = postSealed("/api/model-providers/connect", "model-provider", mapOf("key" to key.trim()), provider)
+    val details = fields.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() }
+    require(details.all { (id, value) -> value.length <= (publicFields[id] ?: 0) && !value.contains(key.trim()) })
+    details["baseUrl"]?.let {
+        val url = java.net.URI(it)
+        require(url.host != null && url.userInfo == null && url.query == null && url.fragment == null)
+        require(url.scheme == "https" || (url.scheme == "http" && url.host in setOf("localhost", "127.0.0.1", "[::1]")))
+    }
+    val result = postSealed("/api/model-providers/connect", "model-provider", mapOf("key" to key.trim()), provider, details)
     return result.str("instanceId")?.takeIf { Provider.valid(it) } ?: error("Missing provider instance")
 }
 
