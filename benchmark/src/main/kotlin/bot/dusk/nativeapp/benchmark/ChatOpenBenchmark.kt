@@ -57,17 +57,29 @@ class ChatOpenBenchmark {
         startActivityAndWait()
         openFirstChat()
     }
+}
 
-    private fun MacrobenchmarkScope.openFirstChat() {
-        val name = InstrumentationRegistry.getArguments().getString("bot")
-        val row = By.res(if (name != null) Pattern.compile("(row|tile)\\.${Pattern.quote(name)}") else Pattern.compile("(row|tile)\\..+"))
-        check(device.wait(Until.hasObject(row), 30_000)) { "No chat on the home: pair the benchmark build with a workspace first" }
-        device.findObject(row).click()
-        check(device.wait(Until.hasObject(By.res("transcript")), 15_000)) { "The chat didn't open" }
+@RunWith(AndroidJUnit4::class)
+class ChatBaselineProfile {
+    @get:Rule val rule = androidx.benchmark.macro.junit4.BaselineProfileRule()
+
+    @Test fun startupAndChat() = rule.collect(packageName = PACKAGE) {
+        pressHome()
+        startActivityAndWait()
+        openFirstChat()
+        device.pressBack()
+        check(device.wait(Until.hasObject(By.res("home")), 10_000))
         device.waitForIdle()
     }
+}
 
-    private companion object {
-        const val PACKAGE = "bot.dusk.nativeapp.benchmark"
-    }
+private const val PACKAGE = "bot.dusk.nativeapp.benchmark"
+
+private fun MacrobenchmarkScope.openFirstChat() {
+    val name = InstrumentationRegistry.getArguments().getString("bot")
+    val row = By.res(if (name != null) Pattern.compile("(row|tile)\\.${Pattern.quote(name)}") else Pattern.compile("(row|tile)\\..+"))
+    check(device.wait(Until.hasObject(row), 30_000)) { "No chat on the home: pair the benchmark build with a workspace first" }
+    device.findObject(row).click()
+    check(device.wait(Until.hasObject(By.res("transcript")), 15_000)) { "The chat didn't open" }
+    device.waitForIdle()
 }

@@ -7,6 +7,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ReleasesTest {
+    @Test fun candidateUpgrades043() {
+        assertTrue(Releases.compare("0.5.0", "0.4.3") > 0)
+        val rc = Releases.newest(list(release("v0.5.0", "duskbot-native-0.5.0-release.apk")), "release")
+        assertEquals("0.5.0", rc?.version)
+        assertTrue(rc?.sumsUrl != null)
+    }
+
     private fun release(tag: String, apk: String, draft: Boolean = false, sums: Boolean = true) = """
         {"tag_name":"$tag","draft":$draft,"prerelease":true,"html_url":"https://example.test/$tag","body":"notes $tag",
          "assets":[{"name":"$apk","size":42,"browser_download_url":"https://example.test/$tag/$apk"}

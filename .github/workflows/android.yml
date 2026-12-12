@@ -18,7 +18,16 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - name: Test
-        run: ./gradlew :protocol:test :app:testDebugUnitTest
+        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin
+
+      - name: Package update for existing debug installations
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ./gradlew :app:assembleDebug
+          version=$(sed -n 's/^ *versionName = "\([0-9.]*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/duskbot-native-$version-debug.apk"
 
       # Release: R8 full mode, resource shrinking, baseline profile, arm64-v8a only, not debuggable.
       # Signed with the repository's release key when its secrets are set; never with a committed or generated key.
@@ -63,7 +72,16 @@ jobs:
           abis=$(unzip -l "$apk" | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
           if [ "$abis" != "arm64-v8a " ]; then echo "::error::release APK holds native code for: $abis"; exit 1; fi
           unzip -l "$apk" | grep -q 'assets/dexopt/baseline.prof' || { echo "::error::no baseline profile"; exit 1; }
-          echo "path=$apk" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then
+            version=$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            cp "$apk" "dist/duskbot-native-$version-release.apk"
+          else
+            cp "$apk" "dist/$name.apk"
+          fi
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+          echo "path=dist/" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           {
             echo "### $name"
@@ -85,3 +103,29 @@ jobs:
       - name: Build debug APK for pull request validation
         if: github.event_name == 'pull_request'
         run: ./gradlew :app:assembleDebug
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: false
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-results
+          path: app/build/reports/androidTests/connected/

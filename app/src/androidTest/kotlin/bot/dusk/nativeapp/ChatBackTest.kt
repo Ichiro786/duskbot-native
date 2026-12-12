@@ -1,0 +1,95 @@
+package bot.dusk.nativeapp
+
+import androidx.activity.BackEventCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import bot.dusk.nativeapp.data.SavedPlace
+import bot.dusk.nativeapp.data.SealedPlaceStore
+import bot.dusk.nativeapp.data.Vault
+import bot.dusk.nativeapp.protocol.Place
+import bot.dusk.nativeapp.protocol.Snapshot
+import bot.dusk.nativeapp.protocol.WireJson
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertSame
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Explicitly opt in on a clean emulator. Exercise the real NavHost without a server or pairing secret. */
+@RunWith(AndroidJUnit4::class)
+class ChatBackTest {
+    @Test fun cancelCommitAndResume() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineFixture") == "true")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val device = UiDevice.getInstance(instrumentation)
+        val vault = Vault(context)
+        val place = Place("rc-test", "test", "Offline", "vps", "https", "https://127.0.0.1:1", addedAt = 0)
+        val store = SealedPlaceStore(context, place.id)
+        val snapshot = Snapshot.from(WireJson.parseToJsonElement("""{"bots":[
+            {"id":"a","name":"Dusky","pinned":true,"threadId":"ta","messages":[]},
+            {"id":"b","name":"Nick","threadId":"tb","messages":[]}
+        ]}""").jsonObject)
+        runBlocking {
+            vault.update {
+                check(it.places.isEmpty()) { "Requires an unpaired emulator" }
+                it.copy(places = listOf(SavedPlace(place, "fake")), active = place.id)
+            }
+        }
+        try {
+            runBlocking { store.saveSnapshot(snapshot) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun await(tag: String) {
+                    check(device.wait(Until.hasObject(By.res(tag)), 15_000)) { "Missing $tag" }
+                    device.waitForIdle()
+                }
+                fun swipe(commit: Boolean) {
+                    fun event(progress: Float) = BackEventCompat(progress * 500f, 600f, progress, BackEventCompat.EDGE_LEFT)
+                    scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackStarted(event(0f)) }
+                    for (step in 1..6) {
+                        Thread.sleep(32)
+                        scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackProgressed(event(step / 10f)) }
+                    }
+                    scenario.onActivity {
+                        if (commit) it.onBackPressedDispatcher.onBackPressed()
+                        else it.onBackPressedDispatcher.dispatchOnBackCancelled()
+                    }
+                }
+                await("home")
+                lateinit var model: AppModel
+                scenario.onActivity { model = ViewModelProvider(it)[AppModel::class.java] }
+                scenario.recreate()
+                scenario.onActivity { assertSame(model, ViewModelProvider(it)[AppModel::class.java]) }
+                for (tag in listOf("row.Nick", "tile.Dusky")) {
+                    await(tag)
+                    device.findObject(By.res(tag)).click()
+                    await("chat")
+                    swipe(false)
+                    await("chat")
+                    check(device.wait(Until.gone(By.res("home")), 5_000))
+                    swipe(true)
+                    if (tag.startsWith("tile")) {
+                        Thread.sleep(50)
+                        scenario.moveToState(Lifecycle.State.CREATED)
+                        scenario.moveToState(Lifecycle.State.RESUMED)
+                    }
+                    await(tag)
+                    check(device.wait(Until.gone(By.res("chat")), 5_000))
+                    check(scenario.state == Lifecycle.State.RESUMED)
+                }
+            }
+        } finally {
+            runBlocking {
+                vault.update { it.copy(places = it.places.filterNot { p -> p.place.id == place.id }, active = null) }
+                store.clear()
+            }
+        }
+    }
+}
