@@ -134,8 +134,10 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         // The caller's picture breathes with the reply's loudness, read each frame in the draw phase only.
         val pulse = remember { mutableFloatStateOf(0f) }
         val still = LocalDusk.current.reducedMotion
-        LaunchedEffect(active, still) {
-            if (active == null || still) return@LaunchedEffect
+        val ended = ui.phase == CallUi.Phase.Ended
+        LaunchedEffect(active, still, ended) {
+            pulse.floatValue = 0f
+            if (active == null || still || ended) return@LaunchedEffect
             while (true) withFrameMillis { pulse.floatValue += (maxOf(active.outLevel, active.micLevel * 0.5f) - pulse.floatValue) * 0.25f }
         }
         BotAvatar(
@@ -157,13 +159,15 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
                 CallUi.Phase.Ended -> ui.ended ?: "Call ended"
             }
         }
-        AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { text ->
+        val statusText: @Composable (String) -> Unit = { text ->
             Text(
                 text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                 color = if (ui.ended != null || refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 32.dp).testTag("call.status"),
             )
         }
+        if (still) statusText(status)
+        else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { statusText(it) }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
             Spacer(Modifier.height(24.dp))
             Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))

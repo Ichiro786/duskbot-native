@@ -4,7 +4,6 @@ import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
 import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -55,7 +54,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import bot.dusk.nativeapp.ui.common.pressScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -162,9 +161,11 @@ fun LazyListScope.tonalHome(
         item(key = "pinned") {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("home.pinned")) {
                 items(pinned, key = { it.key }) { entry ->
-                    when (entry) {
-                        is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
-                        is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
+                    Box(homeItem()) {
+                        when (entry) {
+                            is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
+                            is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
+                        }
                     }
                 }
             }
@@ -280,7 +281,7 @@ private fun Segment(top: Boolean, bottom: Boolean, modifier: Modifier = Modifier
             dusk.dark -> scheme.surfaceContainerHigh
             else -> scheme.surfaceContainerLowest
         },
-        tween(200), label = "segment",
+        motion.effects(), label = "segment",
     )
     Box(modifier.fillMaxWidth().clip(shape).drawBehind { drawRect(ground.value) }) { content() }
 }
@@ -440,7 +441,7 @@ private fun FolderRow(name: String, entries: List<ChatEntry>, expanded: Boolean,
                 val chats = if (entries.size == 1) "1 chat" else "${entries.size} chats"
                 Text(if (unread > 0) "$chats · $unread unread" else chats, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
-            Icon(Icons.Rounded.ExpandMore, null, Modifier.rotate(turn), tint = scheme.onSurfaceVariant)
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.graphicsLayer { rotationZ = turn }, tint = scheme.onSurfaceVariant)
         }
     }
 }

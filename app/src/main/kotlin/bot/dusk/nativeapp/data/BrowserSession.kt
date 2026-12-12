@@ -54,7 +54,7 @@ sealed interface LiveStatus {
 
 data class LiveView(
     val status: LiveStatus = LiveStatus.Connecting,
-    val frame: ImageBitmap? = null,
+    val hasFrame: Boolean = false,
     val page: Pair<Int, Int> = DESKTOP,
     val controller: Controller = Controller.Unclaimed,
     val dialog: BrowserDialog? = null,
@@ -76,7 +76,7 @@ data class LiveView(
     }
 
     /** Only a live view that shows the page and that this phone drives is in the person's hands. */
-    val usable: Boolean get() = status == LiveStatus.Live && frame != null && controller == Controller.You
+    val usable: Boolean get() = status == LiveStatus.Live && hasFrame && controller == Controller.You
 
     companion object {
         /** The page size the phone app asks for (src/mobile/PhoneBrowserTakeover.tsx DESKTOP_VIEWPORT). */
@@ -92,6 +92,9 @@ data class LiveView(
  * this phone drives it, as the phone app does.
  */
 class BrowserSession(private val scope: CoroutineScope, private val workspace: Workspace, val botId: String, private val threadId: String?, private val initialUrl: String? = null) {
+    // Only the image subscribes to pixels. Controls observe readiness and viewport changes.
+    private val _frame = MutableStateFlow<ImageBitmap?>(null)
+    val frame: StateFlow<ImageBitmap?> = _frame
     private val _view = MutableStateFlow(LiveView())
     val view: StateFlow<LiveView> = _view
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -265,13 +268,14 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
         val client = workspace.client ?: return Ended(true, "${workspace.saved.shown} isn't connected")
         withTimeoutOrNull(1_500) { panel.filterNotNull().first() }
         val (width, height) = wanted()
-        _view.update { if (it.frame == null) it.copy(page = width to height) else it }
+        _view.update { if (!it.hasFrame) it.copy(page = width to height) else it }
         var heard = false
         var result = Ended(true, null)
         heardAt = System.currentTimeMillis()
         val openedAt = heardAt
         coroutineScope {
             val stream = launch {
+                var lastJpeg: ByteArray? = null
                 client.browserLive(botId, width, height, resume, threadId).collect { event ->
                     heardAt = System.currentTimeMillis()
                     when (event) {
@@ -287,10 +291,17 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                         LiveEvent.Heartbeat -> heard = true
                         is LiveEvent.Frame -> {
                             val id = viewerId ?: return@collect
-                            val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(event.jpeg, 0, event.jpeg.size)?.asImageBitmap() }
+                            val image = withContext(Dispatchers.Default) {
+                                if (event.jpeg.contentEquals(lastJpeg)) _frame.value
+                                else BitmapFactory.decodeByteArray(event.jpeg, 0, event.jpeg.size)?.asImageBitmap()
+                            }
                             val w = event.deviceWidth ?: 0
                             val h = event.deviceHeight ?: 0
-                            if (image != null) _view.update { it.copy(frame = image, page = if (w > 0 && h > 0) w to h else it.page, status = LiveStatus.Live) }
+                            if (image != null) {
+                                lastJpeg = event.jpeg
+                                _frame.value = image
+                                _view.update { it.copy(hasFrame = true, page = if (w > 0 && h > 0) w to h else it.page, status = LiveStatus.Live) }
+                            }
                             scope.launch { runCatching { client.browserAction(botId, id, ack(event.seq)) } }
                         }
                         is LiveEvent.Tabs -> {
@@ -300,7 +311,7 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                         }
                         is LiveEvent.Url -> _view.update { it.copy(url = event.url) }
                         is LiveEvent.Clipboard -> _clipboard.tryEmit(event.text)
-                        is LiveEvent.Viewport -> _view.update { if (it.frame == null) it.copy(page = event.width to event.height) else it }
+                        is LiveEvent.Viewport -> _view.update { if (!it.hasFrame) it.copy(page = event.width to event.height) else it }
                         is LiveEvent.Control -> {
                             val before = _view.value.controller
                             _view.update { it.copy(controller = event.controller, dialog = event.dialog) }

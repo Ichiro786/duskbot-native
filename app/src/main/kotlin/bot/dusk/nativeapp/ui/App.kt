@@ -210,8 +210,8 @@ private fun Warmup(model: AppModel) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     LaunchedEffect(workspace) {
         val ws = workspace ?: return@LaunchedEffect
-        // The first pass runs as soon as the kept chats are shown (a quick tap after launch should find them warm);
-        // later passes wait for the state to settle, and a newer state cancels an older pass.
+        // Let the first frame through before competing with startup for CPU.
+        androidx.compose.runtime.withFrameNanos { }
         var warmed = false
         ws.state.filter { it.loaded }.collectLatest { s ->
             if (warmed) kotlinx.coroutines.delay(120)

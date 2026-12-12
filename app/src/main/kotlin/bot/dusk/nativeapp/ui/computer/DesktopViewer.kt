@@ -62,6 +62,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.protocol.ComputerFrameItem
@@ -92,6 +97,15 @@ private fun decodeFrame(base64: String?): ImageBitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }
 
+// Cancel directly on STOP, even when the window no longer delivers composition frames.
+@Composable
+private fun VisibleEffect(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, *keys) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED, block)
+    }
+}
+
 @Composable
 fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
@@ -116,9 +130,9 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     }
 
     val client = ws.client
-    LaunchedEffect(reload, client) {
+    VisibleEffect(reload, client) {
         if (client == null) {
-            error = "${ws.saved.shown} isn't connected"; loading = false; return@LaunchedEffect
+            error = "${ws.saved.shown} isn't connected"; loading = false; return@VisibleEffect
         }
         val versions = mutableMapOf<String, String>()
         while (true) {
@@ -154,17 +168,19 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     val connectionKeys = arrayOf(client, active?.id, desktopBot, reload)
     var rfbStatus by remember(*connectionKeys) { mutableStateOf<RfbStatus>(RfbStatus.Disconnected) }
     var connection by remember(*connectionKeys) { mutableStateOf<RfbSession?>(null) }
-    LaunchedEffect(*connectionKeys) {
-        if (client == null || direct == null || desktopBot == null) return@LaunchedEffect
+    VisibleEffect(*connectionKeys) {
+        if (client == null || direct == null || desktopBot == null) return@VisibleEffect
         rfbStatus = RfbStatus.Connecting
         try {
             val target = client.joinDesktop(desktopBot)
-            val session = direct.desktopSession(target) { rfbStatus = it }
+            val session = direct.desktopSession(target) { if (isActive) rfbStatus = it }
             connection = session
             try {
                 session.connect()
                 awaitCancellation()
             } finally {
+                connection = null
+                rfbStatus = RfbStatus.Disconnected
                 session.close()
             }
         } catch (e: CancellationException) {
@@ -180,11 +196,16 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     var hasScreen by remember(connection, ready) { mutableStateOf(false) }
     // Map captures pause under human control and can show a different team member's screen.
     if (ready != null && client != null && desktopBot != null) {
-        LaunchedEffect(connection, ready) {
+        VisibleEffect(connection, ready, client, desktopBot) {
+            if (connection?.isReady != true) return@VisibleEffect
+            var previous: String? = null
             while (true) {
                 val decoded = try {
                     val image = client.desktopScreenshot(desktopBot)
-                    withContext(Dispatchers.Default) { decodeFrame(image) }
+                    withContext(Dispatchers.Default) {
+                        if (previous != null && previous == image) frameBitmap
+                        else decodeFrame(image)?.also { previous = image }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) { null }

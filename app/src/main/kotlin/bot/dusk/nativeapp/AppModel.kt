@@ -65,6 +65,8 @@ sealed interface PairState {
     data class Failed(val failure: PairFailure) : PairState
 }
 
+data class SharedDraft(val text: String, val files: List<android.net.Uri>)
+
 data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -111,11 +113,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val _open = MutableSharedFlow<OpenTarget>(replay = 1, extraBufferCapacity = 4)
     val open = _open.asSharedFlow()
 
-    private val _shared = MutableStateFlow<String?>(null)
-    val shared: StateFlow<String?> = _shared
+    private val _shared = MutableStateFlow<SharedDraft?>(null)
+    val shared: StateFlow<SharedDraft?> = _shared
 
-    fun share(text: String) { _shared.value = text.take(20_000) }
-    fun takeShared(): String? = _shared.value.also { _shared.value = null }
+    fun share(draft: SharedDraft) { _shared.value = draft.copy(text = draft.text.take(20_000)) }
+    fun takeShared(draft: SharedDraft? = _shared.value) = _shared.compareAndSet(draft, null)
     fun opened() { _open.resetReplayCache() }
 
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)

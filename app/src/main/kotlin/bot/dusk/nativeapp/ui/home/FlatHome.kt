@@ -2,7 +2,6 @@ package bot.dusk.nativeapp.ui.home
 
 import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -64,7 +63,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -146,9 +144,11 @@ fun LazyListScope.flatHome(
             item(key = "pinned") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("home.pinned")) {
                     items(pinned, key = { it.key }) { entry ->
-                        when (entry) {
-                            is ChatEntry.OfBot -> BareTile(entry.bot, state) { open(entry.bot) }
-                            is ChatEntry.OfRoom -> BareRoomTile(entry.room, state) { openRoom(entry.room) }
+                        Box(homeItem()) {
+                            when (entry) {
+                                is ChatEntry.OfBot -> BareTile(entry.bot, state) { open(entry.bot) }
+                                is ChatEntry.OfRoom -> BareRoomTile(entry.room, state) { openRoom(entry.room) }
+                            }
                         }
                     }
                 }
@@ -235,7 +235,7 @@ private fun PixelCarousel(pinned: List<ChatEntry>, state: WorkspaceState, open: 
             modifier = Modifier.fillMaxSize().testTag("home.carousel"),
         ) {
             itemsIndexed(pinned, key = { _, entry -> entry.key }) { index, entry ->
-                val cardModifier = Modifier
+                val cardModifier = homeItem()
                     .width(228.dp)
                     .height(188.dp)
                     .graphicsLayer {
@@ -396,7 +396,7 @@ private fun FlatRow(entry: ChatEntry, state: WorkspaceState, style: FlatStyle, o
     val press = remember { MutableInteractionSource() }
     val home = LocalHome.current
     val picked = entry.key in home.selected
-    val pick = animateFloatAsState(if (picked) 1f else 0f, tween(200), label = "picked")
+    val pick = animateFloatAsState(if (picked) 1f else 0f, motion.effects(), label = "picked")
     val pickColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
     Box(modifier.chatBounds(entry.boundsKey).pressScale(press, 0.98f).drawBehind { if (pick.value > 0f) drawRect(pickColor.copy(alpha = pickColor.alpha * pick.value)) }) {
         Row(
@@ -553,6 +553,6 @@ private fun FlatFolder(name: String, entries: List<ChatEntry>, expanded: Boolean
             style = MaterialTheme.typography.labelLarge, color = if (unread > 0) scheme.onSurface else scheme.onSurfaceVariant,
         )
         Spacer(Modifier.width(8.dp))
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.rotate(turn), tint = scheme.onSurfaceVariant)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.graphicsLayer { rotationZ = turn }, tint = scheme.onSurfaceVariant)
     }
 }

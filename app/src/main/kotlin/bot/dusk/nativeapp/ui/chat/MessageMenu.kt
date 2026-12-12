@@ -3,14 +3,11 @@ package bot.dusk.nativeapp.ui.chat
 import androidx.compose.runtime.rememberUpdatedState
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.Motion
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.DisposableEffect
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.common.OverlayBack
 import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,7 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,16 +147,14 @@ fun MessageMenu(
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (dusk.reducedMotion) 1f else 0f) }
     var closing by remember { mutableStateOf(false) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val backdrop = LocalBackdrop.current
-    LaunchedEffect(Unit) {
+    LaunchedEffect(dusk.reducedMotion) {
         if (dusk.reducedMotion) progress.snapTo(1f) else progress.animateTo(1f, spring(Motion.SpatialDamping, Motion.SpatialStiffness))
     }
-    // the chat recedes behind the menu as it opens, and comes back as it closes; Reduced motion keeps it in place
-    if (!dusk.reducedMotion) LaunchedEffect(Unit) { snapshotFlow { progress.value }.collect { backdrop.depth = it.coerceIn(0f, 1f) } }
-    DisposableEffect(Unit) { onDispose { backdrop.depth = 0f } }
+    if (!dusk.reducedMotion) backdrop.Follow(progress.asState())
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
@@ -194,7 +189,7 @@ fun MessageMenu(
         )
         Layout(
             content = {
-                if (reactions != null) ReactionBar(reactions, fade, Modifier.layoutId("pill")) { emoji ->
+                if (reactions != null) ReactionBar(reactions, Modifier.layoutId("pill")) { emoji ->
                     haptic(Haptic.CONFIRM)
                     close { onReact(emoji) }
                 }
@@ -251,7 +246,7 @@ fun MessageMenu(
 }
 
 @Composable
-private fun ReactionBar(mine: Set<String>, appear: () -> Float, modifier: Modifier, onPick: (String) -> Unit) {
+private fun ReactionBar(mine: Set<String>, modifier: Modifier, onPick: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val still = LocalDusk.current.reducedMotion
     Row(
@@ -260,14 +255,14 @@ private fun ReactionBar(mine: Set<String>, appear: () -> Float, modifier: Modifi
     ) {
         Reaction.ALL.forEachIndexed { index, emoji ->
             val chosen = emoji in mine
-            val visible by remember(appear, index) { derivedStateOf { appear() > 0.2f + index * 0.08f } }
-            val pop by animateFloatAsState(
-                if (visible || still) 1f else 0f,
-                spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "pop$index",
-            )
+            val pop = remember(still) { Animatable(if (still) 1f else 0f) }
+            if (!still) LaunchedEffect(pop, index) {
+                delay(Motion.StaggerMs * index.toLong())
+                pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium))
+            }
             Box(
                 Modifier.size(44.dp)
-                    .graphicsLayer { scaleX = pop; scaleY = pop }
+                    .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                     .background(if (chosen) scheme.primaryContainer else Color.Transparent, CircleShape)
                     .clickable(role = Role.Button, onClickLabel = if (chosen) "Remove $emoji" else "React $emoji") { onPick(emoji) }
                     .semantics { contentDescription = emoji; selected = chosen }
@@ -316,8 +311,8 @@ fun ReactionChips(tally: List<Triple<String, Int, Boolean>>, alignEnd: Boolean, 
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         tally.forEach { (emoji, count, chosen) ->
-            val pop = remember(emoji) { Animatable(if (still) 1f else 0.4f) }
-            LaunchedEffect(emoji, count) { if (!still) { pop.snapTo(0.7f); pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f)) } }
+            val pop = remember(emoji, still) { Animatable(if (still) 1f else 0.4f) }
+            LaunchedEffect(emoji, count, still) { if (!still) { pop.snapTo(0.7f); pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f)) } }
             Row(
                 Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                     .background(if (chosen) scheme.primaryContainer else scheme.surfaceContainerHigh, CircleShape)
@@ -364,6 +359,7 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, timestamp
     val threshold = with(density) { (if (mine) REPLY_OUT else REPLY_IN).dp.toPx() }
     val max = with(density) { REPLY_MAX.dp.toPx() }
     val edge = with(density) { BACK_EDGE.dp.toPx() }
+    val still = LocalDusk.current.reducedMotion
     val shift = remember { Animatable(0f) }
     val reply by rememberUpdatedState(onReply)
     var pulled by remember { mutableFloatStateOf(0f) }
@@ -371,15 +367,15 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, timestamp
     var ignored by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().pointerInput(mine, timestamp) {
+        Modifier.fillMaxWidth().pointerInput(mine, timestamp, still) {
             detectHorizontalDragGestures(
                 onDragStart = { start -> ignored = start.x < edge; pulled = 0f; armed = false },
                 onDragEnd = {
                     if (armed && !ignored) reply()
                     armed = false
-                    scope.launch { shift.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 700f)) }
+                    scope.launch { if (still) shift.snapTo(0f) else shift.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 700f)) }
                 },
-                onDragCancel = { armed = false; scope.launch { shift.animateTo(0f, spring(stiffness = 700f)) } },
+                onDragCancel = { armed = false; scope.launch { if (still) shift.snapTo(0f) else shift.animateTo(0f, spring(stiffness = 700f)) } },
                 onHorizontalDrag = { change, dx ->
                     if (ignored) return@detectHorizontalDragGestures
                     pulled += dx

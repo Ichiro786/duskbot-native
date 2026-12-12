@@ -113,6 +113,11 @@ import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.CardReply
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.verticalScroll
 import bot.dusk.nativeapp.protocol.CardFacts
 import bot.dusk.nativeapp.protocol.CardKind
@@ -235,16 +240,14 @@ fun inline(text: String, base: Color): AnnotatedString {
 }
 
 @Composable
-fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, cursor: Boolean = false) {
+fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, cursor: Boolean = false, streaming: Boolean = cursor) {
     // While a reply streams, only its settled head is promoted to generative components; the open tail stays plain
     // markdown, so a component whose payload is still partial never flickers between shapes.
-    val gens = if (!cursor) {
+    val gens = if (!streaming) {
         remember(text) { ChatWarmup.shape(text) }
     } else {
-        val cut = Markdown.settled(text)
-        val settledText = text.substring(0, cut)
-        val head = remember(settledText) { GenUi.shape(Markdown.blocks(settledText)) }
-        remember(head, text) { head + Markdown.blocks(text.substring(cut)).map { Gen.Plain(it) } }
+        val stream = remember { Markdown.Stream() }
+        remember(text) { stream.render(text) }
     }
     val type = MaterialTheme.typography
     val endsInText = (gens.lastOrNull() as? Gen.Plain)?.block is Block.Paragraph
@@ -413,7 +416,11 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
             TextButton(onClick = { showPreview = !showPreview }, modifier = Modifier.testTag("card.preview")) {
                 Text(if (showPreview) "Hide SKILL.md" else "Show SKILL.md")
             }
-            AnimatedVisibility(showPreview) {
+            AnimatedVisibility(
+                showPreview,
+                enter = expandVertically(motion.size) + fadeIn(motion.effects()),
+                exit = shrinkVertically(motion.sizeFast) + fadeOut(motion.effectsFast()),
+            ) {
                 SelectionContainer {
                     Text(
                         text,
@@ -488,11 +495,11 @@ private fun cardIcon(kind: CardKind): androidx.compose.ui.graphics.vector.ImageV
 
 @Composable
 fun TypingDots(color: Color, dot: Int = 8) {
-    val transition = rememberInfiniteTransition(label = "typing")
     val still = LocalDusk.current.reducedMotion
+    val transition = if (still) null else rememberInfiniteTransition(label = "typing")
     Row(horizontalArrangement = Arrangement.spacedBy((dot * 0.6f).dp), modifier = Modifier.padding(vertical = (dot * 0.75f).dp)) {
         repeat(3) { index ->
-            val lift = transition.animateFloat(
+            val lift = transition?.animateFloat(
                 0f, 0f,
                 infiniteRepeatable(keyframes {
                     durationMillis = 1_150
@@ -504,8 +511,8 @@ fun TypingDots(color: Color, dot: Int = 8) {
             )
             Box(
                 Modifier.size(dot.dp)
-                    .graphicsLayer { translationY = if (still) 0f else -lift.value * dot.dp.toPx() * 0.75f }
-                    .drawBehind { drawCircle(color.copy(alpha = if (still) 0.6f else 0.4f + 0.6f * lift.value)) },
+                    .graphicsLayer { translationY = if (lift == null) 0f else -lift.value * dot.dp.toPx() * 0.75f }
+                    .drawBehind { drawCircle(color.copy(alpha = if (lift == null) 0.6f else 0.4f + 0.6f * lift.value)) },
             )
         }
     }
@@ -560,13 +567,14 @@ fun Bubble(
         val full = split.text + split.pastes.joinToString("") { "\n\n```\n$it\n```" }
         val text = if (revealFrom != null) rememberReveal(full, revealFrom) else full
         if (full.isNotBlank()) {
-            val sending by animateFloatAsState(if (pending && !failed) 1f else 0f, tween(240), label = "sending")
+            val sending by animateFloatAsState(if (pending && !failed) 1f else 0f, motion.effects(), label = "sending")
+            val showSending by remember { derivedStateOf { sending > 0f } }
             val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
             fun bounds() = boundsOf(placed[0])
             var pressed by remember { mutableStateOf(false) }
             val sink by animateFloatAsState(if (pressed && !dusk.reducedMotion) 0.96f else 1f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium), label = "sink")
             Row(verticalAlignment = Alignment.Bottom) {
-                if (mine && sending > 0f) Icon(
+                if (mine && showSending) Icon(
                     Icons.Rounded.Schedule, "Sending…",
                     Modifier.padding(end = 6.dp, bottom = 6.dp).size(14.dp).graphicsLayer { alpha = sending * 0.7f }.testTag("bubble.sending"),
                     tint = scheme.onSurfaceVariant,
@@ -583,6 +591,7 @@ fun Bubble(
                                 onLongPress = { onLong(message, bounds()) },
                             )
                         },
+                    streaming = text.length < full.length,
                 )
             }
         }
@@ -598,7 +607,7 @@ fun Bubble(
 
 /** A message's bubble in the conversation's style, so the hold menu can lift an exact copy of it. */
 @Composable
-fun BubbleBody(text: String, mine: Boolean, highlighted: Boolean, modifier: Modifier = Modifier) {
+fun BubbleBody(text: String, mine: Boolean, highlighted: Boolean, modifier: Modifier = Modifier, streaming: Boolean = false) {
     val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
     val flat = dusk.chat == Preset.Tonal && !mine
@@ -609,16 +618,16 @@ fun BubbleBody(text: String, mine: Boolean, highlighted: Boolean, modifier: Modi
         else -> dusk.botBubble
     }
     val ink = when { highlighted -> scheme.onTertiaryContainer; mine -> dusk.onUserBubble; else -> dusk.onBotBubble }
-    val ground by animateColorAsState(background, tween(360), label = "bubble")
+    val ground by animateColorAsState(background, motion.effectsSlow(), label = "bubble")
     Box(
         modifier
             .widthIn(max = if (flat) 640.dp else 320.dp)
             .clip(BubbleShape(mine))
-            .background(ground)
+            .drawBehind { drawRect(ground) }
             .padding(horizontal = if (flat) 8.dp else 16.dp, vertical = 11.dp),
     ) {
         if (mine) Text(inline(text, ink), style = MaterialTheme.typography.bodyLarge, color = ink)
-        else MarkdownText(text, ink)
+        else MarkdownText(text, ink, streaming = streaming)
     }
 }
 

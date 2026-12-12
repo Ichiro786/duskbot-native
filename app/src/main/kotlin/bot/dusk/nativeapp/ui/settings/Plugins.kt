@@ -139,6 +139,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -946,6 +947,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     var state by remember { mutableStateOf<PluginLoad<List<McpServer>>>(PluginLoad.Loading) }
     var editing by remember { mutableStateOf<Pair<Boolean, McpServerDraft>?>(null) } // isNew to draft
     var deleting by remember { mutableStateOf<McpServer?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var busyServer by remember { mutableStateOf<String?>(null) }
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 
@@ -1053,6 +1055,8 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                             if (!flowId.isNullOrBlank()) {
                                                                 repeat(6) {
                                                                     delay(2_500)
+                                                                    // OAuth opens another app. Preserve the six attempts until we return.
+                                                                    lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
                                                                     val st = runCatching { client.mcpSignInStatus(srv.name, flowId) }.getOrNull()
                                                                     if (st?.phase == "connected" || st?.phase == "done") {
                                                                         reload++

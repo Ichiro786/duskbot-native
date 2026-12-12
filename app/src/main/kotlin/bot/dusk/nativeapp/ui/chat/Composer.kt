@@ -45,7 +45,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -109,7 +108,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -183,7 +187,7 @@ class ComposerState {
     var editing by mutableStateOf<Message?>(null)
     var picker by mutableStateOf(false)
 
-    internal var restored = false
+    internal var restored by mutableStateOf(false)
     private var beforeEdit by mutableStateOf<TextFieldValue?>(null)
     private var priorReply: Message? = null
     private var priorUploads = emptyList<Upload>()
@@ -462,7 +466,11 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
     val size = if (compact) 38.dp else 56.dp
     val corner by animateDpAsState(if (state.picker) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
-    val plusShape = RoundedCornerShape(corner)
+    val plusShape = remember {
+        RoundedCornerShape(object : CornerSize {
+            override fun toPx(shapeSize: Size, density: Density) = with(density) { corner.toPx() }
+        })
+    }
     val baseBg = if (compact) scheme.surfaceContainerHighest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.8f) else Color.Transparent
     val baseMod = Modifier.size(size).focusProperties { canFocus = false }
         .let { if (compact) it.clip(plusShape).background(baseBg) else it.glass(plusShape, style = LocalDusk.current.chat) }
@@ -475,9 +483,10 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            Icons.Rounded.Add, null,
-            Modifier.size(if (compact) 20.dp else 24.dp).graphicsLayer { rotationZ = 45f * open.value },
-            tint = lerp(scheme.onSurface, scheme.onPrimary, open.value),
+            painter = rememberVectorPainter(Icons.Rounded.Add),
+            contentDescription = null,
+            modifier = Modifier.size(if (compact) 20.dp else 24.dp).graphicsLayer { rotationZ = 45f * open.value },
+            tint = ColorProducer { lerp(scheme.onSurface, scheme.onPrimary, open.value) },
         )
     }
 }
@@ -504,14 +513,14 @@ private fun SendOrStopButton(
     var menu by remember { mutableStateOf(false) }
     val sendGround by animateColorAsState(
         if (lit) scheme.primary else if (LocalDusk.current.chat == Preset.Ink) Color.Transparent else scheme.surfaceContainerHighest,
-        tween(180), label = "send",
+        motion.effects(), label = "send",
     )
     val tap = { if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() } }
     Box(
         Modifier
             .let { if (compact) it.size(width = 42.dp, height = 38.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
             .focusProperties { canFocus = false }.clip(CircleShape)
-            .background(sendGround)
+            .drawBehind { drawRect(sendGround) }
             .let {
                 if (chooses) it.combinedClickable(enabled = enabled, role = Role.Button, onLongClick = { haptic(Haptic.LONG); menu = true }, onClick = tap)
                 else it.clickable(enabled = enabled && (showStop || state.canSend), role = Role.Button, onClick = tap)
@@ -520,7 +529,7 @@ private fun SendOrStopButton(
             .testTag(if (showStop) ComposerTags.STOP else ComposerTags.SEND),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(showStop, animationSpec = tween(160), label = "sendIcon") { stop ->
+        Crossfade(showStop, animationSpec = motion.effectsFast(), label = "sendIcon") { stop ->
             Icon(
                 if (stop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
                 null,
@@ -730,7 +739,7 @@ internal fun uploadErrorMessage(e: Throwable): String = when (e) {
 /** Reads a picked document/photo, normalizes MIME/HEIC/size, and uploads it to the workspace, surfacing errors cleanly. */
 private val uploadLock = Mutex()
 
-private fun CoroutineScope.attach(
+internal fun CoroutineScope.attach(
     context: Context,
     workspace: Workspace,
     state: ComposerState,
@@ -956,7 +965,7 @@ fun Composer(
     Column(modifier) {
         partial?.let { Text(it, Modifier.padding(horizontal = 20.dp), maxLines = 2, style = MaterialTheme.typography.bodyMedium) }
         if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
-        AnimatedVisibility(matches.isNotEmpty() || everyone, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        AnimatedVisibility(matches.isNotEmpty() || everyone, enter = fadeIn(motion.effects()) + expandVertically(motion.size), exit = fadeOut(motion.effectsFast()) + shrinkVertically(motion.sizeFast)) {
             MentionChips(matches, everyone, onEveryone = { state.completeMention("everyone"); focus.requestFocus() }) { state.completeMention(it.name); focus.requestFocus() }
         }
         ComposerBar(
@@ -1048,7 +1057,7 @@ private fun QueuedStrip(workspace: Workspace, botId: String, threadId: String, w
         .collectAsStateWithLifecycle(remember(workspace, threadId) { workspace.state.value.steerQueue[threadId].orEmpty() }).value
     val scheme = MaterialTheme.colorScheme
     val haptic = rememberHaptic()
-    AnimatedVisibility(queue.isNotEmpty(), enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+    AnimatedVisibility(queue.isNotEmpty(), enter = fadeIn(motion.effects()) + expandVertically(motion.size), exit = fadeOut(motion.effectsFast()) + shrinkVertically(motion.sizeFast)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("composer.queue"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             queue.forEach { item ->
                 Row(

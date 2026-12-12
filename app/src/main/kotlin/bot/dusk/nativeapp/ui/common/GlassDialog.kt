@@ -85,7 +85,9 @@ fun GlassDialog(
         val tokens = LocalDusk.current
         val haptic = rememberHaptic()
         val shown = remember { Animatable(if (tokens.reducedMotion) 1f else 0f) }
-        LaunchedEffect(Unit) { shown.animateTo(1f, spring(dampingRatio = 0.74f, stiffness = 520f)) }
+        LaunchedEffect(tokens.reducedMotion) {
+            if (tokens.reducedMotion) shown.snapTo(1f) else shown.animateTo(1f, spring(dampingRatio = 0.74f, stiffness = 520f))
+        }
         if (dismissible) DismissOnBack(shown, onDismiss)
         val shape = RoundedCornerShape(32.dp)
         Box(Modifier.imePadding().padding(24.dp), contentAlignment = Alignment.Center) {

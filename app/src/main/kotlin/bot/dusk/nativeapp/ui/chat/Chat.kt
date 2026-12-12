@@ -1,6 +1,7 @@
 package bot.dusk.nativeapp.ui.chat
 
 import bot.dusk.nativeapp.data.Phase3Prefs
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewModelScope
@@ -229,7 +230,6 @@ fun ChatScreen(
     val online = state.link is Link.Online
     val composer = remember(ws, botId, roomId, threadId) { model.composer(ws.saved.place.id, botId, roomId, threadId) }
 
-    LaunchedEffect(Unit) { model.takeShared()?.let { composer.insert(it) } }
     LaunchedEffect(bot?.id, ws.saved.place.id) {
         bot?.id?.let { model.settings.recordRecentBot(ws.saved.place.id, it) }
         val target = bot?.id?.let { "bot:$it" } ?: room?.id?.let { "room:$it" }
@@ -316,9 +316,10 @@ private fun Conversation(
 
     var composerHeight by remember { mutableIntStateOf(0) }
     val still = LocalDusk.current.reducedMotion
+    suspend fun scrollToLatest() = if (still) list.scrollToItem(0) else list.animateScrollToItem(0)
     val bottomPadAnim = remember { Animatable(0.dp, Dp.VectorConverter) }
     var bottomPadSnapped by remember(threadId) { mutableStateOf(false) }
-    LaunchedEffect(composerHeight) {
+    LaunchedEffect(composerHeight, still) {
         if (composerHeight <= 0) return@LaunchedEffect
         val target = with(density) { composerHeight.toDp() } + 8.dp
         if (still || !bottomPadSnapped) {
@@ -328,7 +329,6 @@ private fun Conversation(
             bottomPadAnim.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow))
         }
     }
-    val bottomPad = bottomPadAnim.value
     val openedAt = remember(threadId) { System.currentTimeMillis() }
     val initial = remember(threadId, messages == null) { messages?.mapTo(HashSet()) { it.id } }
     val handoff = remember(threadId) { IntArray(1) }
@@ -336,6 +336,25 @@ private fun Conversation(
     val arrived = remember(threadId, messages, initial) { arrivals(messages, initial, openedAt) }
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val incoming by model.shared.collectAsStateWithLifecycle()
+    incoming?.let { draft ->
+        val lifecycleState by lifecycle.currentStateAsState()
+        if (lifecycleState == Lifecycle.State.RESUMED && composer.restored && composer.editing == null) {
+            fun accept() {
+                if (!model.takeShared(draft)) return
+                if (draft.text.isNotEmpty()) composer.insert(draft.text)
+                draft.files.forEach { model.viewModelScope.attach(context.applicationContext, ws, composer, it, snackbar) }
+            }
+            if (draft.files.isEmpty()) LaunchedEffect(draft) { accept() }
+            else GlassDialog(
+                title = "Attach to ${bot?.name ?: roomName ?: "this room"}?",
+                message = "Upload ${if (draft.files.size == 1) "1 file" else "${draft.files.size} files"} to ${ws.saved.shown}? You can review the draft before sending.",
+                onDismiss = { model.takeShared(draft) },
+                confirm = DialogAction("Attach", "share.attach") { accept() },
+                dismiss = DialogAction("Cancel") { model.takeShared(draft) },
+            )
+        }
+    }
     val completed = remember(showLive, entries) { if (showLive) null else latestReply(entries) }
     val spoken = remember(threadId) { mutableSetOf<String>() }
     LaunchedEffect(completed?.id) {
@@ -350,6 +369,13 @@ private fun Conversation(
     val places = remember(threadId) { HashMap<String, LayoutCoordinates>() }
     val roomId = if (bot == null) roomIdOf(state, threadId) else null
     val pinnedId = bot?.pinnedMessageId ?: state.rooms.firstOrNull { it.id == roomId }?.pinnedMessageId
+    // LazyColumn reads padding during measurement, so composer resizing needn't recompose the chat.
+    val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp + if (pinnedId != null) 60.dp else 0.dp
+    val transcriptPadding = remember(topPad) {
+        object : PaddingValues by PaddingValues(top = topPad) {
+            override fun calculateBottomPadding() = bottomPadAnim.value
+        }
+    }
     val pinned = pinnedId?.let { id -> messages?.firstOrNull { it.id == id } }
     val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
     var pinsOpen by remember { mutableStateOf(false) }
@@ -413,7 +439,7 @@ private fun Conversation(
         if (list.firstVisibleItemIndex == 0) list.scrollToItem(0)
     }
     LaunchedEffect(newest) {
-        if (list.firstVisibleItemIndex in 1..2) list.animateScrollToItem(0)
+        if (list.firstVisibleItemIndex in 1..2) scrollToLatest()
     }
     val scrolledUnder by remember { derivedStateOf { list.canScrollForward } }
     val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
@@ -428,16 +454,13 @@ private fun Conversation(
                 Modifier.fillMaxSize().hazeSource(haze).recede(backdrop).testTag("transcript"),
                 state = list,
                 reverseLayout = true,
-                contentPadding = PaddingValues(
-                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp + if (pinnedId != null) 60.dp else 0.dp,
-                    bottom = bottomPad,
-                ),
+                contentPadding = transcriptPadding,
             ) {
-                if (showLive) item(key = "live", contentType = "live") {
+                if (showLive) item(key = "live/$threadId", contentType = "live") {
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.tint, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
                 }
-                if (bot != null && working) item(key = "thinking") {
+                if (bot != null && working) item(key = "thinking/$threadId", contentType = "thinking") {
                     val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
                     thought?.takeIf { it.isNotBlank() }?.let { ThinkingBlock(it, Modifier.listMotion(this, still)) }
                 }
@@ -528,7 +551,11 @@ private fun Conversation(
                             onHandBack = { haptic(Haptic.CONFIRM); ws.handBackComputer(helpBotId) },
                         )
                     }
-                    AnimatedVisibility((!hideFooter && message == latestReply) || reader.speaking == message.id, enter = fadeIn(tween(280, delayMillis = 120)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
+                    AnimatedVisibility(
+                        (!hideFooter && message == latestReply) || reader.speaking == message.id,
+                        enter = if (still) EnterTransition.None else fadeIn(tween(280, delayMillis = 120)) + expandVertically(),
+                        exit = if (still) ExitTransition.None else fadeOut(tween(120)) + shrinkVertically(),
+                    ) {
                         ReplyActions(
                             message, reader,
                             onCopy = { clipboard.setText(AnnotatedString(splitAttachments(message.text).text)); scope.launch { snackbar.showSnackbar("Copied") } },
@@ -542,8 +569,8 @@ private fun Conversation(
                     }
                     }
                 }
-                if (loadingOlder) item(key = "older") { Box(Modifier.listMotion(this, still).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(32.dp)) } }
-                if (entries.isEmpty() && !showLive) item(key = "empty") {
+                if (loadingOlder) item(key = "older", contentType = "older") { Box(Modifier.listMotion(this, still).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(32.dp)) } }
+                if (entries.isEmpty() && !showLive) item(key = "empty", contentType = "empty") {
                     Empty(bot?.let { "Say hello to ${it.name}" } ?: "Say hello", bot?.description?.ifBlank { null } ?: "Messages you send here go to the computer this phone is paired with.", Modifier.fillMaxWidth())
                 }
             }
@@ -558,7 +585,7 @@ private fun Conversation(
                 listening = { composer.text.text.isNotBlank() },
             )
             ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake)
-            AnimatedVisibility(pinnedId != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            AnimatedVisibility(pinnedId != null, enter = if (still) EnterTransition.None else fadeIn() + expandVertically(), exit = if (still) ExitTransition.None else fadeOut() + shrinkVertically()) {
                 PinnedBar(
                     pinned?.let { splitAttachments(it.text).text } ?: "Pinned message",
                     onOpen = { pinnedId?.let { id -> focus = id to (focus?.second ?: 0) + 1 } },
@@ -571,9 +598,9 @@ private fun Conversation(
         val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
         AnimatedVisibility(
             away, Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { composerHeight.toDp() } + 8.dp),
-            enter = fadeIn() + scaleIn(initialScale = 0.6f), exit = fadeOut() + scaleOut(targetScale = 0.6f),
+            enter = if (still) EnterTransition.None else fadeIn() + scaleIn(initialScale = 0.6f), exit = if (still) ExitTransition.None else fadeOut() + scaleOut(targetScale = 0.6f),
         ) {
-            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { list.animateScrollToItem(0) } }, size = 40)
+            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 40)
         }
             AnimatedVisibility(
                 findOpen,
@@ -641,7 +668,7 @@ private fun Conversation(
                 bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
                 placeholder = bot?.let { "Message ${it.name}" } ?: "Message ${roomName ?: "the room"}",
-                onSent = { scope.launch { list.animateScrollToItem(0) } },
+                onSent = { scope.launch { scrollToLatest() } },
                 members = memberBots,
                 model = bot?.model,
                 instances = instances,

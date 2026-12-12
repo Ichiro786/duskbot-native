@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.glass
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Handle to close a [GlassSheet] with its exit motion, from inside it. */
@@ -52,11 +53,12 @@ class SheetScope(val close: (then: () -> Unit) -> Unit)
 fun GlassSheet(onDismiss: () -> Unit, tag: String = "sheet", content: @Composable ColumnScope.(SheetScope) -> Unit) {
     val still = LocalDusk.current.reducedMotion
     val scope = rememberCoroutineScope()
-    val shown = remember { Animatable(0f) }
+    val shown = remember { Animatable(if (still) 1f else 0f) }
     var height by remember { mutableIntStateOf(1) }
     var drag by remember { mutableStateOf(0f) }
+    var settling by remember { mutableStateOf<Job?>(null) }
     var closing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { if (still) shown.snapTo(1f) else shown.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 420f)) }
+    LaunchedEffect(still) { if (still) shown.snapTo(1f) else shown.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 420f)) }
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
@@ -83,8 +85,11 @@ fun GlassSheet(onDismiss: () -> Unit, tag: String = "sheet", content: @Composabl
                 .draggable(
                     rememberDraggableState { delta -> drag = (drag + delta).coerceAtLeast(0f) },
                     Orientation.Vertical,
+                    onDragStarted = { settling?.cancel() },
                     onDragStopped = { velocity ->
-                        if (drag > height * 0.25f || velocity > 1_800f) close() else scope.launch {
+                        if (drag > height * 0.25f || velocity > 1_800f) close()
+                        else if (still) drag = 0f
+                        else settling = scope.launch {
                             val from = drag
                             Animatable(from).animateTo(0f, spring(stiffness = 700f)) { drag = value }
                         }
