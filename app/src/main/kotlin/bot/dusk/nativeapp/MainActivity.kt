@@ -26,6 +26,26 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 
+/** Null rejects the entire batch. An empty list is a text share. */
+@Suppress("DEPRECATION") // API 26+. Check each parcelable before treating it as a URI.
+internal fun Intent.sharedStreams(readable: (Uri) -> Boolean): List<Uri>? {
+    val files = linkedSetOf<Uri>()
+    if (hasExtra(Intent.EXTRA_STREAM)) {
+        if (action == Intent.ACTION_SEND_MULTIPLE) {
+            val extras: List<*> = getParcelableArrayListExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) ?: return null
+            if (extras.size !in 1..10) return null
+            for (item in extras) files.add(item as? Uri ?: return null)
+        } else files.add(getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri ?: return null)
+    }
+    clipData?.let { clip ->
+        for (index in 0 until clip.itemCount) {
+            clip.getItemAt(index).uri?.let(files::add)
+            if (files.size > 10) return null
+        }
+    }
+    return files.toList().takeIf { batch -> batch.all { it.scheme == "content" && readable(it) } }
+}
+
 class MainActivity : ComponentActivity() {
     private val model: AppModel by viewModels()
 
@@ -46,8 +66,20 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString?.let(model::handleLink)
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
-                if (!model.handleLink(text)) model.share(text)
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val incoming = try {
+                    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                    intent.sharedStreams { uri ->
+                        uri.authority?.substringAfterLast('@') != "$packageName.files" &&
+                            checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+                    }?.let { SharedDraft(text, it) }
+                } catch (_: android.os.BadParcelableException) { null }
+                if (incoming == null) {
+                    android.widget.Toast.makeText(this, "Share up to 10 readable files at once", android.widget.Toast.LENGTH_LONG).show()
+                } else if (incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text))) {
+                    model.share(incoming)
+                }
             }
         }
     }

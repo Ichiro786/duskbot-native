@@ -252,7 +252,7 @@ class Phase1ParityTest {
 
         val sealed = CardSeal.sealCardSecret("super-secret", validKey, "bot-1", "t-1", "m-1", "rk-1", remember = true)
         assertEquals("key-1", sealed.keyId)
-        assertTrue(sealed.encapsulatedKey.isNotBlank())
+        assertEquals(65, Codec.unbase64(sealed.encapsulatedKey).size)
         assertTrue(sealed.ciphertext.isNotBlank())
 
         // Tampered keyId must fail verification

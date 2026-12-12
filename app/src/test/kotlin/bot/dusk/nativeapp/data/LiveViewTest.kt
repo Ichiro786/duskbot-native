@@ -1,11 +1,21 @@
 package bot.dusk.nativeapp.data
 
 import bot.dusk.nativeapp.protocol.BrowserTab
+import bot.dusk.nativeapp.protocol.Controller
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LiveViewTest {
     private val example = BrowserTab("1", "Example Domain", "https://example.com/", active = true)
+
+    @Test fun controlNeedsLivePixelsEvenAfterTakingTheBrowser() {
+        val view = LiveView(status = LiveStatus.Live, controller = Controller.You)
+        assertEquals(false, view.usable)
+        val visible = view.copy(hasFrame = true)
+        assertEquals(true, visible.usable)
+        assertEquals(false, visible.copy(status = LiveStatus.Connecting).usable)
+        assertEquals(false, visible.copy(controller = Controller.Agent).usable)
+    }
 
     @Test fun aLinkInThePageMovesTheAddressWhileTheTabListLags() {
         val view = LiveView().withTabs(listOf(example)).copy(url = "https://www.iana.org/help/example-domains")

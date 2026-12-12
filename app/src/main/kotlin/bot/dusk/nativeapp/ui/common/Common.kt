@@ -167,7 +167,7 @@ fun ConnectionBanner(link: Link, place: String, onRetry: () -> Unit, onWake: () 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (link) {
-                Link.Removed, Link.Gone -> Icon(Icons.Rounded.LinkOff, null, tint = ink)
+                Link.Removed, Link.Gone, is Link.Offline -> Icon(Icons.Rounded.LinkOff, null, tint = ink)
                 Link.Asleep, is Link.Limited -> Icon(Icons.Rounded.Bedtime, null, tint = ink)
                 else -> CircularProgressIndicator(Modifier.size(24.dp), color = ink, trackColor = ink.copy(alpha = 0.2f), strokeWidth = 3.dp)
             }

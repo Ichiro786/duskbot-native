@@ -1,5 +1,16 @@
 package bot.dusk.nativeapp.ui.settings
 
+import bot.dusk.nativeapp.data.Workspace
+import bot.dusk.nativeapp.ui.common.ConnectionBanner
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import bot.dusk.nativeapp.data.matchesSetting
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.foundation.layout.imePadding
 import bot.dusk.nativeapp.ui.theme.tint
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.aspectRatio
@@ -10,12 +21,13 @@ import bot.dusk.nativeapp.ui.common.rememberHaptic
 import bot.dusk.nativeapp.ui.common.Haptic
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings as SystemSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import bot.dusk.nativeapp.ui.common.behindDetail
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -97,7 +109,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.BuildConfig
@@ -139,55 +150,77 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     var granted by remember { mutableStateOf(notificationsGranted(context)) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("settings")) {
-        GlassTopBar("Settings", onBack)
-        val account by model.account.collectAsStateWithLifecycle()
-        val profile = account.profile
-        SettingRow(
-            profile?.name ?: profile?.email ?: "Sign in to dusk",
-            if (profile != null) profile.email.takeIf { profile.name != null } ?: "Your dusk account" else "Your photo, and waking your Cloud from anywhere",
-            Icons.Rounded.AccountCircle,
-            onClick = { open(Routes.ACCOUNT) },
-        )
-        SettingRow("Appearance", appearance?.let { "${it.theme.label} · ${it.mode.label}" }, Icons.Rounded.Palette, onClick = { open(Routes.APPEARANCE) })
-        SettingRow("Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" }, Icons.Rounded.Computer, onClick = { open(Routes.PLACES) })
-        if (workspace != null) {
-            SettingRow("Connectors", "Phone apps, chat apps, connected apps", Icons.Rounded.Hub, onClick = { open(Routes.CONNECTORS) }, modifier = Modifier.testTag("settings.connectors"))
-            SettingRow("Apps & plugins", "Connected apps, marketplace, and custom MCP servers", Icons.Rounded.Extension, onClick = { open(Routes.PLUGINS) })
-            SettingRow("Bot templates", "Ready-made bots, organization library, and team backups", Icons.Rounded.Groups, onClick = { open(Routes.TEMPLATES) })
-            SettingRow("Providers", "The AIs your bots use: install, sign in, check", Icons.Rounded.Hub, onClick = { open(Routes.PROVIDERS) })
-            SettingRow("Notifications inbox", "Recent alerts from your bots and routines", Icons.Rounded.Notifications, onClick = { open(Routes.INBOX) })
-            SettingRow("Routines", "Scheduled work and 7-day run history", Icons.Rounded.Schedule, onClick = { open(Routes.routines()) })
-            SettingRow("Vault", "Saved site logins and encrypted secrets", Icons.Rounded.Lock, onClick = { open(Routes.VAULT) })
-            SettingRow("Updates & what's new", "Check workspace updates and release notes", Icons.Rounded.SystemUpdate, onClick = { open(Routes.UPDATES) })
-            SettingRow("Send feedback", "Report an issue or share ideas with dusk bot", Icons.Rounded.Feedback, onClick = { open(Routes.FEEDBACK) })
-            SettingRow("Paired phones", "Phones that can reach ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, onClick = { open(Routes.PHONES) })
+    fun notificationSettings() {
+        scope.launch {
+            if (!granted && Build.VERSION.SDK_INT >= 33 && !model.settings.notificationsAsked()) {
+                model.settings.markNotificationsAsked()
+                ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                context.startActivity(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(SystemSettings.EXTRA_APP_PACKAGE, context.packageName))
+            }
         }
-        val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
-        SettingRow(
-            "Voice calls", voiceCall?.let { "Gemini Live · ${it.model}" } ?: "Talk with your bots: add a Gemini API key",
-            Icons.Rounded.Call, onClick = { open(Routes.VOICE_CALLS) }, modifier = Modifier.testTag("settings.voiceCalls"),
-        )
-        SettingRow(
-            "Notifications",
-            if (granted) "On while the app is open in the background" else "Off: allow them to hear when a bot needs you",
-            Icons.Rounded.Notifications,
-            onClick = {
-                if (!granted && Build.VERSION.SDK_INT >= 33) {
-                    scope.launch { model.settings.markNotificationsAsked() }
-                    ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    context.startActivity(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(SystemSettings.EXTRA_APP_PACKAGE, context.packageName))
+    }
+    LifecycleResumeEffect(Unit) {
+        granted = notificationsGranted(context)
+        onPauseOrDispose {}
+    }
+    val account by model.account.collectAsStateWithLifecycle()
+    val profile = account.profile
+    val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    class Entry(val section: String, val title: String, val detail: String, val icon: ImageVector,
+                val route: String, val keywords: String = "", val tag: String? = null)
+    val rows = buildList {
+        add(Entry("Account & places", profile?.name ?: profile?.email ?: "Sign in to dusk", profile?.email ?: "Account and cloud access", Icons.Rounded.AccountCircle, Routes.ACCOUNT, "profile email sign in"))
+        add(Entry("Account & places", "Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" } ?: "Pair a workspace", Icons.Rounded.Computer, Routes.PLACES, "instabox wake"))
+        if (workspace != null) {
+            add(Entry("Bots & AI", "Providers", "API keys, accounts and models", Icons.Rounded.Hub, Routes.PROVIDERS))
+            add(Entry("Bots & AI", "Bot templates", "Create bots or import a team backup", Icons.Rounded.Groups, Routes.TEMPLATES))
+            add(Entry("Bots & AI", "Routines", "Schedules and run history", Icons.Rounded.Schedule, Routes.routines()))
+        }
+        add(Entry("Bots & AI", "Voice calls", voiceCall?.let { "Gemini Live · ${it.model}" } ?: "Add a Gemini API key", Icons.Rounded.Call, Routes.VOICE_CALLS, tag = "settings.voiceCalls"))
+        if (workspace != null) {
+            add(Entry("Connections", "Connectors", "Phone apps, chat apps and permissions", Icons.Rounded.Hub, Routes.CONNECTORS, tag = "settings.connectors"))
+            add(Entry("Connections", "Apps & plugins", "Marketplace and custom MCP servers", Icons.Rounded.Extension, Routes.PLUGINS, "email 1password"))
+            add(Entry("Connections", "Paired phones", "Devices linked to ${workspace?.saved?.shown}", Icons.Rounded.PhoneAndroid, Routes.PHONES))
+            add(Entry("Notifications", "Notifications inbox", "Alerts from bots and routines", Icons.Rounded.Notifications, Routes.INBOX))
+        }
+        add(Entry("Notifications", "Notifications", if (granted) "Allowed by Android" else "Off in Android settings", Icons.Rounded.Notifications, "permission"))
+        add(Entry("Appearance", "Appearance", appearance?.let { "${it.theme.label} · ${it.mode.label}" } ?: "Theme and layout", Icons.Rounded.Palette, Routes.APPEARANCE, "theme dark color motion text size haptics"))
+        if (workspace != null) add(Entry("Privacy", "Vault", "Saved logins and secrets", Icons.Rounded.Lock, Routes.VAULT, "password"))
+        add(Entry("Privacy", "Advanced", "Voice, chat, push diagnostics and legal", Icons.Rounded.Tune, Routes.ADVANCED, "terms privacy support dictation restore timestamps read aloud"))
+        if (workspace != null) {
+            add(Entry("About", "Updates & what's new", "Workspace updates and release notes", Icons.Rounded.SystemUpdate, Routes.UPDATES))
+            add(Entry("About", "Send feedback", "Report an issue or share ideas", Icons.Rounded.Feedback, Routes.FEEDBACK))
+        }
+        add(Entry("About", "About", "Version ${BuildConfig.VERSION_NAME} · licences", Icons.Rounded.Info, Routes.ABOUT, "app updates"))
+    }
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("settings")) {
+        GlassTopBar("Settings", onBack)
+        workspace?.let { WorkspaceBanner(it) }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("settings.search"),
+            singleLine = true, shape = RoundedCornerShape(24.dp), label = { Text("Search settings") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
+        val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
+        if (filtered.isEmpty()) Empty("No matching settings", "Try another search.", Modifier.fillMaxWidth())
+        LazyColumn(Modifier.testTag("settings.list")) {
+            filtered.groupBy { it.section }.forEach { (section, entries) ->
+                item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
+                items(entries, key = { it.route }) { row ->
+                    val modifier = if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()
+                    SettingRow(row.title, row.detail, row.icon, modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
+                        if (row.route == "permission") notificationSettings() else open(row.route)
+                    })
                 }
-            },
-        )
-        SettingRow("Advanced", "Voice, dictation, language, push diagnostics, legal", Icons.Rounded.Tune, onClick = { open(Routes.ADVANCED) })
-        SettingRow("About", "Version ${BuildConfig.VERSION_NAME} · licences", Icons.Rounded.Info, onClick = { open(Routes.ABOUT) })
+            }
+        }
     }
 }
 
 private fun notificationsGranted(context: android.content.Context) =
-    Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
 
 @Composable
 fun PlacesScreen(model: AppModel, onBack: () -> Unit, addPlace: () -> Unit, openInstaBox: (String) -> Unit, openLog: () -> Unit) {
@@ -291,7 +324,7 @@ fun RoutinesScreen(
     openResult: (botId: String?, roomId: String?, threadId: String?) -> Unit = { _, _, _ -> },
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val state by ws.state.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
@@ -329,7 +362,7 @@ fun RoutinesScreen(
                             }
                             IconButton(onClick = {
                                 scope.launch {
-                                    try { ws.client?.runRoutine(routine.id); snackbar.showSnackbar("Started ${routine.name}"); reload++ }
+                                    try { checkNotNull(ws.client).runRoutine(routine.id); snackbar.showSnackbar("Started ${routine.name}"); reload++ }
                                     catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
                                 }
                             }) { Icon(Icons.Rounded.PlayArrow, "Run ${routine.name} now") }
@@ -337,7 +370,7 @@ fun RoutinesScreen(
                             Switch(routine.enabled, { on ->
                                 scope.launch {
                                     try {
-                                        val updated = ws.client?.setRoutineEnabled(routine.id, on)
+                                        val updated = checkNotNull(ws.client).setRoutineEnabled(routine.id, on)
                                         val current = snap
                                         if (current is Load.Ready) snap = Load.Ready(current.value.copy(routines = current.value.routines.map { if (it.id == routine.id) updated ?: it.copy(enabled = on) else it }))
                                     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
@@ -374,7 +407,7 @@ fun RoutinesScreen(
             confirm = DialogAction("Delete", "routine.delete.confirm", destructive = true) {
                 deleting = null
                 scope.launch {
-                    try { ws.client?.deleteRoutine(routine.id); reload++; snackbar.showSnackbar("Deleted ${routine.name}") }
+                    try { checkNotNull(ws.client).deleteRoutine(routine.id); reload++; snackbar.showSnackbar("Deleted ${routine.name}") }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
                 }
             },
@@ -386,7 +419,7 @@ fun RoutinesScreen(
 @Composable
 fun PhonesScreen(model: AppModel, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -402,7 +435,7 @@ fun PhonesScreen(model: AppModel, onBack: () -> Unit) {
         when (val d = devices) {
             Load.Loading -> Loading(Modifier.fillMaxWidth().padding(32.dp))
             is Load.Failed -> Empty("Phones unavailable", d.reason, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
-            is Load.Ready -> LazyColumn {
+            is Load.Ready -> if (d.value.isEmpty()) Empty("No paired phones", "Pair a phone from the workspace.", Modifier.fillMaxWidth()) else LazyColumn {
                 items(d.value, key = { it.id }) { device ->
                     SettingRow(
                         device.name.ifBlank { "Phone" } + if (device.current) " (this phone)" else "",
@@ -422,7 +455,7 @@ fun PhonesScreen(model: AppModel, onBack: () -> Unit) {
             confirm = DialogAction("Remove", "phones.remove.confirm", destructive = true) {
                 removing = null
                 scope.launch {
-                    try { ws.client?.forgetDevice(device.id); reload++ }
+                    try { checkNotNull(ws.client).forgetDevice(device.id); reload++ }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "Paired phones")) }
                 }
             },
@@ -440,15 +473,7 @@ fun AboutScreen(onBack: () -> Unit) {
         value = reading?.let { name -> withContext(Dispatchers.IO) { context.assets.open("licenses/$name").bufferedReader().use { it.readText() } } }
     }
     val shown = reading
-    if (shown != null) {
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
-            GlassTopBar(shown, { reading = null })
-            Text(text.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
-        }
-        androidx.activity.compose.BackHandler { reading = null }
-        return
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("about")) {
+    Column(Modifier.fillMaxSize().behindDetail(shown != null).verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("about")) {
         GlassTopBar("About", onBack)
         Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("dusk native", style = MaterialTheme.typography.headlineSmall)
@@ -463,6 +488,12 @@ fun AboutScreen(onBack: () -> Unit) {
         SettingRow("JetBrains Mono", "SIL Open Font License 1.1", onClick = { reading = "jetbrains-mono-OFL.txt" })
         SettingRow("Open-source libraries", "AndroidX, Compose, Kotlin, OkHttp, Haze, Bouncy Castle, ML Kit", onClick = { reading = "third-party.txt" })
         SettingRow("Apache License 2.0", null, onClick = { reading = "apache-2.0.txt" })
+    }
+    if (shown != null) {
+        Column(Modifier.fillMaxSize().predictivePage { reading = null }.navigationBarsPadding()) {
+            GlassTopBar(shown, { reading = null })
+            Text(text.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp))
+        }
     }
 }
 
@@ -480,7 +511,7 @@ private fun UpdateRows() {
             LoadingIndicator(Modifier.size(28.dp))
         }
         is UpdateState.UpToDate -> SettingRow(
-            "You're up to date",
+            if (s.newest == null) "No published build found" else "You're up to date",
             "Version ${Updater.installed}" + (s.newest?.let { " · newest published: $it" } ?: " · no ${BuildConfig.BUILD_TYPE} APK published yet"),
             Icons.Rounded.CheckCircle, onClick = Updater::check, modifier = Modifier.testTag("update.current"),
         )
@@ -515,4 +546,21 @@ private fun UpdateRows() {
 
 private fun openUrl(context: android.content.Context, url: String) {
     runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+}
+
+@Composable
+internal fun MissingWorkspace(onBack: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        GlassTopBar("Workspace unavailable", onBack)
+        Empty("No active workspace", "Choose or pair a workspace in Settings.", Modifier.fillMaxWidth()) {
+            TextButton(onClick = onBack) { Text("Go back") }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceBanner(ws: Workspace) {
+    val link by remember(ws) { ws.state.map { it.link }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(ws.state.value.link)
+    ConnectionBanner(link, ws.saved.shown, ws::retry, ws::wake)
 }

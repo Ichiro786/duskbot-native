@@ -36,6 +36,7 @@ data class Appearance(
     val reducedMotion: Boolean = false,
     /** Clean mode: tool steps between messages are hidden, leaving only what was said. */
     val hideTools: Boolean = false,
+    val hideMessageFooter: Boolean = false,
 )
 
 
@@ -43,12 +44,10 @@ data class Phase3Prefs(
     val voiceSpeed: Float = 1f,
     val voiceLanguage: String = "",
     val voiceAutoRead: Boolean = false,
-    val voiceCleanup: Boolean = true,
-    val voiceInlineDictation: Boolean = true,
-    val restoreLastChat: Boolean = true,
-    val dragTimestamps: Boolean = true,
-    val appLanguage: String = "system",
-    val aiConsentAccepted: Boolean = false,
+    val voiceCleanup: Boolean = false,
+    val voiceInlineDictation: Boolean = false,
+    val restoreLastChat: Boolean = false,
+    val dragTimestamps: Boolean = false,
     val sentFeedback: List<String> = emptyList(),
 )
 
@@ -67,6 +66,7 @@ private object K {
     val haptics = booleanPreferencesKey("appearance.haptics")
     val reducedMotion = booleanPreferencesKey("appearance.reducedMotion")
     val hideTools = booleanPreferencesKey("appearance.hideTools")
+    val hideMessageFooter = booleanPreferencesKey("appearance.hideMessageFooter")
     val notifyAsked = booleanPreferencesKey("notifications.asked")
     fun draft(thread: String) = stringPreferencesKey("draft.$thread")
     fun wakeOnOpen(placeId: String) = booleanPreferencesKey("wake.open.$placeId")
@@ -85,8 +85,6 @@ private object K {
     val voiceInlineDictation = booleanPreferencesKey("p3.voiceInlineDictation")
     val restoreLastChat = booleanPreferencesKey("p3.restoreLastChat")
     val dragTimestamps = booleanPreferencesKey("p3.dragTimestamps")
-    val appLanguage = stringPreferencesKey("p3.appLanguage")
-    val aiConsent = booleanPreferencesKey("p3.aiConsent")
     val sentFeedback = stringPreferencesKey("p3.sentFeedback")
 }
 
@@ -105,6 +103,7 @@ internal fun readAppearance(p: Preferences): Appearance {
         haptics = p[K.haptics] ?: defaults.haptics,
         reducedMotion = p[K.reducedMotion] ?: defaults.reducedMotion,
         hideTools = p[K.hideTools] ?: defaults.hideTools,
+        hideMessageFooter = p[K.hideMessageFooter] ?: defaults.hideMessageFooter,
     )
 }
 
@@ -122,6 +121,7 @@ class Settings(private val context: Context) {
     suspend fun setHaptics(value: Boolean) = context.store.edit { it[K.haptics] = value }
     suspend fun setReducedMotion(value: Boolean) = context.store.edit { it[K.reducedMotion] = value }
     suspend fun setHideTools(value: Boolean) = context.store.edit { it[K.hideTools] = value }
+    suspend fun setHideMessageFooter(value: Boolean) = context.store.edit { it[K.hideMessageFooter] = value }
 
     suspend fun notificationsAsked(): Boolean = context.store.data.first()[K.notifyAsked] == true
     suspend fun markNotificationsAsked() = context.store.edit { it[K.notifyAsked] = true }
@@ -133,6 +133,8 @@ class Settings(private val context: Context) {
         it.remove(K.wakeOnOpen(placeId))
         it.remove(K.pinnedRooms(placeId))
         it.remove(K.order(placeId))
+        val prefix = "draft.${placeId.length}:$placeId|"
+        it.asMap().keys.filter { key -> key.name.startsWith(prefix) }.forEach { key -> it.remove(stringPreferencesKey(key.name)) }
     }
 
     fun homeLayout(placeId: String): Flow<HomeLayout> = context.store.data.map { p ->
@@ -144,7 +146,15 @@ class Settings(private val context: Context) {
         it[K.order(placeId)] = layout.order.joinToString("\n")
     }
 
-    suspend fun draft(thread: String): String = context.store.data.first()[K.draft(thread)].orEmpty()
+    suspend fun draft(key: String, legacyThread: String? = null): String {
+        val current = context.store.data.first()
+        current[K.draft(key)]?.let { return it }
+        if (legacyThread == null || current[K.draft(legacyThread)] == null) return ""
+        // Claim the old thread-only draft once, only when its workspace is unambiguous.
+        return context.store.edit { prefs ->
+            prefs.remove(K.draft(legacyThread))?.let { prefs[K.draft(key)] = it }
+        }[K.draft(key)].orEmpty()
+    }
     suspend fun saveDraft(thread: String, text: String) = context.store.edit {
         if (text.isBlank()) it.remove(K.draft(thread)) else it[K.draft(thread)] = text
     }
@@ -154,12 +164,10 @@ class Settings(private val context: Context) {
             voiceSpeed = p[K.voiceSpeed] ?: 1f,
             voiceLanguage = p[K.voiceLanguage].orEmpty(),
             voiceAutoRead = p[K.voiceAutoRead] ?: false,
-            voiceCleanup = p[K.voiceCleanup] ?: true,
-            voiceInlineDictation = p[K.voiceInlineDictation] ?: true,
-            restoreLastChat = p[K.restoreLastChat] ?: true,
-            dragTimestamps = p[K.dragTimestamps] ?: true,
-            appLanguage = p[K.appLanguage] ?: "system",
-            aiConsentAccepted = p[K.aiConsent] ?: false,
+            voiceCleanup = p[K.voiceCleanup] ?: false,
+            voiceInlineDictation = p[K.voiceInlineDictation] ?: false,
+            restoreLastChat = p[K.restoreLastChat] ?: false,
+            dragTimestamps = p[K.dragTimestamps] ?: false,
             sentFeedback = p[K.sentFeedback].orEmpty().split("\n").filter { it.isNotBlank() },
         )
     }
@@ -171,8 +179,6 @@ class Settings(private val context: Context) {
     suspend fun setVoiceInlineDictation(on: Boolean) = context.store.edit { it[K.voiceInlineDictation] = on }
     suspend fun setRestoreLastChat(on: Boolean) = context.store.edit { it[K.restoreLastChat] = on }
     suspend fun setDragTimestamps(on: Boolean) = context.store.edit { it[K.dragTimestamps] = on }
-    suspend fun setAppLanguage(lang: String) = context.store.edit { it[K.appLanguage] = lang }
-    suspend fun setAiConsent(accepted: Boolean) = context.store.edit { it[K.aiConsent] = accepted }
     suspend fun recordFeedback(entry: String) = context.store.edit { p ->
         val list = p[K.sentFeedback].orEmpty().split("\n").filter { it.isNotBlank() }.toMutableList()
         list.add(0, entry.replace("\n", " ").take(200))

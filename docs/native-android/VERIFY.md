@@ -18,6 +18,20 @@ cd apps/android-native
 ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug
 ```
 
+## Build the release APK
+
+Run **Android build** from the Actions tab (Run workflow). It tests, builds `:app:assembleRelease` (R8 full mode,
+resource shrinking, baseline profile, arm64-v8a only), checks the APK isn't debuggable and holds no other ABI, and
+uploads it:
+
+- `duskbot-native-release-arm64-v8a`, signed, when the repository secrets `DUSK_ANDROID_KEYSTORE_BASE64` (the keystore,
+  base64), `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` are set;
+- `duskbot-native-release-arm64-v8a-UNSIGNED` otherwise. It won't install until signed:
+  `apksigner sign --ks <your keystore> app-release-unsigned.apk`.
+
+Locally, the same environment variables (`DUSK_ANDROID_KEYSTORE` as a path) or Gradle properties (`duskKeystore`,
+`duskKeystorePassword`, `duskKeyAlias`, `duskKeyPassword`) sign `./gradlew :app:assembleRelease`.
+
 ## Pair it, using a test workspace
 
 Use a throwaway workspace, not your everyday one. `pnpm demo` starts a separate copy with test bots
@@ -49,7 +63,10 @@ Check, in order:
 - JVM: `./gradlew :protocol:test :app:testDebugUnitTest`.
 - Interop against a throwaway workspace, from the repo root:
   `node --experimental-strip-types apps/android-native/tools/phone-fixture.ts /tmp/fixture.json`. Then run
-  `./gradlew :protocol:test -Ddusk.fixture=/tmp/fixture.json` in `apps/android-native`.
+  `./gradlew :protocol:test -Ddusk.fixture=/tmp/fixture.json` in `apps/android-native`. Start the fixture again before
+  each run: its companion link redeems once. Set `NATIVE_FIXTURE_CHROME` to a Chrome binary for the browser tests.
+  The fixture's Chrome reaches no internet, and the workspace's egress gate refuses local pages, so the tests that open
+  google.com or example.com fail there with 422; `leftViewsFreeTheirPlace*`, `liveBrowser` and the pairing tests run.
 - Instrumented, on an emulator or a phone: start the fixture with `PHONE_HOST=10.0.2.2 LINK_OUT=/tmp/link.txt`, then
   run `tools/ci-emulator.sh <apk dir> <out dir> /tmp/link.txt`. Screenshots land in `<out dir>/shots`. On CI, a push
   whose commit message contains `[shots]` commits them to `docs/native-android/screenshots`: home and chat in each
@@ -60,7 +77,7 @@ Check, in order:
 
 `./gradlew :app:assembleRelease`, then `unzip -l app/build/outputs/apk/release/*.apk | sort -n -r | head`. Before the
 size pass the release APK was 27,022,656 bytes (four ABIs of ML Kit's `libbarhopper_v3.so`, ~1.3 MB of Bouncy Castle
-tables); after it, 13.2 MB. The disk cache stays under 64 MB (`CacheTrim`, run at each start, unit-tested in
+tables); after it, 13.2 MB; with arm64-v8a only, 9,889,883 bytes. The disk cache stays under 64 MB (`CacheTrim`, run at each start, unit-tested in
 `CacheTrimTest`) and decoded images under 24 MB of memory.
 
 ## Measure opening a chat

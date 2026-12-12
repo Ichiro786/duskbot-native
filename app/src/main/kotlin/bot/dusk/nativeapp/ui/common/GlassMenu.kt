@@ -3,14 +3,11 @@ package bot.dusk.nativeapp.ui.common
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.Motion
 import bot.dusk.nativeapp.ui.theme.LowResolution
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import bot.dusk.nativeapp.ui.theme.Surface
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -132,16 +129,14 @@ fun MenuLayer(menus: Menus) {
     val still = LocalDusk.current.reducedMotion
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
-    val shown = remember(open.id) { Animatable(0f) }
+    val shown = remember(open.id) { Animatable(if (still) 1f else 0f) }
     var closing by remember(open.id) { mutableStateOf(false) }
     val backdrop = LocalBackdrop.current
-    LaunchedEffect(open.id) {
-        haptic(Haptic.TAP)
+    LaunchedEffect(open.id) { haptic(Haptic.TAP) }
+    LaunchedEffect(open.id, still) {
         if (still) shown.snapTo(1f) else shown.animateTo(1f, spring(Motion.SpatialDamping, Motion.SpatialStiffness * 1.6f))
     }
-    // what the menu was opened from recedes a little while the menu is up
-    if (!still) LaunchedEffect(open.id) { snapshotFlow { shown.value }.collect { backdrop.depth = it.coerceIn(0f, 1f) } }
-    DisposableEffect(open.id) { onDispose { backdrop.depth = 0f } }
+    if (!still) backdrop.Follow(shown.asState())
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
@@ -151,7 +146,7 @@ fun MenuLayer(menus: Menus) {
             then()
         }
     }
-    BackHandler { close() }
+    OverlayBack(shown, closing) { close() }
     val density = LocalDensity.current
     val margin = with(density) { 12.dp.toPx() }
     val gap = with(density) { 6.dp.toPx() }

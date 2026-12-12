@@ -157,7 +157,7 @@ class InlineDictation(
             }
             override fun onResults(results: Bundle?) {
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (text.isNotBlank()) onFinal(text)
+                if (text.isNotBlank()) onFinal(text) else onError("No speech detected")
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -190,11 +190,17 @@ suspend fun playServerTts(context: Context, client: WorkspaceClient, text: Strin
     }
     withContext(Dispatchers.Main) {
         val player = MediaPlayer()
-        player.setDataSource(file.absolutePath)
-        player.prepare()
-        runCatching { player.playbackParams = player.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f)) }
         player.setOnCompletionListener { it.release() }
-        player.start()
+        player.setOnErrorListener { failed, _, _ -> failed.release(); true }
+        try {
+            player.setDataSource(file.absolutePath)
+            player.prepare()
+            player.playbackParams = player.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
+            player.start()
+        } catch (e: Exception) {
+            player.release()
+            throw e
+        }
     }
 }
 
@@ -219,7 +225,8 @@ fun BotVoicePage(model: AppModel, ws: Workspace, bot: Bot, onBack: () -> Unit) {
     var selectedVoice by remember(bot.voiceId) { mutableStateOf(bot.voiceId.orEmpty()) }
     var voiceNotes by remember(bot.voiceNotesEnabled) { mutableStateOf(bot.voiceNotesEnabled) }
     var speed by remember(prefs.voiceSpeed) { mutableFloatStateOf(prefs.voiceSpeed) }
-    var readTypedInCall by remember { mutableStateOf(false) }
+    var readTypedInCall by remember(ws) { mutableStateOf<Boolean?>(null) }
+    var updatingCall by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload, query, ws.client) {
         val client = ws.client
@@ -263,7 +270,7 @@ fun BotVoicePage(model: AppModel, ws: Workspace, bot: Bot, onBack: () -> Unit) {
             }
             item(key = "speed_slider") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-                    Text("Playback speed · ${"%.2f".format(speed)}x", style = MaterialTheme.typography.labelLarge)
+                    Text("Preview speed · ${"%.2f".format(speed)}x", style = MaterialTheme.typography.labelLarge)
                     Slider(
                         value = speed,
                         onValueChange = { speed = it },
@@ -276,19 +283,20 @@ fun BotVoicePage(model: AppModel, ws: Workspace, bot: Bot, onBack: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Read typed replies on calls", style = MaterialTheme.typography.bodyLarge)
-                        Text("Speak text messages while a live call is active", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (updatingCall) "Saving…" else readTypedInCall?.let { if (it) "Enabled" else "Disabled" } ?: "Choose a setting for workspace calls", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(
-                        checked = readTypedInCall,
-                        onCheckedChange = { on ->
-                            readTypedInCall = on
+                    for (on in listOf(true, false)) {
+                        TextButton(enabled = !updatingCall && readTypedInCall != on, onClick = {
+                            updatingCall = true
                             scope.launch {
-                                try { ws.client?.patchLiveSettings(readTypedReplies = on) }
-                                catch (e: CancellationException) { throw e }
+                                try {
+                                    readTypedInCall = checkNotNull(ws.client).patchLiveSettings(readTypedReplies = on).readTypedReplies
+                                } catch (e: CancellationException) { throw e }
                                 catch (e: Exception) { snackbar.showSnackbar(voiceErr(e)) }
+                                finally { updatingCall = false }
                             }
-                        },
-                    )
+                        }) { Text(if (on) "On" else "Off") }
+                    }
                 }
             }
             item(key = "search_voices") {
@@ -320,7 +328,6 @@ fun BotVoicePage(model: AppModel, ws: Workspace, bot: Bot, onBack: () -> Unit) {
                             selectedVoice = voice.id
                             haptic(Haptic.CONFIRM)
                             ws.patchBot(bot.id, buildJsonObject { put("voice", voice.id) })
-                            scope.launch { snackbar.showSnackbar("${bot.name} now uses ${voice.name}") }
                         }.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

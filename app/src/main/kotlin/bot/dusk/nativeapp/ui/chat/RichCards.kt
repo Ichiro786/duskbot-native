@@ -1,5 +1,11 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.common.CredentialDialog
+import bot.dusk.nativeapp.data.emailError
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
 import bot.dusk.nativeapp.protocol.WidgetPress
@@ -47,7 +53,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +64,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.protocol.ConnectorCard
@@ -68,7 +72,6 @@ import bot.dusk.nativeapp.ui.settings.PluginIcon
 import bot.dusk.nativeapp.protocol.FailedReplyInfo
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Message
-import bot.dusk.nativeapp.protocol.SealTrustError
 import bot.dusk.nativeapp.protocol.SecretCard
 import bot.dusk.nativeapp.protocol.SignInCard
 import bot.dusk.nativeapp.protocol.WidgetCard
@@ -211,14 +214,8 @@ fun SecretCardView(
     threadId: String,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    var value by rememberSaveable(message.id) { mutableStateOf("") }
-    var username by rememberSaveable(message.id) { mutableStateOf("") }
-    var address by rememberSaveable(message.id) { mutableStateOf(secret.address.orEmpty()) }
-    var rememberInVault by rememberSaveable(message.id) { mutableStateOf(true) }
-    var busy by remember(message.id) { mutableStateOf(false) }
-    var localError by remember(message.id) { mutableStateOf<String?>(null) }
-    var localOutcome by remember(message.id) { mutableStateOf<String?>(null) }
+    var entering by remember(message.id, secret.requestKey) { mutableStateOf(false) }
+    var submitted by remember(message.id, secret.requestKey) { mutableStateOf(false) }
     val isEmail = secret.delivery == "email"
     val isLogin = secret.delivery == "login"
 
@@ -232,98 +229,69 @@ fun SecretCardView(
     ) {
         val body = secret.reason?.takeIf { it.isNotBlank() } ?: secret.description
         if (body.isNotBlank()) MarkdownText(body, scheme.onSurfaceVariant)
-        val err = localError ?: secret.error
+        val err = secret.error
         when {
             secret.superseded -> SettledLine("Replaced by a newer request", positive = false)
             secret.stopped && !secret.provided -> SettledLine("Stopped before it was answered", positive = false)
-            secret.provided || localOutcome == "provided" -> {
-                SettledLine(if (secret.kept == "once") "Used once" else "Saved securely", positive = true)
+            secret.provided || submitted -> {
+                SettledLine(if (secret.kept == "once") "Used once" else "Provided securely", positive = true)
                 if (!err.isNullOrBlank() && !secret.resumed && botId != null) {
                     Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)
                     TextButton(onClick = { workspace.resumeSecret(botId, message.id, threadId) }) { Text("Continue task") }
                 }
             }
-            secret.dismissed || localOutcome == "dismissed" -> SettledLine("Not provided", positive = false)
+            secret.dismissed -> SettledLine("Not provided", positive = false)
             botId == null -> SettledLine("Provide this credential on the computer", positive = false)
             !secret.isCustom -> {
                 Text(
-                    "This provider key must be saved in Settings on the host computer.",
+                    "Add a provider connection under Settings → Providers → Add API key. This request must be completed on the computer.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
                 TextButton(
-                    onClick = { localOutcome = "dismissed"; workspace.dismissSecret(botId, message.id, threadId) },
+                    onClick = { workspace.dismissSecret(botId, message.id, threadId) },
                     modifier = Modifier.align(Alignment.End).testTag("card.secret.dismiss"),
                 ) { Text("Not now") }
             }
             else -> {
-                if (isEmail) {
-                    OutlinedTextField(
-                        address, { address = it }, Modifier.fillMaxWidth(),
-                        label = { Text("Email address") }, singleLine = true, shape = RoundedCornerShape(18.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
-                    )
-                } else if (isLogin) {
-                    OutlinedTextField(
-                        username, { username = it }, Modifier.fillMaxWidth(),
-                        label = { Text("Username or email") }, singleLine = true, shape = RoundedCornerShape(18.dp),
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                    )
-                }
-                OutlinedTextField(
-                    value, { value = it; localError = null }, Modifier.fillMaxWidth().testTag("card.secret.input"),
-                    label = { Text(secret.placeholder.ifBlank { secret.label.ifBlank { "Secret value" } }) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    shape = RoundedCornerShape(18.dp),
-                )
-                if (!isEmail) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = rememberInVault, onCheckedChange = { rememberInVault = it })
-                        Text("Save to Vault for this bot", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (!err.isNullOrBlank()) Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        enabled = !busy && value.isNotBlank() && (!isEmail || address.isNotBlank()),
-                        onClick = {
-                            busy = true; localError = null
-                            scope.launch {
-                                try {
-                                    workspace.saveSecret(
-                                        botId = botId,
-                                        messageId = message.id,
-                                        threadId = threadId,
-                                        requestKey = secret.requestKey,
-                                        value = value,
-                                        remember = rememberInVault,
-                                        username = if (isLogin) username.trim() else null,
-                                        address = if (isEmail) address.trim() else null,
-                                    )
-                                    value = ""
-                                    localOutcome = "provided"
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: SealTrustError) {
-                                    localError = e.message
-                                } catch (e: HttpError) {
-                                    localError = (e.answer as? JsonObject)?.str("error") ?: "Could not save (${e.status})"
-                                } catch (e: Exception) {
-                                    localError = e.message ?: "Could not save secret"
-                                } finally {
-                                    busy = false
-                                }
+                Button(onClick = { entering = true }, modifier = Modifier.testTag("card.secret.save")) { Text("Enter securely") }
+                TextButton(onClick = { workspace.dismissSecret(botId, message.id, threadId) },
+                    modifier = Modifier.testTag("card.secret.dismiss")) { Text("Not now") }
+                if (entering) {
+                    var identity by remember { mutableStateOf(secret.address.orEmpty()) }
+                    var keep by remember { mutableStateOf(true) }
+                    CredentialDialog(
+                        secret.label.ifBlank { "Credential requested" },
+                        secret.placeholder.ifBlank { if (isEmail || isLogin) "Password" else "Secret value" },
+                        "card.secret", onDismiss = { entering = false }, password = isEmail || isLogin,
+                        validate = {
+                            when {
+                                isEmail && emailError(identity) != null -> emailError(identity)
+                                isLogin && identity.isBlank() -> "Enter a username or email."
+                                it.isBlank() -> "Enter the requested value."
+                                else -> null
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("card.secret.save"),
-                    ) { Text(if (busy) "Saving…" else "Save securely") }
-                    TextButton(
-                        enabled = !busy,
-                        onClick = { localOutcome = "dismissed"; workspace.dismissSecret(botId, message.id, threadId) },
-                        modifier = Modifier.testTag("card.secret.dismiss"),
-                    ) { Text("Not now") }
+                        before = { enabled ->
+                            if (isEmail || isLogin) OutlinedTextField(
+                                identity, { identity = it }, Modifier.fillMaxWidth().semantics {
+                                    contentType = if (isEmail) ContentType.EmailAddress else ContentType.Username
+                                }, enabled = enabled, label = { Text(if (isEmail) "Email address" else "Username or email") },
+                                singleLine = true, keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Text,
+                                    autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                            )
+                            if (!isEmail) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(keep, { keep = it }, enabled = enabled)
+                                Text("Save to Vault for this bot")
+                            }
+                        },
+                    ) { value ->
+                        // The email request omits remember, so its authenticated data must use false.
+                        workspace.saveSecret(botId, message.id, threadId, secret.requestKey, value, !isEmail && keep,
+                            username = if (isLogin) identity.trim() else null, address = if (isEmail) identity.trim() else null)
+                        submitted = true
+                    }
                 }
             }
         }

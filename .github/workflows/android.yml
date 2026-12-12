@@ -19,15 +19,69 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - name: Test
         run: ./gradlew :protocol:test :app:testDebugUnitTest
-      - name: Build optimized arm64 APK
+
+      # Release: R8 full mode, resource shrinking, baseline profile, arm64-v8a only, not debuggable.
+      # Signed with the repository's release key when its secrets are set; never with a committed or generated key.
+      - name: Decode release key
+        id: key
         if: github.event_name == 'workflow_dispatch'
-        run: ./gradlew :app:assembleBenchmark
-      - name: Build debug APK for pull request validation
-        if: github.event_name == 'pull_request'
-        run: ./gradlew :app:assembleDebug
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DUSK_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.DUSK_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.DUSK_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.DUSK_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "DUSK_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No release signing secrets (DUSK_ANDROID_KEYSTORE_BASE64, DUSK_ANDROID_KEYSTORE_PASSWORD, DUSK_ANDROID_KEY_ALIAS, DUSK_ANDROID_KEY_PASSWORD): the release APK is unsigned and must be signed before it installs."
+          fi
+      - name: Build release APK
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DUSK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.DUSK_ANDROID_KEYSTORE_PASSWORD }}
+          DUSK_ANDROID_KEY_ALIAS: ${{ secrets.DUSK_ANDROID_KEY_ALIAS }}
+          DUSK_ANDROID_KEY_PASSWORD: ${{ secrets.DUSK_ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease
+      - name: Check release APK
+        id: apk
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then
+            apk=app/build/outputs/apk/release/app-release.apk
+            "$tools/apksigner" verify --print-certs "$apk" | grep -v -i "sha-1"
+            name=duskbot-native-release-arm64-v8a
+          else
+            apk=app/build/outputs/apk/release/app-release-unsigned.apk
+            name=duskbot-native-release-arm64-v8a-UNSIGNED
+          fi
+          if "$tools/aapt2" dump badging "$apk" | grep -q "application-debuggable"; then echo "::error::release APK is debuggable"; exit 1; fi
+          abis=$(unzip -l "$apk" | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+          if [ "$abis" != "arm64-v8a " ]; then echo "::error::release APK holds native code for: $abis"; exit 1; fi
+          unzip -l "$apk" | grep -q 'assets/dexopt/baseline.prof' || { echo "::error::no baseline profile"; exit 1; }
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $name"
+            echo "- \`$(basename "$apk")\`, $(stat -c %s "$apk") bytes, native code: $abis"
+            echo "- $("$tools/aapt2" dump badging "$apk" | head -1)"
+            if [ "${{ steps.key.outputs.signed }}" = true ]; then echo "- Signed with the repository's release key."
+            else echo "- **Unsigned**: no release signing secrets are set, so this APK will not install until it is signed (apksigner sign --ks <keystore> <apk>)."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
-          name: duskbot-native-optimized-arm64
-          path: app/build/outputs/apk/benchmark/app-benchmark.apk
+          name: ${{ steps.apk.outputs.name }}
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
+      - name: Remove release key
+        if: always() && steps.key.outputs.signed == 'true'
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Build debug APK for pull request validation
+        if: github.event_name == 'pull_request'
+        run: ./gradlew :app:assembleDebug

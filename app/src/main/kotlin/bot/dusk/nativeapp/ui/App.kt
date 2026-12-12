@@ -1,16 +1,30 @@
 package bot.dusk.nativeapp.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import bot.dusk.nativeapp.ui.theme.Backdrop
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.LocalDusk
 import androidx.compose.animation.SharedTransitionLayout
 import bot.dusk.nativeapp.ui.common.LocalScreenScope
 import bot.dusk.nativeapp.ui.common.LocalSharedScope
 import bot.dusk.nativeapp.ui.common.ScreenMotion
-import bot.dusk.nativeapp.ui.common.chatToHome
+import bot.dusk.nativeapp.ui.common.LocalRowAnchors
+import bot.dusk.nativeapp.ui.common.RowAnchors
+import bot.dusk.nativeapp.ui.common.backLayer
+import bot.dusk.nativeapp.ui.common.backProgress
+import bot.dusk.nativeapp.ui.common.chatBoundsKey
+import bot.dusk.nativeapp.ui.common.containerBackLayer
+import bot.dusk.nativeapp.ui.common.previousLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.background
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import bot.dusk.nativeapp.ui.common.homeToChat
 import bot.dusk.nativeapp.ui.computer.BrowserScreen
 import bot.dusk.nativeapp.ui.computer.DesktopViewerScreen
@@ -34,6 +48,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import bot.dusk.nativeapp.ui.common.LocalDetailMotion
+import bot.dusk.nativeapp.ui.common.DetailMotion
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -198,8 +218,8 @@ private fun Warmup(model: AppModel) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     LaunchedEffect(workspace) {
         val ws = workspace ?: return@LaunchedEffect
-        // The first pass runs as soon as the kept chats are shown (a quick tap after launch should find them warm);
-        // later passes wait for the state to settle, and a newer state cancels an older pass.
+        // Let the first frame through before competing with startup for CPU.
+        androidx.compose.runtime.withFrameNanos { }
         var warmed = false
         ws.state.filter { it.loaded }.collectLatest { s ->
             if (warmed) kotlinx.coroutines.delay(120)
@@ -224,6 +244,24 @@ private fun Errors(model: AppModel, snackbar: SnackbarHostState) {
 private fun OpenLinks(model: AppModel, nav: NavHostController) {
     val pair by model.pair.collectAsStateWithLifecycle()
     val places by model.places.collectAsStateWithLifecycle()
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    var attempted by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(workspace) {
+        val ws = workspace ?: return@LaunchedEffect
+        if (attempted) return@LaunchedEffect
+        attempted = true
+        if (!model.settings.phase3.first().restoreLastChat) return@LaunchedEffect
+        val target = model.settings.lastChat(ws.saved.place.id) ?: return@LaunchedEffect
+        val home = nav.currentBackStackEntry ?: return@LaunchedEffect
+        if (home.destination.route != Routes.HOME) return@LaunchedEffect
+        val snapshot = ws.state.first { it.loaded }
+        if (nav.currentBackStackEntry != home || model.shared.value != null || model.open.replayCache.isNotEmpty()) return@LaunchedEffect
+        val id = target.substringAfter(':')
+        when {
+            target.startsWith("bot:") && snapshot.bots.any { it.id == id && !it.hidden } -> nav.navigate(Routes.chat(id))
+            target.startsWith("room:") && snapshot.rooms.any { it.id == id } -> nav.navigate(Routes.room(id))
+        }
+    }
     LaunchedEffect(Unit) {
         model.open.collect { target ->
             if (places?.places.isNullOrEmpty()) return@collect
@@ -263,19 +301,84 @@ private class ScreenNav(private val nav: NavHostController, private val entry: N
 @Composable
 private fun Graph(root: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val still = appearance.reducedMotion
+    val anchors = remember { RowAnchors() }
+    data class Pop(val from: String, val to: String, val rowKey: String?)
+    var pop by remember { mutableStateOf<Pop?>(null) }
+    fun closing(from: NavBackStackEntry, to: NavBackStackEntry): Pop {
+        val key = if (to.destination.route != Routes.HOME) null else when (from.destination.route) {
+            Routes.CHAT -> from.arguments?.getString("botId")?.let { chatBoundsKey(it, null) }
+            Routes.ROOM -> from.arguments?.getString("roomId")?.let { chatBoundsKey(null, it) }
+            else -> null
+        }
+        return Pop(from.id, to.id, key)
+    }
+
     fun NavGraphBuilder.screen(
         route: String,
         arguments: List<NamedNavArgument> = emptyList(),
         content: @Composable AnimatedContentScope.(ScreenNav, NavBackStackEntry) -> Unit,
-    ) = composable(route, arguments) { entry -> content(remember(entry) { ScreenNav(root, entry) }, entry) }
+    ) = composable(route, arguments) { entry ->
+        val pair = if (transition.currentState != transition.targetState) pop else null
+        val outgoing = pair?.from == entry.id
+        val incoming = pair?.to == entry.id
+        val shared = LocalSharedScope.current
+        // An interrupted shared opening already owns both surfaces. Let it reverse alone.
+        val reversing = remember(pair) { pair?.rowKey != null && shared?.isTransitionActive == true }
+        val animateBack = (outgoing || incoming) && !reversing && !LocalDusk.current.reducedMotion
+        val layer = if (animateBack) {
+            val progress = backProgress(outgoing)
+            val key = pair?.rowKey
+            when {
+                incoming -> Modifier.previousLayer(progress)
+                key != null -> Modifier.containerBackLayer(progress, anchors, key)
+                else -> Modifier.backLayer(progress)
+            }
+        } else Modifier
+        // Measure below previousLayer so Home's parallax never enters the target.
+        val measureRows = animateBack && incoming && pair?.rowKey != null
+        val page = Modifier.fillMaxSize().then(layer)
+        val measured = if (measureRows) {
+            DisposableEffect(anchors) { onDispose { anchors.home = null } }
+            page.onGloballyPositioned { anchors.home = it }
+        } else page
+        val chat = ScreenMotion.isChat(route)
+        // Keep the opening match and its transparent parent together until both animations settle.
+        var openingChat by remember(entry) {
+            mutableStateOf(chat && !incoming && transition.currentState == EnterExitState.PreEnter)
+        }
+        if (openingChat && transition.currentState == EnterExitState.Visible && shared?.isTransitionActive != true) {
+            SideEffect { openingChat = false }
+        }
+        Box(if (openingChat) measured else measured.background(MaterialTheme.colorScheme.background)) {
+            CompositionLocalProvider(
+                LocalDetailMotion provides remember(entry) { DetailMotion() },
+                LocalRowAnchors provides if (measureRows) anchors else null,
+                LocalSharedScope provides if (!reversing && (incoming || (chat && !openingChat))) null else shared,
+            ) {
+                content(this@composable, remember(entry) { ScreenNav(root, entry) }, entry)
+            }
+        }
+    }
     SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedScope provides this) {
     NavHost(
         root, startDestination = start,
-        enterTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still) },
-        exitTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still) },
-        popEnterTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.homePopEnter(still) else ScreenMotion.popEnter(still) },
-        popExitTransition = { if (chatToHome(Routes.HOME)) ScreenMotion.chatPopExit(still) else ScreenMotion.popExit(still) },
+        enterTransition = {
+            pop = null
+            if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still)
+        },
+        exitTransition = {
+            pop = null
+            if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still)
+        },
+        popEnterTransition = {
+            pop = closing(initialState, targetState)
+            EnterTransition.None
+        },
+        popExitTransition = {
+            pop = closing(initialState, targetState)
+            ExitTransition.None
+        },
     ) {
         screen(Routes.PAIR) { nav, _ -> PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
         screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }

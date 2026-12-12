@@ -1,5 +1,10 @@
 package bot.dusk.nativeapp.ui.settings
 
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
+import bot.dusk.nativeapp.data.emailError
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -29,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
@@ -140,10 +144,54 @@ private fun SignedIn(model: AppModel, account: AccountState) {
 private fun SignIn(model: AppModel, account: AccountState) {
     val uri = LocalUriHandler.current
     var email by rememberSaveable { mutableStateOf("") }
-    var code by rememberSaveable { mutableStateOf("") }
-    var phoneCode by rememberSaveable { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var phoneCode by remember { mutableStateOf("") }
     var usePhoneCode by rememberSaveable { mutableStateOf(false) }
+    var entering by rememberSaveable { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
     val step = account.step
+    val busy = step is SignInStep.Working
+    val verifying = step is SignInStep.Code
+    if (entering || verifying) {
+        val close = { entering = false; code = ""; problem = null; model.dismissSignIn() }
+        GlassDialog(if (verifying) "Verify email" else "Sign in by email", onDismiss = close,
+            dismissible = !busy, scrollBody = true,
+            confirm = DialogAction(when {
+                busy -> "Working…"
+                verifying -> "Sign in"
+                else -> "Send code"
+            }, if (verifying) "account.verify" else "account.sendCode", enabled = !busy) {
+                if (verifying) {
+                    if (code.length == 8) model.signInCode(code) else problem = "Enter all eight digits."
+                } else {
+                    problem = emailError(email)
+                    if (problem == null) model.signInEmail(email)
+                }
+            },
+            dismiss = DialogAction("Cancel", enabled = !busy, onClick = close),
+        ) {
+            when (step) {
+                SignInStep.Working -> LoadingIndicator()
+                is SignInStep.Code -> {
+                    Text("Enter the 8-digit code sent to ${step.attempt.email}.")
+                    OutlinedTextField(code, { code = it.filter(Char::isDigit).take(8); problem = null },
+                        Modifier.fillMaxWidth().testTag("account.code").semantics { contentType = ContentType.SmsOtpCode },
+                        label = { Text("Code") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done))
+                    if (step.triesLeft < 5) Text("Incorrect code. ${step.triesLeft} tries left.", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { code = ""; problem = null; model.dismissSignIn() }) { Text("Use another email") }
+                }
+                else -> {
+                    OutlinedTextField(email, { email = it.trim().take(254); problem = null },
+                        Modifier.fillMaxWidth().testTag("account.email").semantics { contentType = ContentType.EmailAddress },
+                        label = { Text("Email") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done))
+                    if (step is SignInStep.Failed) Text(step.message, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
     Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(8.dp))
         Text("Sign in to dusk", style = MaterialTheme.typography.headlineSmall)
@@ -151,7 +199,7 @@ private fun SignIn(model: AppModel, account: AccountState) {
             "Your account puts your photo here and lets this phone wake your dusk cloud from the account, whichever network it is on.",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (step is SignInStep.Failed) {
+        if (!entering && step is SignInStep.Failed) {
             Text(step.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("account.error"))
         }
         when {
@@ -160,26 +208,15 @@ private fun SignIn(model: AppModel, account: AccountState) {
                 Text("Finish signing in in the browser. dusk bot opens again by itself.", style = MaterialTheme.typography.bodyLarge)
                 TextButton(onClick = model::dismissSignIn) { Text("Cancel") }
             }
-            step is SignInStep.Code -> {
-                Text("We sent an 8-digit code to ${step.attempt.email}.", style = MaterialTheme.typography.bodyLarge)
-                OutlinedTextField(
-                    code, { code = it.filter(Char::isDigit).take(8) }, Modifier.fillMaxWidth().testTag("account.code"),
-                    label = { Text("Code") }, singleLine = true, shape = RoundedCornerShape(18.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-                    supportingText = if (step.triesLeft < 5) ({ Text("That code isn't right. ${step.triesLeft} tries left.") }) else null,
-                    isError = step.triesLeft < 5,
-                )
-                Button(onClick = { model.signInCode(code) }, enabled = code.length == 8, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("account.verify")) { Text("Sign in") }
-                TextButton(onClick = { code = ""; model.dismissSignIn() }) { Text("Use another email") }
-            }
+            step is SignInStep.Code -> Unit
             usePhoneCode -> {
                 Text("On your computer, open dusk bot's Settings and choose to sign in a phone. Type the code it shows.", style = MaterialTheme.typography.bodyLarge)
                 OutlinedTextField(
                     phoneCode, { phoneCode = it.filter(Char::isLetter).uppercase().take(8) }, Modifier.fillMaxWidth().testTag("account.phoneCode"),
-                    label = { Text("Code from your computer") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                    label = { Text("Code from your computer") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(18.dp),
                 )
                 Button(onClick = { model.signInPhoneCode(phoneCode) }, enabled = phoneCode.length == 8, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Sign in") }
-                TextButton(onClick = { usePhoneCode = false; model.dismissSignIn() }) { Text("Sign in another way") }
+                TextButton(onClick = { phoneCode = ""; usePhoneCode = false; model.dismissSignIn() }) { Text("Sign in another way") }
             }
             else -> {
                 if ("google" in account.providers) {
@@ -188,13 +225,9 @@ private fun SignIn(model: AppModel, account: AccountState) {
                         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("account.google"),
                     ) { Text("Continue with Google") }
                 }
-                OutlinedTextField(
-                    email, { email = it.trim().take(254) }, Modifier.fillMaxWidth().testTag("account.email"),
-                    label = { Text("Email") }, singleLine = true, shape = RoundedCornerShape(18.dp),
-                    leadingIcon = { Icon(Icons.Rounded.Mail, null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
-                )
-                Button(onClick = { model.signInEmail(email) }, enabled = '@' in email, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("account.sendCode")) { Text("Email me a code") }
+                Button(onClick = { entering = true; model.dismissSignIn() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Sign in by email")
+                }
                 SettingRow("Use a code from your computer", "When dusk bot on your computer is signed in", Icons.Rounded.Computer, onClick = { usePhoneCode = true; model.dismissSignIn() })
             }
         }

@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp
 
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasClickAction
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -60,6 +62,12 @@ class JourneyTest {
 
     private fun has(tag: String) = rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
     private fun await(tag: String, timeout: Long = 30_000) = rule.waitUntil(timeout) { has(tag) }
+    private fun openSetting(title: String) {
+        val row = hasText(title) and hasClickAction()
+        tag("settings.list").performScrollToNode(row)
+        rule.onNode(row).performClick()
+    }
+
     private fun tag(tag: String): SemanticsNodeInteraction = rule.onAllNodesWithTag(tag).onFirst()
 
     private fun openBot(name: String) {
@@ -88,7 +96,7 @@ class JourneyTest {
     private fun usePreset(preset: String, home: String = preset, chat: String = preset) {
         tag("home.settings").performClick()
         await("settings")
-        rule.onNode(hasText("Appearance")).performClick()
+        openSetting("Appearance")
         await("appearance")
         tag("theme.$preset").performScrollTo().performClick()
         tag("homestyle.$home").performScrollTo().performClick()
@@ -100,7 +108,7 @@ class JourneyTest {
     private fun useMode(mode: String) {
         tag("home.settings").performClick()
         await("settings")
-        rule.onNode(hasText("Appearance")).performClick()
+        openSetting("Appearance")
         await("appearance")
         tag("mode.$mode").performScrollTo().performClick()
         rule.waitForIdle()
@@ -562,7 +570,7 @@ class JourneyTest {
         tag("home.settings").performClick()
         await("settings")
         saveShot("05-settings")
-        rule.onNode(hasText("Workspaces")).performClick()
+        openSetting("Workspaces")
         await("places")
         await("places.wakeOnOpen")
         rule.onAllNodes(hasText("Forget")).onFirst().performClick()
@@ -575,11 +583,14 @@ class JourneyTest {
         rule.onNode(hasText("InstaBox wake")).performClick()
         await("instabox")
         await("instabox.keysPage")
+        tag("instabox.enter").performScrollTo().performClick()
         tag("instabox.key").performTextInput("not-a-key")
         tag("instabox.continue").performClick()
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("That isn't an InstaBox API key. It starts with ibk_.")).fetchSemanticsNodes().isNotEmpty() }
         Espresso.closeSoftKeyboard()
         saveShot("47-instabox-setup")
+        back()
+        rule.waitUntil(10_000) { !has("instabox.key") }
         back()
         await("places")
         rule.onNode(hasText("Connection log")).performClick()
@@ -590,7 +601,7 @@ class JourneyTest {
         await("places")
         back()
         await("settings")
-        rule.onNode(hasText("Providers")).performClick()
+        openSetting("Providers")
         await("providers")
         await("provider.claude")
         saveShot("50-providers")
@@ -606,7 +617,7 @@ class JourneyTest {
         await("providers")
         back()
         await("settings")
-        rule.onNode(hasText("Appearance")).performClick()
+        openSetting("Appearance")
         await("appearance")
         saveShot("06-appearance")
         back(); back()

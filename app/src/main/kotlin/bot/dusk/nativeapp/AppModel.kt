@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp
 
+import bot.dusk.nativeapp.ui.chat.ComposerState
+import bot.dusk.nativeapp.data.draftKey
 import bot.dusk.nativeapp.protocol.registerPush
 import android.app.Application
 import android.net.ConnectivityManager
@@ -63,12 +65,21 @@ sealed interface PairState {
     data class Failed(val failure: PairFailure) : PairState
 }
 
+data class SharedDraft(val text: String, val files: List<android.net.Uri>)
+
 data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppModel(application: Application) : AndroidViewModel(application) {
     private val vault = Vault(application)
     val settings = Settings(application)
+    private val drafts = mutableMapOf<String, ComposerState>()
+
+    internal fun composer(place: String, bot: String?, room: String?, thread: String): ComposerState {
+        val key = draftKey(place, bot, room, thread)
+        return drafts.getOrPut(key) { ComposerState() }
+    }
+
 
     val appearance: StateFlow<Appearance?> = settings.appearance.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -102,11 +113,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val _open = MutableSharedFlow<OpenTarget>(replay = 1, extraBufferCapacity = 4)
     val open = _open.asSharedFlow()
 
-    private val _shared = MutableStateFlow<String?>(null)
-    val shared: StateFlow<String?> = _shared
+    private val _shared = MutableStateFlow<SharedDraft?>(null)
+    val shared: StateFlow<SharedDraft?> = _shared
 
-    fun share(text: String) { _shared.value = text.take(20_000) }
-    fun takeShared(): String? = _shared.value.also { _shared.value = null }
+    fun share(draft: SharedDraft) { _shared.value = draft.copy(text = draft.text.take(20_000)) }
+    fun takeShared(draft: SharedDraft? = _shared.value) = _shared.compareAndSet(draft, null)
     fun opened() { _open.resetReplayCache() }
 
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
@@ -252,9 +263,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val voiceCall: StateFlow<bot.dusk.nativeapp.data.VoiceCallConfig?> =
         _vault.map { it?.voiceCall }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, null)
 
-    fun saveVoiceCall(config: bot.dusk.nativeapp.data.VoiceCallConfig?) {
-        viewModelScope.launch { save { it.copy(voiceCall = config) } }
-    }
+    suspend fun saveVoiceCall(config: bot.dusk.nativeapp.data.VoiceCallConfig?): Boolean =
+        save { it.copy(voiceCall = config) } != null
 
     private val _problems = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** One-line problems the app says once, in a snackbar. */
@@ -285,9 +295,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Links an InstaBox machine to a workspace on this phone, or unlinks it with null; the key stays in the sealed vault. */
-    fun linkInstaBox(placeId: String, link: InstaBoxLink?) {
+    suspend fun linkInstaBox(placeId: String, link: InstaBoxLink?): Boolean {
+        val saved = save { v -> v.copy(places = v.places.map { if (it.place.id == placeId) it.copy(instabox = link) else it }) }
+        if (saved?.places?.none { it.place.id == placeId } != false) return false
         _workspace.value?.takeIf { it.saved.place.id == placeId }?.relink(link)
-        viewModelScope.launch { save { v -> v.copy(places = v.places.map { if (it.place.id == placeId) it.copy(instabox = link) else it }) } }
+        return true
     }
 
     fun switchTo(placeId: String) {
@@ -396,6 +408,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Forgets a place on this phone, telling the workspace first when it can still be reached. */
     fun forget(placeId: String) {
+        drafts.keys.removeAll { it.startsWith("${placeId.length}:$placeId|") }
         viewModelScope.launch {
             val current = _workspace.value
             if (current?.saved?.place?.id == placeId) {

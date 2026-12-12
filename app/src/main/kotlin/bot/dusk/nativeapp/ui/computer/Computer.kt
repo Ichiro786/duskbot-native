@@ -6,13 +6,18 @@ import bot.dusk.nativeapp.ui.theme.tint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.viewModelScope
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import bot.dusk.nativeapp.ui.theme.LocalDusk
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -99,9 +104,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -189,6 +196,7 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
     val bot = state.bots.firstOrNull { it.id == botId }
     val scope = rememberCoroutineScope()
     val session = remember(ws, botId, startUrl) { BrowserSession(scope, ws, botId, threadId, startUrl) }
+    val still = LocalDusk.current.reducedMotion
     val view by session.view.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
@@ -200,12 +208,12 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> session.start()
-                Lifecycle.Event.ON_STOP -> session.stop()
+                Lifecycle.Event.ON_STOP -> session.stop(model.viewModelScope)
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); session.stop() }
+        onDispose { lifecycle.removeObserver(observer); session.stop(model.viewModelScope) }
     }
     LaunchedEffect(session) { session.notices.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(session) {
@@ -214,12 +222,13 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
             snackbar.showSnackbar("Copied from the page")
         }
     }
-    fun leave() { session.stop(); onBack() }
-    BackHandler(onBack = ::leave)
 
     var typing by remember { mutableStateOf(false) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var landscape by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = typing || fullscreen) {
+        if (typing) typing = false else fullscreen = false
+    }
     Immersive(fullscreen)
     Landscape(landscape)
     val busy = bot != null && (bot.busy || bot.threadId in state.working)
@@ -239,15 +248,15 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
             StatusCover(view, name, retry = { session.start() }, Modifier.align(Alignment.Center), install = { session.installBrowser() })
             AnimatedVisibility(
                 !fullscreen, Modifier.align(Alignment.TopCenter).onSizeChanged { topPx = it.height },
-                enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
+                enter = if (still) EnterTransition.None else slideInVertically { -it } + fadeIn(), exit = if (still) ExitTransition.None else slideOutVertically { -it } + fadeOut(),
             ) {
-                TopBar(name, view, session, onBack = ::leave, fullscreen = { fullscreen = true }, landscape = landscape, rotate = { landscape = !landscape })
+                TopBar(name, view, session, onBack = onBack, fullscreen = { fullscreen = true }, landscape = landscape, rotate = { landscape = !landscape })
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomPx = it.height }
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
-                AnimatedVisibility(!fullscreen, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                AnimatedVisibility(!fullscreen, enter = if (still) EnterTransition.None else slideInVertically { it } + fadeIn(), exit = if (still) ExitTransition.None else slideOutVertically { it } + fadeOut()) {
                     ControlBar(
                         view, busy,
                         paste = {
@@ -264,11 +273,11 @@ fun BrowserScreen(model: AppModel, botId: String, threadId: String?, onBack: () 
                         stop = { bot?.let { b -> haptic(Haptic.REJECT); ws.act { it.interrupt(b.id, null, b.threadId) } } },
                     )
                 }
-                AnimatedVisibility(typing && view.controller == Controller.You, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                AnimatedVisibility(typing && view.controller == Controller.You, enter = if (still) EnterTransition.None else slideInVertically { it } + fadeIn(), exit = if (still) ExitTransition.None else slideOutVertically { it } + fadeOut()) {
                     KeyLine(session, onClose = { typing = false })
                 }
             }
-            AnimatedVisibility(fullscreen, Modifier.align(Alignment.TopEnd), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(fullscreen, Modifier.align(Alignment.TopEnd), enter = if (still) EnterTransition.None else fadeIn(), exit = if (still) ExitTransition.None else fadeOut()) {
                 Row(Modifier.statusBarsPadding().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (view.controller == Controller.You) FloatingIcon(Icons.Rounded.Keyboard, "Type on the page", { typing = !typing }, Modifier.testTag("browser.fullscreen.keyboard"))
                     FloatingIcon(Icons.Rounded.FullscreenExit, "Leave full screen", { fullscreen = false }, Modifier.testTag("browser.fullscreen.exit"))
@@ -327,6 +336,7 @@ private fun TopBar(name: String, view: LiveView, session: BrowserSession, onBack
     val url = view.address
     val host = hostOf(url)
     var editing by remember { mutableStateOf(false) }
+    BackHandler(enabled = editing) { editing = false }
     val menus = LocalMenus.current
     var menuAt by remember { mutableStateOf(Rect.Zero) }
     val ink = MaterialTheme.colorScheme.onSurface
@@ -358,7 +368,7 @@ private fun TopBar(name: String, view: LiveView, session: BrowserSession, onBack
                         modifier = Modifier.testTag("browser.title"),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val live = view.status == LiveStatus.Live && view.frame != null
+                        val live = view.status == LiveStatus.Live && view.hasFrame
                         val dot = when {
                             !live -> ink.copy(alpha = 0.35f)
                             view.controller == Controller.You -> Color(0xFF34C759)
@@ -387,7 +397,7 @@ private fun TopBar(name: String, view: LiveView, session: BrowserSession, onBack
 
 private fun statusText(view: LiveView, name: String, host: String?): String = when {
     view.status != LiveStatus.Live -> statusLine(view.status)
-    view.frame == null -> "Loading the page…"
+    !view.hasFrame -> "Loading the page…"
     view.controller == Controller.You -> listOfNotNull("You're in control", host).joinToString(" · ")
     view.controller == Controller.Agent -> listOfNotNull("$name is driving", host).joinToString(" · ")
     view.controller == Controller.AnotherViewer -> "Someone else is in control"
@@ -452,15 +462,23 @@ private fun statusLine(status: LiveStatus) = when (status) {
     is LiveStatus.NeedsBrowser -> if (status.installing) "Installing the browser…" else "No browser yet"
 }
 
+internal fun pastSlop(down: Offset, current: Offset, slop: Float): Offset {
+    val displacement = current - down
+    val distance = displacement.getDistance()
+    return if (distance <= slop) Offset.Zero else displacement * ((distance - slop) / distance)
+}
+
 /**
  * The page, fitted and zoomable; touches map back to page pixels before they leave the phone. Without control, touches
  * only move the view, and a tap says how to take control.
  */
 @Composable
 private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Unit, modifier: Modifier) {
-    val frame = view.frame
+    var zoomPercent by remember { mutableIntStateOf(100) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    var tap by remember { mutableStateOf<Offset?>(null) }
+    var clearTap by remember { mutableStateOf<Job?>(null) }
     var fling by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val drives by rememberUpdatedState(view.controller == Controller.You && view.status == LiveStatus.Live)
@@ -502,65 +520,78 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
         }
         Box(
             Modifier.fillMaxSize()
-                .pointerInput(view.page, boxW, boxH) {
+                .pointerInput(session, view.page, boxW, boxH) {
                     var lastTapAt = 0L
                     var lastTap = Offset.Zero
                     val slop = viewConfiguration.touchSlop
                     val hold = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown()
                         fling?.cancel()
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        var moved = 0f
                         var scrolling = false
                         var pinched = false
                         var holding = false
                         var last = down.position
-                        while (true) {
-                            val event = if (!scrolling && !pinched && !holding && drives) {
-                                withTimeoutOrNull(hold) { awaitPointerEvent() }
-                            } else awaitPointerEvent()
-                            if (event == null) {
-                                holding = true
-                                haptic(Haptic.LONG)
-                                val at = toPage(last)
-                                session.inputs(listOf(BrowserInput.mouse("mouseMoved", at.x, at.y), BrowserInput.mouse("mousePressed", at.x, at.y)))
-                                continue
+                        try {
+                            while (true) {
+                                val event = if (!scrolling && !pinched && !holding && drives) {
+                                    withTimeoutOrNull(hold) { awaitPointerEvent() }
+                                } else awaitPointerEvent()
+                                if (event == null) {
+                                    haptic(Haptic.LONG)
+                                    val at = toPage(last)
+                                    holding = session.inputs(listOf(BrowserInput.mouse("mouseMoved", at.x, at.y), BrowserInput.mouse("mousePressed", at.x, at.y)))
+                                    if (!holding) return@awaitEachGesture
+                                    continue
+                                }
+                                val pressed = event.changes.filter { it.pressed }
+                                if (event.changes.any { it.isConsumed }) return@awaitEachGesture
+                                if (pressed.isEmpty()) {
+                                    val up = event.changes.singleOrNull { it.id == down.id && it.changedToUp() }
+                                    if (!pinched && up == null) return@awaitEachGesture
+                                    if (up != null) {
+                                        last = up.position
+                                        if (!scrolling && !holding && pastSlop(down.position, last, slop) != Offset.Zero) return@awaitEachGesture
+                                    }
+                                    break
+                                }
+                                if (pressed.size > 1 && !holding) {
+                                    pinched = true
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val nextZoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
+                                    val anchored = centroid - center - (centroid - center - pan) * (nextZoom / zoom)
+                                    pan = bounded(anchored + event.calculatePan(), nextZoom)
+                                    zoom = nextZoom
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+                                val change = pressed.first()
+                                val delta = if (scrolling) change.positionChange() else pastSlop(down.position, change.position, slop)
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                if (holding) {
+                                    val at = toPage(change.position)
+                                    session.input(BrowserInput.drag(at.x, at.y))
+                                    change.consume()
+                                } else if (!pinched && (scrolling || delta != Offset.Zero)) {
+                                    scrolling = true
+                                    drag(change.position, delta)
+                                    change.consume()
+                                }
+                                last = change.position
                             }
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
-                            if (pressed.size > 1 && !holding) {
-                                pinched = true
-                                val centroid = event.calculateCentroid(useCurrent = true)
-                                val nextZoom = (zoom * event.calculateZoom()).coerceIn(1f, 5f)
-                                val anchored = centroid - center - (centroid - center - pan) * (nextZoom / zoom)
-                                pan = bounded(anchored + event.calculatePan(), nextZoom)
-                                zoom = nextZoom
-                                event.changes.forEach { it.consume() }
-                                continue
-                            }
-                            val change = pressed.first()
-                            val delta = change.positionChange()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            moved += hypot(delta.x, delta.y)
+                        } finally {
                             if (holding) {
-                                val at = toPage(change.position)
-                                session.input(BrowserInput.drag(at.x, at.y))
-                                change.consume()
-                            } else if (!pinched && (scrolling || moved > slop)) {
-                                scrolling = true
-                                drag(change.position, delta)
-                                change.consume()
-                            }
-                            last = change.position
-                        }
-                        when {
-                            holding -> {
                                 val at = toPage(last)
                                 session.input(BrowserInput.mouse("mouseReleased", at.x, at.y))
+                            } else if (pinched) {
+                                if (zoom < 1.04f) { zoom = 1f; pan = Offset.Zero }
+                                zoomPercent = (zoom * 100).roundToInt()
                             }
-                            pinched -> if (zoom < 1.04f) { zoom = 1f; pan = Offset.Zero }
+                        }
+                        when {
+                            holding || pinched -> Unit
                             scrolling -> if (drives) {
                                 val velocity = tracker.calculateVelocity()
                                 var vx = velocity.x
@@ -587,27 +618,35 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
                                         BrowserInput.mouse("mouseMoved", at.x, at.y),
                                         BrowserInput.mouse("mousePressed", at.x, at.y, clicks),
                                         BrowserInput.mouse("mouseReleased", at.x, at.y, clicks),
-                                    ))) haptic(Haptic.TAP)
-                                lastTapAt = if (double) 0L else now
-                                lastTap = last
+                                    ))) {
+                                    haptic(Haptic.TAP)
+                                    tap = last
+                                    clearTap?.cancel()
+                                    clearTap = scope.launch { kotlinx.coroutines.delay(220); tap = null }
+                                    lastTapAt = if (double) 0L else now
+                                    lastTap = last
+                                }
                             }
                         }
                     }
                 }
                 .testTag("browser.screen"),
         ) {
-            if (frame != null) Image(
-                frame, "The page in the bot's browser", contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
-                    alpha = if (live) 1f else 0.4f
-                },
-            )
+            BrowserFrame(session, Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
+                alpha = if (live) 1f else 0.4f
+            })
+            tap?.let { point ->
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(Color.Black.copy(alpha = 0.6f), 14.dp.toPx(), point, style = Stroke(4.dp.toPx()))
+                    drawCircle(Color.White, 14.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+                }
+            }
         }
-        if (zoom > 1f) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
+        if (zoomPercent > 100) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             Text(
-                "${(zoom * 100).roundToInt()}% · tap to fit", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.glass(CircleShape).clickable(role = Role.Button) { zoom = 1f; pan = Offset.Zero }
+                "$zoomPercent% · tap to fit", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.glass(CircleShape).clickable(role = Role.Button) { zoom = 1f; pan = Offset.Zero; zoomPercent = 100 }
                     .padding(horizontal = 16.dp, vertical = 8.dp).testTag("browser.zoom"),
             )
         }
@@ -615,17 +654,24 @@ private fun Screen(view: LiveView, session: BrowserSession, haptic: (Int) -> Uni
 }
 
 @Composable
+private fun BrowserFrame(session: BrowserSession, modifier: Modifier) {
+    val frame by session.frame.collectAsStateWithLifecycle()
+    frame?.let { Image(it, "The page in the bot's browser", modifier, contentScale = ContentScale.Fit) }
+}
+
+@Composable
 private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifier: Modifier, install: () -> Unit = {}) {
     val status = view.status
-    val shown = view.frame == null || status !is LiveStatus.Live && status !is LiveStatus.Connecting && status !is LiveStatus.Starting
-    AnimatedVisibility(shown, modifier, enter = fadeIn(), exit = fadeOut()) {
+    val still = LocalDusk.current.reducedMotion
+    val shown = !view.hasFrame || status !is LiveStatus.Live && status !is LiveStatus.Connecting && status !is LiveStatus.Starting
+    AnimatedVisibility(shown, modifier, enter = if (still) EnterTransition.None else fadeIn(), exit = if (still) ExitTransition.None else fadeOut()) {
         Column(
             Modifier.padding(24.dp).glass(RoundedCornerShape(28.dp)).padding(horizontal = 28.dp, vertical = 24.dp).testTag("browser.cover"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val ink = MaterialTheme.colorScheme.onSurface
-            AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "status") { current ->
+            val statusContent: @Composable (LiveStatus) -> Unit = { current ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     when (current) {
                         LiveStatus.Connecting, LiveStatus.Starting, LiveStatus.Live, is LiveStatus.Retrying -> CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
@@ -656,6 +702,8 @@ private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifie
                     }
                 }
             }
+            if (still) statusContent(status)
+            else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "status") { statusContent(it) }
         }
     }
 }
@@ -775,7 +823,7 @@ private fun Pill(label: String, enabled: Boolean, strong: Boolean, onClick: () -
 
 /** For a bot whose computer has its own screen (a VM, or a Cloud's own desktop): what it is, and its browser when it has one. */
 @Composable
-fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit, watchDesktop: () -> Unit = {}) {
+fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit, watchDesktop: () -> Unit) {
     GlassSheet(onDismiss, tag = "computer.sheet") { sheet ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

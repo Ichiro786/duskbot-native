@@ -6,6 +6,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -100,13 +103,19 @@ private val Still = MotionSpecs(true)
 val motion: MotionSpecs
     @Composable @ReadOnlyComposable get() = if (LocalDusk.current.reducedMotion) Still else Moving
 
-/**
- * How far the screen has receded behind a hold menu: 0 at rest, 1 fully back. A hold menu writes it as it opens and
- * closes; the screen's content reads it in the draw phase only ([recede]), so the scale-back never recomposes the list.
- */
+/** Share the active menu's animation with the layer behind it without copying every frame. */
 @androidx.compose.runtime.Stable
 class Backdrop {
-    var depth by androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var progress by mutableStateOf<State<Float>?>(null)
+    val depth get() = progress?.value ?: 0f
+
+    @Composable
+    fun Follow(animation: State<Float>) {
+        DisposableEffect(this, animation) {
+            progress = animation
+            onDispose { if (progress === animation) progress = null }
+        }
+    }
 }
 
 val LocalBackdrop = androidx.compose.runtime.staticCompositionLocalOf { Backdrop() }

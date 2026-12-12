@@ -2,9 +2,9 @@ package bot.dusk.nativeapp.ui.home
 
 import bot.dusk.nativeapp.ui.theme.tint
 import bot.dusk.nativeapp.ui.common.chatBounds
+import bot.dusk.nativeapp.ui.common.rowAnchor
 import bot.dusk.nativeapp.ui.common.chatBoundsKey
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -55,7 +55,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import bot.dusk.nativeapp.ui.common.pressScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -162,9 +162,11 @@ fun LazyListScope.tonalHome(
         item(key = "pinned") {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("home.pinned")) {
                 items(pinned, key = { it.key }) { entry ->
-                    when (entry) {
-                        is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
-                        is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
+                    Box(homeItem()) {
+                        when (entry) {
+                            is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
+                            is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
+                        }
                     }
                 }
             }
@@ -270,17 +272,16 @@ private fun PinnedRoomCookie(room: Room, state: WorkspaceState, onClick: () -> U
 }
 
 @Composable
+private fun segmentColor() = if (LocalDusk.current.dark) MaterialTheme.colorScheme.surfaceContainerHigh
+    else MaterialTheme.colorScheme.surfaceContainerLowest
+
+@Composable
 private fun Segment(top: Boolean, bottom: Boolean, modifier: Modifier = Modifier, picked: Boolean = false, content: @Composable () -> Unit) {
-    val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = if (top) 26.dp else 6.dp, topEnd = if (top) 26.dp else 6.dp, bottomStart = if (bottom) 26.dp else 6.dp, bottomEnd = if (bottom) 26.dp else 6.dp)
     val ground = animateColorAsState(
-        when {
-            picked -> scheme.secondaryContainer
-            dusk.dark -> scheme.surfaceContainerHigh
-            else -> scheme.surfaceContainerLowest
-        },
-        tween(200), label = "segment",
+        if (picked) scheme.secondaryContainer else segmentColor(),
+        motion.effects(), label = "segment",
     )
     Box(modifier.fillMaxWidth().clip(shape).drawBehind { drawRect(ground.value) }) { content() }
 }
@@ -301,7 +302,10 @@ private fun EntryRow(
     val press = remember { MutableInteractionSource() }
     val home = LocalHome.current
     val picked = entry.key in home.selected
-    Segment(top, bottom, Modifier.chatBounds(entry.boundsKey).pressScale(press, 0.97f), picked) {
+    val row = Modifier.chatBounds(entry.boundsKey)
+        .rowAnchor(entry.boundsKey, if (top && bottom) 26.dp else 6.dp, segmentColor())
+        .pressScale(press, 0.97f)
+    Segment(top, bottom, row, picked) {
         Row(
             Modifier.fillMaxWidth()
                 .combinedClickable(
@@ -440,7 +444,7 @@ private fun FolderRow(name: String, entries: List<ChatEntry>, expanded: Boolean,
                 val chats = if (entries.size == 1) "1 chat" else "${entries.size} chats"
                 Text(if (unread > 0) "$chats · $unread unread" else chats, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
-            Icon(Icons.Rounded.ExpandMore, null, Modifier.rotate(turn), tint = scheme.onSurfaceVariant)
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.graphicsLayer { rotationZ = turn }, tint = scheme.onSurfaceVariant)
         }
     }
 }

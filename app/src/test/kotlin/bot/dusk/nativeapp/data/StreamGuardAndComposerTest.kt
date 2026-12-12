@@ -102,4 +102,24 @@ class StreamGuardAndComposerTest {
         assertEquals("image exceeds 10485760 bytes", uploadErrorMessage(err))
         assertEquals("Permission denied reading this file", uploadErrorMessage(SecurityException("denied")))
     }
+
+    @Test fun editRestoresDraftAndUploadResult() {
+        val state = ComposerState()
+        val reply = assistantMessage("first", "hello")
+        state.insert("unsent")
+        state.replyTo = reply
+        state.uploads += Upload("upload", "notes", "text/plain", 6)
+        state.startEdit(assistantMessage("second", "old text"))
+        state.updateUpload("upload") { it.copy(failed = "Disconnected") }
+        state.cancelEdit()
+        assertEquals("unsent", state.text.text)
+        assertEquals(reply, state.replyTo)
+        assertTrue(state.hasFailedUploads)
+        assertFalse(state.canSend)
+        state.updateUpload("upload") { it.copy(path = "notes", failed = null) }
+        assertTrue(state.canSend)
+        state.clear()
+        assertFalse(state.canSend)
+        assertNull(state.replyTo)
+    }
 }

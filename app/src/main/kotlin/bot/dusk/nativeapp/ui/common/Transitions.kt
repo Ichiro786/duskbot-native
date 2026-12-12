@@ -12,7 +12,24 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -64,7 +81,7 @@ fun Modifier.chatBounds(key: String, screen: Boolean = false): Modifier {
 }
 
 /**
- * How screens come and go: a shared axis. The new screen slides in a short way on a spatial spring while the old one slides
+ * Forward navigation: a shared axis. The new screen slides in a short way on a spatial spring while the old one slides
  * the other way; their fades are sequenced (out first, then in), so two screens are never seen through each other. Into a
  * chat from Home, the row's container transform does the moving and the screens only fade. Reduced motion cuts.
  */
@@ -78,17 +95,9 @@ object ScreenMotion {
     fun exit(still: Boolean): ExitTransition =
         if (still) ExitTransition.None else slideOutHorizontally(axis(false)) { -shift(it) } + fadeOut(Motion.fadeThroughOut(false))
 
-    fun popEnter(still: Boolean): EnterTransition =
-        if (still) EnterTransition.None else slideInHorizontally(axis(false)) { -shift(it) } + fadeIn(Motion.fadeThroughIn(false))
-
-    fun popExit(still: Boolean): ExitTransition =
-        if (still) ExitTransition.None else slideOutHorizontally(axis(false)) { shift(it) } + fadeOut(Motion.fadeThroughOut(false))
-
-    /** Into or out of a chat from the home: the row grows into the chat, so the screens only fade, and home recedes slightly. */
+    /** The row supplies the movement on the way into a chat. */
     fun chatEnter(still: Boolean): EnterTransition = if (still) EnterTransition.None else fadeIn(Motion.effects(false))
     fun homeExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else fadeOut(Motion.effectsSlow(false)) + scaleOut(Motion.spatial(false), targetScale = 0.96f)
-    fun homePopEnter(still: Boolean): EnterTransition = if (still) EnterTransition.None else fadeIn(Motion.effects(false)) + scaleIn(Motion.spatial(false), initialScale = 0.96f)
-    fun chatPopExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else fadeOut(Motion.effectsSlow(false))
 
     fun isChat(route: String?) = route != null && (route.startsWith("chat/") || route.startsWith("room/"))
 }
@@ -97,5 +106,94 @@ object ScreenMotion {
 fun AnimatedContentTransitionScope<NavBackStackEntry>.homeToChat(home: String): Boolean =
     initialState.destination.route == home && ScreenMotion.isChat(targetState.destination.route)
 
-fun AnimatedContentTransitionScope<NavBackStackEntry>.chatToHome(home: String): Boolean =
-    targetState.destination.route == home && ScreenMotion.isChat(initialState.destination.route)
+// NavHost seeks by play time and exposes no gesture flag here. Button pops share this
+// linear clock so neither page can outrun the finger during a gesture or its settle.
+@Composable
+internal fun AnimatedVisibilityScope.backProgress(outgoing: Boolean): () -> Float {
+    val end = if (outgoing) EnterExitState.PostExit else EnterExitState.Visible
+    val progress = transition.animateFloat(
+        transitionSpec = { tween(375, easing = LinearEasing) },
+        label = "Back",
+    ) { if (it == end) 1f else 0f }
+    return { progress.value }
+}
+
+// Home can be newly composed on pop. Wait until draw, after both pages have been placed.
+@Composable
+internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnchors, key: String): Modifier {
+    val target = remember(anchors, key) { BackMotion.Target<RowAnchors.Target>() }
+    val layer = rememberGraphicsLayer()
+    val edge = MaterialTheme.colorScheme.outlineVariant
+    return drawWithContent {
+        val p = progress().coerceIn(0f, 1f)
+        if (p == 0f || size.isEmpty()) {
+            drawContent()
+            return@drawWithContent
+        }
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val destination = target.resolve(anchors.target(key))
+        val corner = 28.dp.toPx()
+        val pose = if (destination != null) {
+            BackMotion.containerPose(p, size.width, size.height, destination.row, corner, rtl)
+        } else {
+            BackMotion.slidePose(p, size.width, size.height, corner, rtl)
+        }
+        val crop = Size(pose.width / pose.scale, pose.height / pose.scale)
+        val radius = pose.radius / pose.scale
+        layer.record {
+            this@drawWithContent.drawContent()
+            if (destination != null && pose.cover > 0f) drawRect(destination.color, alpha = pose.cover)
+            drawRoundRect(edge, size = crop, cornerRadius = CornerRadius(radius), style = Stroke(2.dp.toPx()))
+        }
+        layer.pivotOffset = Offset.Zero
+        layer.scaleX = pose.scale
+        layer.scaleY = pose.scale
+        layer.translationX = pose.x
+        layer.translationY = pose.y
+        layer.alpha = pose.alpha
+        layer.setRoundRectOutline(Offset.Zero, crop, radius)
+        layer.clip = true
+        drawLayer(layer)
+    }
+}
+
+@Composable
+internal fun Modifier.backLayer(progress: () -> Float): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val edge = MaterialTheme.colorScheme.outlineVariant
+    return graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, .5f)
+        scaleX = BackMotion.scale(p)
+        scaleY = scaleX
+        translationX = size.width * BackMotion.shift(p) * (if (rtl) -1f else 1f)
+        alpha = BackMotion.alpha(p)
+        clip = p > 0f
+        if (clip) shape = RoundedCornerShape(28.dp * BackMotion.corner(p))
+    }.drawWithContent {
+        drawContent()
+        val p = progress()
+        if (p > 0f) {
+            val radius = 28.dp.toPx() * BackMotion.corner(p)
+            // The layer clips the outside half of the stroke.
+            drawRoundRect(edge, cornerRadius = CornerRadius(radius), style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.previousLayer(progress: () -> Float): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dark = LocalDusk.current.dark
+    val background = MaterialTheme.colorScheme.background
+    return drawWithContent {
+        drawRect(background)
+        drawContent()
+        drawRect(Color.Black, alpha = BackMotion.scrim(progress().coerceIn(0f, 1f), dark))
+    }.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        scaleX = BackMotion.previousScale(p)
+        scaleY = scaleX
+        translationX = size.width * BackMotion.previousShift(p) * (if (rtl) -1f else 1f)
+    }
+}

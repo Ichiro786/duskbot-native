@@ -104,7 +104,7 @@ fun TemplatesScreen(
     openBot: (String) -> Unit,
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
     val haptic = rememberHaptic()
@@ -132,10 +132,9 @@ fun TemplatesScreen(
     var importError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(catalogReload, ws.client) {
-        val client = ws.client ?: return@LaunchedEffect
         communityError = null
         try {
-            communityTeams = client.teamLibraryCatalog()
+            communityTeams = checkNotNull(ws.client) { "Workspace disconnected" }.teamLibraryCatalog()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -145,11 +144,10 @@ fun TemplatesScreen(
 
     LaunchedEffect(tab, orgReload, ws.client) {
         if (tab != 1) return@LaunchedEffect
-        val client = ws.client ?: return@LaunchedEffect
         orgLoading = true
         orgError = null
         try {
-            orgListing = client.orgLibrary()
+            orgListing = checkNotNull(ws.client) { "Workspace disconnected" }.orgLibrary()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -162,6 +160,8 @@ fun TemplatesScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         importError = null
+        pendingManifest = null
+        importBusy = true
         scope.launch {
             try {
                 val fileName = withContext(Dispatchers.IO) {
@@ -169,22 +169,22 @@ fun TemplatesScreen(
                         if (c.moveToFirst()) c.getString(0) else null
                     }
                 } ?: uri.lastPathSegment.orEmpty()
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Could not read selected file")
+                pendingManifest = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { TeamImportParser.parse(it, fileName) }
+                        ?: error("Could not read selected file")
                 }
-                pendingManifest = TeamImportParser.parseBytes(bytes, fileName)
                 pendingSource = fileName.ifBlank { "Selected file" }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 importError = e.message ?: "Could not parse backup file"
-            }
+            } finally { importBusy = false }
         }
     }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("templates")) {
         GlassTopBar("Bot templates", onBack, subtitle = ws.saved.shown)
+        WorkspaceBanner(ws)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
             listOf("Explore", "Organization", "Import").forEachIndexed { idx, label ->
                 SegmentedButton(
@@ -265,7 +265,7 @@ fun TemplatesScreen(
 
                     if (filteredTeams.isNotEmpty() || communityError != null) {
                         item(key = "hdr_teams") { SectionLabel("Community teams") }
-                        if (communityError != null && filteredTeams.isEmpty()) {
+                        if (communityError != null) {
                             item(key = "teams_err") {
                                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                                     Text(communityError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -379,7 +379,7 @@ fun TemplatesScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SectionLabel("Import from file")
-                    Text("Select a .json or .zip DuskBot team backup or preset package.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Select a .json or .zip DuskBot team backup or preset package (8 MB including expanded contents).", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedButton(
                         enabled = !importBusy,
                         onClick = { filePicker.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*")) },

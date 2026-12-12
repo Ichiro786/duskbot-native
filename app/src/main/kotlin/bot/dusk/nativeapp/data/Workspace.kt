@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.data
 
+import androidx.compose.ui.graphics.ImageBitmap
 import bot.dusk.nativeapp.protocol.handBackComputer
 
 import bot.dusk.nativeapp.ui.theme.tint
@@ -103,7 +104,7 @@ data class Upload(
     val path: String? = null,
     val image: Boolean = false,
     val failed: String? = null,
-    val preview: ByteArray? = null,
+    val preview: ImageBitmap? = null,
     val sourceUri: String? = null,
 )
 
@@ -1092,21 +1093,54 @@ class Workspace(
         }
     }
 
-    fun pin(botId: String?, roomId: String?, threadId: String, messageId: String?) {
-        fun with(raw: JsonObject) = JsonObject(raw + ("pinnedMessageId" to JsonPrimitive(messageId.orEmpty())))
-        _state.update { s ->
-            s.copy(
-                bots = s.bots.map { if (roomId == null && it.id == botId) it.copy(raw = with(it.raw)) else it },
-                rooms = s.rooms.map { if (it.id == roomId) it.copy(raw = with(it.raw)) else it },
-            )
+    // Serialize optimistic mutations so a second refusal cannot restore another refused edit.
+    private val messageChanges = Mutex()
+
+    fun pin(botId: String?, roomId: String?, threadId: String, messageId: String?) = act { client ->
+        messageChanges.withLock {
+            val field = "pinnedMessageId"
+            val next = JsonPrimitive(messageId.orEmpty())
+            val snapshot = _state.value
+            val previous = if (roomId != null) snapshot.rooms.find { it.id == roomId }?.raw?.get(field)
+                else snapshot.bots.find { it.id == botId && it.threadId == threadId }?.raw?.get(field)
+            fun applyPin(rollback: Boolean) {
+                fun change(raw: JsonObject): JsonObject = when {
+                    !rollback -> JsonObject(raw + (field to next))
+                    raw[field] != next -> raw
+                    previous == null -> JsonObject(raw - field)
+                    else -> JsonObject(raw + (field to previous))
+                }
+                _state.update { s ->
+                    s.copy(
+                        bots = s.bots.map { if (roomId == null && it.id == botId && it.threadId == threadId) it.copy(raw = change(it.raw)) else it },
+                        rooms = s.rooms.map { if (it.id == roomId) it.copy(raw = change(it.raw)) else it },
+                    )
+                }
+            }
+            applyPin(false)
+            try { client.pinMessage(botId, roomId, threadId, messageId) }
+            catch (e: Exception) { applyPin(true); throw e }
         }
-        act { it.pinMessage(botId, roomId, threadId, messageId) }
     }
 
-    /** Removes the message and everything after it at once, as the workspace will; the next snapshot of the bot confirms it. */
-    fun truncate(botId: String, threadId: String, message: Message) {
-        mapThread(threadId) { list -> list.indexOfFirst { it.id == message.id }.let { at -> if (at >= 0) list.subList(0, at) else list } }
-        act { it.truncate(botId, threadId, message.id) }
+    fun truncate(botId: String, threadId: String, message: Message) = act { client ->
+        messageChanges.withLock {
+            val messages = _state.value.bots.find { it.id == botId && it.threadId == threadId }?.messages ?: return@withLock
+            val at = messages.indexOfFirst { it.id == message.id }
+            if (at < 0) return@withLock
+            val removed = messages.drop(at)
+            val anchor = messages.getOrNull(at - 1)?.id
+            mapThread(threadId) { if (it === messages) it.take(at) else it }
+            try { client.truncate(botId, threadId, message.id) }
+            catch (e: Exception) {
+                mapThread(threadId) { current ->
+                    val ids = current.mapTo(hashSetOf()) { it.id }
+                    val insert = current.indexOfLast { it.id == anchor } + 1
+                    current.take(insert) + removed.filterNot { it.id in ids } + current.drop(insert)
+                }
+                throw e
+            }
+        }
     }
 
     /** Asks for the bot's last reply again: the person's last message, resent unchanged as an edit (src/components/ChatView.tsx). */

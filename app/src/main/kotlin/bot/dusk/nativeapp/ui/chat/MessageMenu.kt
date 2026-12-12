@@ -1,14 +1,13 @@
 package bot.dusk.nativeapp.ui.chat
 
+import androidx.compose.runtime.rememberUpdatedState
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
 import bot.dusk.nativeapp.ui.theme.Motion
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.DisposableEffect
 import bot.dusk.nativeapp.ui.theme.Surface
-import androidx.activity.compose.BackHandler
+import bot.dusk.nativeapp.ui.common.OverlayBack
+import bot.dusk.nativeapp.ui.common.predictivePage
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,10 +86,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import bot.dusk.nativeapp.protocol.Reaction
 import bot.dusk.nativeapp.ui.common.Haptic
 import bot.dusk.nativeapp.ui.common.GlassTopBar
@@ -149,16 +147,14 @@ fun MessageMenu(
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (dusk.reducedMotion) 1f else 0f) }
     var closing by remember { mutableStateOf(false) }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val backdrop = LocalBackdrop.current
-    LaunchedEffect(Unit) {
+    LaunchedEffect(dusk.reducedMotion) {
         if (dusk.reducedMotion) progress.snapTo(1f) else progress.animateTo(1f, spring(Motion.SpatialDamping, Motion.SpatialStiffness))
     }
-    // the chat recedes behind the menu as it opens, and comes back as it closes; Reduced motion keeps it in place
-    if (!dusk.reducedMotion) LaunchedEffect(Unit) { snapshotFlow { progress.value }.collect { backdrop.depth = it.coerceIn(0f, 1f) } }
-    DisposableEffect(Unit) { onDispose { backdrop.depth = 0f } }
+    if (!dusk.reducedMotion) backdrop.Follow(progress.asState())
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
@@ -168,10 +164,9 @@ fun MessageMenu(
             then()
         }
     }
-    BackHandler { close() }
+    OverlayBack(progress, closing) { close() }
 
-    val p = progress.value.coerceIn(0f, 1.2f)
-    val fade = p.coerceIn(0f, 1f)
+    val fade = remember { { progress.value.coerceIn(0f, 1f) } }
     val topInset = WindowInsets.statusBars.getTop(density) + with(density) { 12.dp.roundToPx() }
     val bottomInset = WindowInsets.navigationBars.getBottom(density) + with(density) { 12.dp.roundToPx() }
     val gap = with(density) { 10.dp.roundToPx() }
@@ -182,7 +177,7 @@ fun MessageMenu(
     ) {
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer { alpha = fade }
+                .graphicsLayer { alpha = fade() }
                 .let { m ->
                     if (haze != null) m.hazeEffect(state = haze, style = HazeStyle(
                         backgroundColor = Color.Black, tints = listOf(HazeTint(Color.Black.copy(alpha = if (dusk.dark) 0.42f else 0.18f))),
@@ -194,7 +189,7 @@ fun MessageMenu(
         )
         Layout(
             content = {
-                if (reactions != null) ReactionBar(reactions, fade, Modifier.layoutId("pill")) { emoji ->
+                if (reactions != null) ReactionBar(reactions, Modifier.layoutId("pill")) { emoji ->
                     haptic(Haptic.CONFIRM)
                     close { onReact(emoji) }
                 }
@@ -219,22 +214,28 @@ fun MessageMenu(
             val right = left + bubblePlaceable.width
             fun side(width: Int) = (if (mine) right - width else left).coerceIn(edge, (constraints.maxWidth - width - edge).coerceAtLeast(edge))
             layout(constraints.maxWidth, constraints.maxHeight) {
-                val top = lerp(startTop.toFloat(), restTop.toFloat(), fade).roundToInt()
-                bubblePlaceable.placeWithLayer(left, top) {
+                fun offset() = (restTop - startTop) * fade()
+                bubblePlaceable.placeWithLayer(left, startTop) {
+                    translationY = offset()
+                    val p = progress.value
                     val lift = 1f + 0.03f * p
                     scaleX = lift; scaleY = lift
-                    shadowElevation = 24f * fade
+                    shadowElevation = 24f * fade()
                     shape = RoundedCornerShape(24.dp)
                     clip = false
                 }
-                pill?.placeWithLayer(side(pill.width), top - gap - pill.height) {
-                    alpha = fade
+                pill?.placeWithLayer(side(pill.width), startTop - gap - pill.height) {
+                    translationY = offset()
+                    val p = progress.value
+                    alpha = fade()
                     val s = 0.6f + 0.4f * p
                     scaleX = s; scaleY = s
                     transformOrigin = TransformOrigin(if (mine) 1f else 0f, 1f)
                 }
-                card.placeWithLayer(side(card.width), top + bubblePlaceable.height + gap) {
-                    alpha = fade
+                card.placeWithLayer(side(card.width), startTop + bubblePlaceable.height + gap) {
+                    translationY = offset()
+                    val p = progress.value
+                    alpha = fade()
                     val s = 0.82f + 0.18f * p
                     scaleX = s; scaleY = s
                     transformOrigin = TransformOrigin(if (mine) 1f else 0f, 0f)
@@ -245,7 +246,7 @@ fun MessageMenu(
 }
 
 @Composable
-private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, onPick: (String) -> Unit) {
+private fun ReactionBar(mine: Set<String>, modifier: Modifier, onPick: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val still = LocalDusk.current.reducedMotion
     Row(
@@ -254,13 +255,14 @@ private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, on
     ) {
         Reaction.ALL.forEachIndexed { index, emoji ->
             val chosen = emoji in mine
-            val pop by animateFloatAsState(
-                if (appear > 0.2f + index * 0.08f || still) 1f else 0f,
-                spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium), label = "pop$index",
-            )
+            val pop = remember(still) { Animatable(if (still) 1f else 0f) }
+            if (!still) LaunchedEffect(pop, index) {
+                delay(Motion.StaggerMs * index.toLong())
+                pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium))
+            }
             Box(
                 Modifier.size(44.dp)
-                    .graphicsLayer { scaleX = pop; scaleY = pop }
+                    .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                     .background(if (chosen) scheme.primaryContainer else Color.Transparent, CircleShape)
                     .clickable(role = Role.Button, onClickLabel = if (chosen) "Remove $emoji" else "React $emoji") { onPick(emoji) }
                     .semantics { contentDescription = emoji; selected = chosen }
@@ -272,7 +274,7 @@ private fun ReactionBar(mine: Set<String>, appear: Float, modifier: Modifier, on
 }
 
 @Composable
-private fun ActionCard(groups: List<List<MenuItem>>, appear: Float, modifier: Modifier, onPick: (MenuItem) -> Unit) {
+private fun ActionCard(groups: List<List<MenuItem>>, appear: () -> Float, modifier: Modifier, onPick: (MenuItem) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier.width(252.dp).glass(RoundedCornerShape(26.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).verticalScroll(rememberScrollState()).padding(vertical = 6.dp).testTag("menu.actions"),
@@ -285,7 +287,7 @@ private fun ActionCard(groups: List<List<MenuItem>>, appear: Float, modifier: Mo
                     Modifier.fillMaxWidth().heightIn(min = 46.dp)
                         .clickable(role = Role.Button) { onPick(item) }
                         .padding(horizontal = 18.dp, vertical = 10.dp)
-                        .graphicsLayer { alpha = appear }
+                        .graphicsLayer { alpha = appear() }
                         .testTag("menu.${item.tag}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -309,8 +311,8 @@ fun ReactionChips(tally: List<Triple<String, Int, Boolean>>, alignEnd: Boolean, 
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         tally.forEach { (emoji, count, chosen) ->
-            val pop = remember(emoji) { Animatable(if (still) 1f else 0.4f) }
-            LaunchedEffect(emoji, count) { if (!still) { pop.snapTo(0.7f); pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f)) } }
+            val pop = remember(emoji, still) { Animatable(if (still) 1f else 0.4f) }
+            LaunchedEffect(emoji, count, still) { if (!still) { pop.snapTo(0.7f); pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 600f)) } }
             Row(
                 Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                     .background(if (chosen) scheme.primaryContainer else scheme.surfaceContainerHigh, CircleShape)
@@ -349,7 +351,7 @@ fun replyOffset(dx: Float, threshold: Float, max: Float): Float = when {
 
 /** Drag a message right to reply to it: the reply arrow grows in behind it and arms at the threshold with a tick. */
 @Composable
-fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: @Composable () -> Unit) {
+fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, timestamp: Long? = null, content: @Composable () -> Unit) {
     if (!enabled) return content()
     val density = LocalDensity.current
     val haptic = rememberHaptic()
@@ -357,26 +359,28 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
     val threshold = with(density) { (if (mine) REPLY_OUT else REPLY_IN).dp.toPx() }
     val max = with(density) { REPLY_MAX.dp.toPx() }
     val edge = with(density) { BACK_EDGE.dp.toPx() }
+    val still = LocalDusk.current.reducedMotion
     val shift = remember { Animatable(0f) }
+    val reply by rememberUpdatedState(onReply)
     var pulled by remember { mutableFloatStateOf(0f) }
     var armed by remember { mutableStateOf(false) }
     var ignored by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().pointerInput(mine) {
+        Modifier.fillMaxWidth().pointerInput(mine, timestamp, still) {
             detectHorizontalDragGestures(
                 onDragStart = { start -> ignored = start.x < edge; pulled = 0f; armed = false },
                 onDragEnd = {
-                    if (armed && !ignored) onReply()
+                    if (armed && !ignored) reply()
                     armed = false
-                    scope.launch { shift.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 700f)) }
+                    scope.launch { if (still) shift.snapTo(0f) else shift.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 700f)) }
                 },
-                onDragCancel = { armed = false; scope.launch { shift.animateTo(0f, spring(stiffness = 700f)) } },
+                onDragCancel = { armed = false; scope.launch { if (still) shift.snapTo(0f) else shift.animateTo(0f, spring(stiffness = 700f)) } },
                 onHorizontalDrag = { change, dx ->
                     if (ignored) return@detectHorizontalDragGestures
                     pulled += dx
-                    val next = replyOffset(pulled, threshold, max)
-                    if (next > 0f) change.consume()
+                    val next = if (timestamp != null && pulled < 0) pulled.coerceAtLeast(-max) else replyOffset(pulled, threshold, max)
+                    if (next != 0f) change.consume()
                     val nowArmed = next >= threshold
                     if (nowArmed && !armed) haptic(Haptic.CONFIRM)
                     armed = nowArmed
@@ -385,22 +389,31 @@ fun SwipeToReply(enabled: Boolean, mine: Boolean, onReply: () -> Unit, content: 
             )
         },
     ) {
-        val reach = (shift.value / threshold).coerceIn(0f, 1f)
+        if (timestamp != null) {
+            Text(remember(timestamp) { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(timestamp)) },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).graphicsLayer {
+                    alpha = (-shift.value / max).coerceIn(0f, 1f)
+                }, style = MaterialTheme.typography.labelSmall)
+        }
         Box(
             Modifier.align(Alignment.CenterStart).padding(start = 14.dp).size(34.dp)
-                .graphicsLayer { alpha = reach; scaleX = 0.5f + 0.5f * reach; scaleY = 0.5f + 0.5f * reach }
+                .graphicsLayer {
+                    val reach = (shift.value / threshold).coerceIn(0f, 1f)
+                    alpha = reach
+                    scaleX = 0.5f + 0.5f * reach
+                    scaleY = scaleX
+                }
                 .background(if (armed) scheme.primary else scheme.surfaceContainerHighest, CircleShape),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.AutoMirrored.Rounded.Reply, null, Modifier.size(18.dp), tint = if (armed) scheme.onPrimary else scheme.onSurfaceVariant) }
-        Box(Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }) { content() }
+        Box(Modifier.graphicsLayer { translationX = shift.value }) { content() }
     }
 }
 
 /** Every word of a message, selectable, on its own page (src/mobile/viewers select-text). */
 @Composable
 fun SelectTextPage(text: String, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("select.text")) {
+    Column(Modifier.fillMaxSize().predictivePage(onClose).testTag("select.text")) {
         GlassTopBar("Select text", onClose)
         SelectionContainer(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp).navigationBarsPadding()) {
             Text(text, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp))

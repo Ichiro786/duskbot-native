@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.call
 
+import bot.dusk.nativeapp.ui.common.CredentialDialog
+import bot.dusk.nativeapp.data.keyError
 import bot.dusk.nativeapp.ui.theme.tint
 import android.Manifest
 import android.content.pm.PackageManager
@@ -24,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -40,7 +41,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,8 +61,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,8 +134,10 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         // The caller's picture breathes with the reply's loudness, read each frame in the draw phase only.
         val pulse = remember { mutableFloatStateOf(0f) }
         val still = LocalDusk.current.reducedMotion
-        LaunchedEffect(active, still) {
-            if (active == null || still) return@LaunchedEffect
+        val ended = ui.phase == CallUi.Phase.Ended
+        LaunchedEffect(active, still, ended) {
+            pulse.floatValue = 0f
+            if (active == null || still || ended) return@LaunchedEffect
             while (true) withFrameMillis { pulse.floatValue += (maxOf(active.outLevel, active.micLevel * 0.5f) - pulse.floatValue) * 0.25f }
         }
         BotAvatar(
@@ -159,13 +159,15 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
                 CallUi.Phase.Ended -> ui.ended ?: "Call ended"
             }
         }
-        AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { text ->
+        val statusText: @Composable (String) -> Unit = { text ->
             Text(
                 text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                 color = if (ui.ended != null || refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 32.dp).testTag("call.status"),
             )
         }
+        if (still) statusText(status)
+        else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { statusText(it) }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
             Spacer(Modifier.height(24.dp))
             Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
@@ -279,6 +281,8 @@ private fun WorkspaceCall(model: AppModel, botName: String) {
 @Composable
 fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
     val saved by model.voiceCall.collectAsStateWithLifecycle()
+    var entering by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var key by remember(saved) { mutableStateOf(saved?.geminiKey.orEmpty()) }
     var models by remember { mutableStateOf<List<String>?>(null) }
     var chosen by remember(saved) { mutableStateOf(saved?.model) }
@@ -297,7 +301,7 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
                 else if (chosen !in found) chosen = found.first()
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 models = null
-                problem = e.message ?: "Couldn't check the key"
+                problem = "Could not check this key. Check your connection and try again."
             } finally { checking = false }
         }
     }
@@ -312,14 +316,22 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
-        OutlinedTextField(
-            key, { key = it.trim(); models = null; problem = null },
-            label = { Text("Gemini API key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("voice.key"),
-        )
+        FilledTonalButton(onClick = { entering = true }, enabled = !saving && !checking, modifier = Modifier.padding(horizontal = 20.dp)) {
+            Text(if (key.isEmpty()) "Add Gemini API key" else "Replace Gemini API key")
+        }
+        if (entering) CredentialDialog("Gemini Live", "Gemini API key", "voice.key",
+            onDismiss = { entering = false }, action = "Check", validate = ::keyError,
+            before = { Text("Check the key with Google, then choose a model and save.") },
+        ) { value ->
+            val found = GeminiLive.liveModels(http, value.trim())
+            check(found.isNotEmpty())
+            key = value.trim()
+            models = found
+            if (chosen !in found) chosen = found.first()
+            problem = null
+        }
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = ::check, enabled = key.isNotBlank() && !checking, modifier = Modifier.testTag("voice.check")) { Text("Check key") }
+            FilledTonalButton(onClick = ::check, enabled = key.isNotBlank() && !checking && !saving, modifier = Modifier.testTag("voice.check")) { Text("Check key") }
             if (checking) LoadingIndicator(Modifier.padding(start = 12.dp).size(28.dp))
         }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 20.dp).testTag("voice.problem")) }
@@ -339,11 +351,28 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                onClick = { chosen?.let { model.saveVoiceCall(VoiceCallConfig(key.trim(), it, voice)); onBack() } },
-                enabled = key.isNotBlank() && chosen != null && models?.contains(chosen) == true,
+                onClick = {
+                    val config = VoiceCallConfig(key.trim(), checkNotNull(chosen), voice)
+                    saving = true
+                    scope.launch {
+                        try {
+                            if (model.saveVoiceCall(config)) { key = ""; onBack() }
+                            else problem = "Could not save this key on the phone."
+                        } finally { saving = false }
+                    }
+                },
+                enabled = !saving && !checking && key.isNotBlank() && chosen != null && models?.contains(chosen) == true,
                 modifier = Modifier.testTag("voice.save"),
-            ) { Text("Save") }
-            if (saved != null) TextButton(onClick = { model.saveVoiceCall(null); key = ""; models = null; chosen = null }, modifier = Modifier.testTag("voice.remove")) {
+            ) { Text(if (saving) "Saving…" else "Save") }
+            if (saved != null) TextButton(enabled = !checking && !saving, onClick = {
+                saving = true
+                scope.launch {
+                    try {
+                        if (model.saveVoiceCall(null)) { key = ""; models = null; chosen = null }
+                        else problem = "Could not remove this key."
+                    } finally { saving = false }
+                }
+            }, modifier = Modifier.testTag("voice.remove")) {
                 Text("Remove key", color = MaterialTheme.colorScheme.error)
             }
         }

@@ -490,27 +490,7 @@ suspend fun WorkspaceClient.signOutMcpServer(name: String): List<McpServer> =
 suspend fun WorkspaceClient.emailStatus(): EmailStatus =
     EmailStatus.from(request("GET", "/api/email") as? JsonObject ?: JsonObject(emptyMap()))
 
-suspend fun WorkspaceClient.connectEmailAccount(
-    address: String,
-    password: String,
-    imapHost: String? = null,
-    imapPort: Int? = null,
-    smtpHost: String? = null,
-    smtpPort: Int? = null,
-    username: String? = null,
-): EmailStatus {
-    val body = buildJsonObject {
-        put("address", address.trim())
-        put("password", password)
-        if (!imapHost.isNullOrBlank()) put("imapHost", imapHost.trim())
-        if (imapPort != null) put("imapPort", imapPort)
-        if (!smtpHost.isNullOrBlank()) put("smtpHost", smtpHost.trim())
-        if (smtpPort != null) put("smtpPort", smtpPort)
-        if (!username.isNullOrBlank()) put("username", username.trim())
-    }
-    return EmailStatus.from(request("POST", "/api/email/accounts", body) as? JsonObject ?: JsonObject(emptyMap()))
-}
-
+// POST /api/email/accounts has a strict plaintext password schema. Use sealed email request cards.
 suspend fun WorkspaceClient.disconnectEmailAccount(address: String): EmailStatus =
     EmailStatus.from(request("DELETE", "/api/email/accounts/${encSeg(address)}") as? JsonObject ?: JsonObject(emptyMap()))
 
