@@ -53,6 +53,10 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -184,6 +188,12 @@ fun MenuLayer(menus: Menus) {
                         .pointerInput(Unit) { detectTapGestures {} }
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 8.dp)
+                        .focusGroup()
+                        .semantics {
+                            paneTitle = "Menu"
+                            isTraversalGroup = true
+                            dismiss { close(); true }
+                        }
                         .testTag(open.tag),
                 ) {
                     open.entries.forEachIndexed { index, entry ->
@@ -213,7 +223,7 @@ fun MenuLayer(menus: Menus) {
         ) { measurables, constraints ->
             val card = measurables.first().measure(Constraints(maxWidth = constraints.maxWidth, maxHeight = (constraints.maxHeight - 2 * margin).roundToInt().coerceAtLeast(0)))
             val rightSide = anchor.center.x > constraints.maxWidth / 2f
-            val x = (if (rightSide) anchor.right - card.width else anchor.left).coerceIn(margin, constraints.maxWidth - card.width - margin)
+            val x = (if (rightSide) anchor.right - card.width else anchor.left).coerceIn(margin, (constraints.maxWidth - card.width - margin).coerceAtLeast(margin))
             val below = anchor.bottom + gap
             val fitsBelow = below + card.height <= constraints.maxHeight - margin
             val y = if (fitsBelow) below else (anchor.top - gap - card.height).coerceAtLeast(margin)
@@ -233,7 +243,7 @@ private fun MenuRow(entry: MenuAction, modifier: Modifier, onClick: () -> Unit) 
         else -> scheme.onSurface
     }
     Row(
-        modifier.fillMaxWidth().padding(horizontal = 8.dp).height(52.dp)
+        modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 52.dp)
             .background(if (entry.selected) scheme.secondaryContainer.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(18.dp))
             .clickable(enabled = entry.enabled, role = Role.Button, onClick = onClick)
             .semantics { selected = entry.selected }
@@ -245,7 +255,7 @@ private fun MenuRow(entry: MenuAction, modifier: Modifier, onClick: () -> Unit) 
             Icon(entry.icon, null, Modifier.size(22.dp), tint = if (entry.destructive || !entry.enabled) tint else scheme.onSurfaceVariant)
             Spacer(Modifier.width(16.dp))
         }
-        Text(entry.label, style = MaterialTheme.typography.bodyLarge, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(entry.label, style = MaterialTheme.typography.bodyLarge, color = tint, modifier = Modifier.weight(1f))
         if (entry.selected) Icon(Icons.Rounded.Check, null, Modifier.size(20.dp), tint = scheme.primary)
     }
 }

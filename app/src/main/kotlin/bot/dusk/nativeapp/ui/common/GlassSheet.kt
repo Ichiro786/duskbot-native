@@ -35,7 +35,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.glass
@@ -96,6 +101,12 @@ fun GlassSheet(onDismiss: () -> Unit, tag: String = "sheet", content: @Composabl
                     },
                 )
                 .navigationBarsPadding()
+                .focusGroup()
+                .semantics {
+                    paneTitle = "Options"
+                    isTraversalGroup = true
+                    dismiss { close(); true }
+                }
                 .testTag(tag),
         ) {
             Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {

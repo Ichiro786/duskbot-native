@@ -4,6 +4,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import bot.dusk.nativeapp.ui.theme.Backdrop
@@ -212,7 +213,9 @@ fun AppRoot(model: AppModel) {
             // Test tags double as resource ids, so UiAutomator (the Macrobenchmark) can find rows and the transcript.
             Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
-                GuardedGraph(nav, model, settled, if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
+                Box(if (menus.open == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                    GuardedGraph(nav, model, settled, if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
+                }
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
                 bot.dusk.nativeapp.ui.settings.PreparedMessagePrompt(model)
                 MenuLayer(menus)

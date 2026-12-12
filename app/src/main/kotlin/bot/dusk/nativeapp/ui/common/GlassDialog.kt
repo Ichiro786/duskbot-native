@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -108,11 +108,11 @@ fun GlassDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
-                val contentModifier = if (scrollBody) Modifier.weight(1f, fill = false).heightIn(max = 420.dp)
+                val contentModifier = if (scrollBody || LocalDensity.current.fontScale > 1.3f) Modifier.weight(1f, fill = false).heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()) else Modifier.heightIn(max = 420.dp)
                 Column(contentModifier, verticalArrangement = Arrangement.spacedBy(12.dp), content = body)
                 Spacer(Modifier.height(2.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     if (dismiss != null) DialogButton(dismiss, strong = false) { haptic(Haptic.TAP); dismiss.onClick() }
                     DialogButton(confirm, strong = true) { haptic(if (confirm.destructive) Haptic.REJECT else Haptic.CONFIRM); confirm.onClick() }
                 }
@@ -170,7 +170,7 @@ private fun DialogButton(action: DialogAction, strong: Boolean, onClick: () -> U
         else -> scheme.onPrimary
     }
     Box(
-        Modifier.height(44.dp).clip(CircleShape).background(fill)
+        Modifier.heightIn(min = 48.dp).clip(CircleShape).background(fill)
             .clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
             .graphicsLayer { alpha = if (action.enabled) 1f else 0.4f }
             .padding(horizontal = 20.dp)

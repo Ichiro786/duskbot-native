@@ -426,7 +426,7 @@ fun ComposerBar(
                     )
                     Spacer(Modifier.weight(1f))
                     if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) {
-                        VoiceButton(onVoice, onCall, Modifier.focusProperties { canFocus = false })
+                        VoiceButton(onVoice, onCall)
                     }
                     SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = true, onSendAs = onSendAs)
                 }
@@ -451,12 +451,19 @@ fun ComposerBar(
                             modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag(ComposerTags.FIELD),
                         )
                     }
-                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) VoiceButton(onVoice, onCall, Modifier.padding(bottom = 8.dp).focusProperties { canFocus = false })
+                    if ((onVoice != null || onCall != null) && state.text.text.isEmpty() && !working) VoiceButton(onVoice, onCall, Modifier.padding(bottom = 4.dp))
                     SendOrStopButton(state = state, working = working, enabled = enabled, haptic = haptic, onSend = onSend, onStop = onStop, compact = false, onSendAs = onSendAs)
                 }
             }
         }
     }
+}
+
+// Touch must leave the text field and IME alone. Tab and D-pad can still reach every action.
+@Composable
+private fun Modifier.composerFocus(): Modifier {
+    val input = androidx.compose.ui.platform.LocalInputModeManager.current
+    return focusProperties { canFocus = input.inputMode == androidx.compose.ui.input.InputMode.Keyboard }
 }
 
 @Composable
@@ -465,7 +472,7 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     val plusLabel = if (state.picker) "Close attachments" else "Add attachment"
     val still = LocalDusk.current.reducedMotion
     val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
-    val size = if (compact) 38.dp else 56.dp
+    val size = if (compact) 48.dp else 56.dp
     val corner by animateDpAsState(if (state.picker) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
     val plusShape = remember {
         RoundedCornerShape(object : CornerSize {
@@ -473,7 +480,7 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
         })
     }
     val baseBg = if (compact) scheme.surfaceContainerHighest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.8f) else Color.Transparent
-    val baseMod = Modifier.size(size).focusProperties { canFocus = false }
+    val baseMod = Modifier.size(size).composerFocus()
         .let { if (compact) it.clip(plusShape).background(baseBg) else it.glass(plusShape, style = LocalDusk.current.chat) }
     Box(
         baseMod
@@ -519,8 +526,8 @@ private fun SendOrStopButton(
     val tap = { if (showStop) { haptic(Haptic.TAP); onStop() } else { haptic(Haptic.CONFIRM); onSend() } }
     Box(
         Modifier
-            .let { if (compact) it.size(width = 42.dp, height = 38.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
-            .focusProperties { canFocus = false }.clip(CircleShape)
+            .let { if (compact) it.size(48.dp) else it.padding(vertical = 4.dp).size(width = 52.dp, height = 48.dp) }
+            .composerFocus().clip(CircleShape)
             .drawBehind { drawRect(sendGround) }
             .let {
                 if (chooses) it.combinedClickable(enabled = enabled, role = Role.Button, onLongClick = { haptic(Haptic.LONG); menu = true }, onClick = tap)
@@ -555,7 +562,7 @@ private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: 
     val press = remember { MutableInteractionSource() }
     Column(
         modifier.pressScale(press, 0.94f).clip(RoundedCornerShape(26.dp)).background(scheme.surfaceContainerLowest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.9f))
-            .focusProperties { canFocus = false }.clickable(press, LocalIndication.current, role = Role.Button, onClick = onClick)
+            .composerFocus().clickable(press, LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -581,7 +588,7 @@ private fun VoiceButton(onVoice: (() -> Unit)?, onCall: (() -> Unit)?, modifier:
         else -> "Dictate"
     }
     Box(
-        modifier.size(38.dp).clip(CircleShape)
+        modifier.size(48.dp).composerFocus().clip(CircleShape)
             .combinedClickable(
                 role = Role.Button,
                 onClickLabel = if (onCall != null) "Call" else "Dictate",
@@ -600,7 +607,7 @@ private fun VoiceButton(onVoice: (() -> Unit)?, onCall: (() -> Unit)?, modifier:
 @Composable
 private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.size(38.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        modifier.size(48.dp).composerFocus().clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
@@ -628,10 +635,10 @@ private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Uni
             Icon(if (onRetry != null) Icons.Rounded.Refresh else Icons.Rounded.ErrorOutline, "Retry upload", Modifier.size(24.dp), tint = Color.White)
         }
         Box(
-            Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp).clip(CircleShape).background(scheme.scrim.copy(alpha = 0.65f))
+            Modifier.align(Alignment.TopEnd).size(48.dp).composerFocus()
                 .clickable(role = Role.Button, onClickLabel = "Remove ${upload.name}", onClick = onRemove),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.Close, "Remove", Modifier.size(14.dp), tint = scheme.inverseOnSurface) }
+        ) { Icon(Icons.Rounded.Close, "Remove", Modifier.size(28.dp).background(scheme.scrim.copy(alpha = 0.65f), CircleShape).padding(5.dp), tint = scheme.inverseOnSurface) }
     }
 }
 

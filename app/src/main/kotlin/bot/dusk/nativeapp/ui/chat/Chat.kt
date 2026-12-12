@@ -370,7 +370,9 @@ private fun Conversation(
     val roomId = if (bot == null) roomIdOf(state, threadId) else null
     val pinnedId = bot?.pinnedMessageId ?: state.rooms.firstOrNull { it.id == roomId }?.pinnedMessageId
     // LazyColumn reads padding during measurement, so composer resizing needn't recompose the chat.
-    val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp + if (pinnedId != null) 60.dp else 0.dp
+    var headerHeight by remember { mutableIntStateOf(0) }
+    val topPad = if (headerHeight == 0) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+        else with(density) { headerHeight.toDp() } + 8.dp
     val transcriptPadding = remember(topPad) {
         object : PaddingValues by PaddingValues(top = topPad) {
             override fun calculateBottomPadding() = bottomPadAnim.value
@@ -576,7 +578,7 @@ private fun Conversation(
             }
         }
 
-        Column(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+        Column(Modifier.fillMaxWidth().align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height }) {
             ChatBar(
                 LocalDusk.current.chat, state, bot, roomName, memberBots, onBack, if (bot != null) openProfile else { { roomOpen = true } },
                 openTasks = { tasksOpen = true }, newTask = { bot?.let { ws.newTask(it.id) } }, openComputer = openComputer,
@@ -593,15 +595,6 @@ private fun Conversation(
                 )
             }
             room?.let { BulletinBar(it.id, it.bulletin) }
-        }
-
-        val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
-        AnimatedVisibility(
-            away, Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { composerHeight.toDp() } + 8.dp),
-            enter = if (still) EnterTransition.None else fadeIn() + scaleIn(initialScale = 0.6f), exit = if (still) ExitTransition.None else fadeOut() + scaleOut(targetScale = 0.6f),
-        ) {
-            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 40)
-        }
             AnimatedVisibility(
                 findOpen,
                 enter = if (still) EnterTransition.None else fadeIn() + expandVertically(),
@@ -639,6 +632,15 @@ private fun Conversation(
                     IconButton(onClick = { findOpen = false; findQuery = "" }) { Icon(Icons.Rounded.Close, "Close find") }
                 }
             }
+        }
+
+        val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
+        AnimatedVisibility(
+            away, Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { composerHeight.toDp() } + 8.dp),
+            enter = if (still) EnterTransition.None else fadeIn() + scaleIn(initialScale = 0.6f), exit = if (still) ExitTransition.None else fadeOut() + scaleOut(targetScale = 0.6f),
+        ) {
+            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 48)
+        }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
             room?.let { r ->
                 RoomLiveStrip(
