@@ -547,12 +547,15 @@ object DeepLinks {
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase().orEmpty()
         val pathSegs = uri.rawPath.orEmpty().removePrefix("/").trimEnd('/').split('/').map(::dec)
-        if (host in setOf("bot", "thread", "apps") || (host == "dusk.bot" && pathSegs.firstOrNull() == "m")) {
-            if (pathSegs.any { !linkId.matches(it) }) return null
+        val web = scheme == "https" && host == "dusk.bot" && pathSegs.firstOrNull() == "m"
+        val kind = if (web) pathSegs.getOrNull(1) else host
+        if (kind in setOf("bot", "thread", "apps")) {
+            val expectedSize = if (web) 3 else 1
+            if (pathSegs.size != expectedSize || !linkId.matches(pathSegs.last())) return null
             if (listOf("thread", "bot", "room").any { queryParam(uri.rawQuery, it)?.let { id -> !linkId.matches(id) } == true }) return null
         }
 
-        if (scheme == "https" && host == "dusk.bot" && pathSegs.firstOrNull() == "m") {
+        if (web) {
             val rest = pathSegs.drop(1)
             return when (rest.firstOrNull()) {
                 "bot" -> rest.getOrNull(1)?.let { DeepLinkTarget.OpenBot(it, queryParam(uri.rawQuery, "thread")) }

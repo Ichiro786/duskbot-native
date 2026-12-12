@@ -152,6 +152,7 @@ object Routes {
 
     private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    fun templates(url: String) = "$TEMPLATES?url=${encode(url)}"
     fun chat(botId: String, thread: String? = null, message: String? = null) =
         "chat/${encode(botId)}" + listOfNotNull(thread?.let { "thread=${encode(it)}" }, message?.let { "message=${encode(it)}" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
     fun room(roomId: String, message: String? = null) = "room/${encode(roomId)}" + (message?.let { "?message=${encode(it)}" } ?: "")
@@ -300,7 +301,7 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
             }
             when {
                 target.pluginId != null -> nav.navigate(Routes.pluginDetail(target.pluginId)) { launchSingleTop = true }
-                target.installUrl != null -> nav.navigate(Routes.TEMPLATES) { launchSingleTop = true }
+                target.installUrl != null -> nav.navigate(Routes.templates(target.installUrl)) { launchSingleTop = true }
                 target.openAccount -> nav.navigate(Routes.ACCOUNT) { launchSingleTop = true }
                 target.botId != null -> nav.navigate(Routes.chat(target.botId, target.threadId)) { launchSingleTop = true }
                 target.roomId != null -> nav.navigate(Routes.room(target.roomId)) { launchSingleTop = true }
@@ -576,9 +577,10 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             )
         }
         screen(Routes.MCP_SERVERS) { nav, _ -> McpServersScreen(model, onBack = { nav.popBackStack() }) }
-        screen(Routes.TEMPLATES) { nav, _ ->
+        screen("${Routes.TEMPLATES}?url={url}", listOf(navArgument("url") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
             TemplatesScreen(
                 model,
+                installUrl = entry.arguments?.getString("url"),
                 onBack = { nav.popBackStack() },
                 openBot = { botId -> nav.navigate(Routes.chat(botId)) { popUpTo(Routes.HOME) } },
             )

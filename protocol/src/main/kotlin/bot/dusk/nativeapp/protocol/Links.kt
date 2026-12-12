@@ -88,7 +88,7 @@ object Links {
         if (url.scheme != "duskbot") return null
         val target = url.host ?: url.schemeSpecificPart.substringBefore('?').trimStart('/')
         if (target != "pair") return null
-        val encoded = query(url.rawQuery ?: url.schemeSpecificPart.substringAfter('?', ""))["m"] ?: return null
+        val encoded = query(url.rawQuery ?: url.rawSchemeSpecificPart.substringAfter('?', ""))["m"] ?: return null
         if (encoded.length > 8192 || !B64URL.matches(encoded)) return null
         return runCatching { parsePayload(WireJson.parseToJsonElement(String(Codec.unbase64(encoded)))) }.getOrNull()
     }

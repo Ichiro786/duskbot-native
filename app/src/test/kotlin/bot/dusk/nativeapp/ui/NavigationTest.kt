@@ -23,5 +23,6 @@ class NavigationTest {
     @Test fun argumentsStayInTheirOwnSegment() {
         assertEquals("chat/a%2Fb?thread=a%26b&message=%23%20%2B", Routes.chat("a/b", "a&b", "# +"))
         assertEquals("room/a%3Fb", Routes.room("a?b"))
+        assertEquals("settings/templates?url=https%3A%2F%2Fgithub.com%2Fa%2Fb", Routes.templates("https://github.com/a/b"))
     }
 }

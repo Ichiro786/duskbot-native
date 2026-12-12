@@ -102,6 +102,7 @@ fun TemplatesScreen(
     model: AppModel,
     onBack: () -> Unit,
     openBot: (String) -> Unit,
+    installUrl: String? = null,
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return MissingWorkspace(onBack)
@@ -111,7 +112,7 @@ fun TemplatesScreen(
     val scope = rememberCoroutineScope()
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 
-    var tab by remember { mutableIntStateOf(0) } // 0=Explore, 1=Organization, 2=Import
+    var tab by remember(installUrl) { mutableIntStateOf(if (installUrl == null) 0 else 2) } // 0=Explore, 1=Organization, 2=Import
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("all") }
     var busyId by remember { mutableStateOf<String?>(null) }
@@ -125,7 +126,7 @@ fun TemplatesScreen(
     var orgListing by remember { mutableStateOf<OrgLibraryListing?>(null) }
     var orgError by remember { mutableStateOf<String?>(null) }
 
-    var githubUrl by remember { mutableStateOf("") }
+    var githubUrl by remember(installUrl) { mutableStateOf(installUrl.orEmpty()) }
     var pendingManifest by remember { mutableStateOf<JsonObject?>(null) }
     var pendingSource by remember { mutableStateOf<String?>(null) }
     var importBusy by remember { mutableStateOf(false) }
