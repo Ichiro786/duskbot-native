@@ -197,13 +197,13 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             Text(
                 text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                 color = if (ui.ended != null || session.refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 32.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("call.status"),
+                modifier = Modifier.padding(horizontal = 32.dp).semantics { if (ended || session.refused) liveRegion = LiveRegionMode.Polite }.testTag("call.status"),
             )
         }
         if (still) statusText(status)
         else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { statusText(it) }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
-            Text("Calls continue in the background. Return here to end the call.",
+            Text("Calls continue in the background. End here or from the call notification if enabled.",
                 style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(12.dp))
             Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
             Spacer(Modifier.height(16.dp))
@@ -220,21 +220,26 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             active == null || ui.phase == CallUi.Phase.Ended -> Button(
                 onClick = ::startCall, shape = CircleShape, modifier = Modifier.size(72.dp).testTag("call.start"),
             ) { Icon(Icons.Rounded.Hearing, "Call ${bot.name}") }
-            else -> Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalIconToggleButton(ui.muted, { active.setMuted(it) }, Modifier.size(60.dp).testTag("call.mute")) {
-                    Icon(if (ui.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (ui.muted) "Unmute" else "Mute")
-                }
-                Button(
-                    onClick = { active.end(); onBack() },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
-                    shape = CircleShape, modifier = Modifier.size(76.dp).testTag("call.end"),
-                ) { Icon(Icons.Rounded.CallEnd, "End call") }
-                FilledTonalIconToggleButton(ui.speaker, { active.setSpeaker(it) }, Modifier.size(60.dp).testTag("call.speaker")) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, if (ui.speaker) "Speaker on" else "Speaker off")
-                }
-            }
+            else -> CallControls(ui, active::setMuted, active::setSpeaker) { active.end(); onBack() }
         }
         Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+internal fun CallControls(ui: CallUi, mute: (Boolean) -> Unit, speaker: (Boolean) -> Unit, end: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilledTonalIconToggleButton(ui.muted, mute, Modifier.size(60.dp).testTag("call.mute")) {
+            Icon(if (ui.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute")
+        }
+        Button(
+            onClick = end,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+            shape = CircleShape, modifier = Modifier.size(76.dp).testTag("call.end"),
+        ) { Icon(Icons.Rounded.CallEnd, "End call") }
+        FilledTonalIconToggleButton(ui.speaker, speaker, Modifier.size(60.dp).testTag("call.speaker")) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Speaker")
+        }
     }
 }
 

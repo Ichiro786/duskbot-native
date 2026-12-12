@@ -95,6 +95,7 @@ import bot.dusk.nativeapp.protocol.ConnectedAppsAnswer
 import bot.dusk.nativeapp.protocol.ConnectorAccount
 import bot.dusk.nativeapp.protocol.ConnectorCatalogAnswer
 import bot.dusk.nativeapp.protocol.EmailStatus
+import bot.dusk.nativeapp.protocol.EmailConnectResult
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.LoginsOverview
 import bot.dusk.nativeapp.protocol.Marketplace
@@ -834,41 +835,11 @@ fun PluginDetailScreen(
                                 var setup by remember(ws) { mutableStateOf(false) }
                                 Button(onClick = { setup = true }) { Text("Connect email") }
                                 if (setup) {
-                                    var address by remember { mutableStateOf("") }
-                                    var manual by remember { mutableStateOf(false) }
-                                    val fields = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-                                    CredentialDialog("Connect email", "App password", "email.connect",
-                                        onDismiss = { setup = false }, action = "Connect", password = true,
-                                        before = { enabled ->
-                                            OutlinedTextField(address, { address = it }, enabled = enabled,
-                                                label = { Text("Email address") }, singleLine = true)
-                                            if (manual) {
-                                                for ((key, label) in listOf("imapHost" to "IMAP host", "imapPort" to "IMAP port",
-                                                    "smtpHost" to "SMTP host", "smtpPort" to "SMTP port", "username" to "Username")) {
-                                                    OutlinedTextField(fields[key].orEmpty(), { fields[key] = it }, enabled = enabled,
-                                                        label = { Text(label) }, singleLine = true)
-                                                }
-                                            }
-                                        },
-                                        validate = { when {
-                                            address.trim().length !in 3..320 || !android.util.Patterns.EMAIL_ADDRESS.matcher(address.trim()).matches() -> "Check the email address."
-                                            it.length !in 1..1024 -> "Enter an app password of up to 1,024 characters."
-                                            fields.any { (key, value) -> key.endsWith("Port") && value.isNotBlank() &&
-                                                (value.trim().toIntOrNull() ?: 0) !in 1..65535 } -> "Use ports from 1 to 65535."
-                                            else -> null
-                                        } },
-                                    ) { password ->
-                                        val answer = try {
-                                            checkNotNull(ws.client).connectEmail(email, address, password, fields.mapValues { it.value.trim() })
-                                        } catch (_: IllegalArgumentException) {
-                                            throw CredentialProblem("Check the length of the mailbox settings and app password.")
-                                        }
-                                        if (!answer.ok) {
-                                            if (answer.needsServer) manual = true
-                                            throw CredentialProblem(answer.error ?: "Could not connect this mailbox.")
-                                        }
+                                    EmailSetup({ setup = false }, { answer ->
                                         if (answer.sending == false) toast("Email connected for reading. Sending is unavailable.")
                                         reload++
+                                    }) { address, password, fields ->
+                                        checkNotNull(ws.client).connectEmail(email, address, password, fields)
                                     }
                                 }
                             } else Text("Direct setup requires sealed password support. Connect on the computer or use a secure email request card in chat.",
@@ -1238,5 +1209,48 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
             dismiss = DialogAction("Cancel") { deleting = null },
             tag = "mcp.delete",
         )
+    }
+}
+
+@Composable
+internal fun EmailSetup(
+    dismiss: () -> Unit,
+    connected: (EmailConnectResult) -> Unit,
+    connect: suspend (String, String, Map<String, String>) -> EmailConnectResult,
+) {
+    var address by remember { mutableStateOf("") }
+    var manual by remember { mutableStateOf(false) }
+    val fields = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    CredentialDialog("Connect email", "App password", "email.connect",
+        onDismiss = dismiss, action = "Connect", password = true,
+        before = { enabled ->
+            OutlinedTextField(address, { address = it }, enabled = enabled,
+                label = { Text("Email address") }, singleLine = true)
+            if (manual) {
+                for ((key, label) in listOf("imapHost" to "IMAP host", "imapPort" to "IMAP port",
+                    "smtpHost" to "SMTP host", "smtpPort" to "SMTP port", "username" to "Username")) {
+                    OutlinedTextField(fields[key].orEmpty(), { fields[key] = it }, enabled = enabled,
+                        label = { Text(label) }, singleLine = true)
+                }
+            }
+        },
+        validate = { when {
+            address.trim().length !in 3..320 || !android.util.Patterns.EMAIL_ADDRESS.matcher(address.trim()).matches() -> "Check the email address."
+            it.length !in 1..1024 -> "Enter an app password of up to 1,024 characters."
+            fields.any { (key, value) -> key.endsWith("Port") && value.isNotBlank() &&
+                (value.trim().toIntOrNull() ?: 0) !in 1..65535 } -> "Use ports from 1 to 65535."
+            else -> null
+        } },
+    ) { password ->
+        val answer = try {
+            connect(address, password, fields.mapValues { it.value.trim() })
+        } catch (_: IllegalArgumentException) {
+            throw CredentialProblem("Check the length of the mailbox settings and app password.")
+        }
+        if (!answer.ok) {
+            if (answer.needsServer) manual = true
+            throw CredentialProblem(answer.error ?: "Could not connect this mailbox.")
+        }
+        connected(answer)
     }
 }
