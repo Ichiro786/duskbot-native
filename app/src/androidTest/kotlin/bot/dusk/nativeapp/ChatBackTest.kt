@@ -12,6 +12,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import androidx.test.uiautomator.UiScrollable
+import androidx.test.uiautomator.UiSelector
 import bot.dusk.nativeapp.data.SavedPlace
 import bot.dusk.nativeapp.data.SealedPlaceStore
 import bot.dusk.nativeapp.data.Vault
@@ -85,7 +87,7 @@ class ChatBackTest {
                     var found: String? = null
                     while (found == null && System.currentTimeMillis() < deadline) {
                         found = listOf("row.$wanted", "tile.$wanted").firstOrNull { device.hasObject(By.res(it)) }
-                        if (found == null) { device.swipe(500, 1600, 500, 700, 20); Thread.sleep(300) }
+                        if (found == null) { runCatching { UiScrollable(UiSelector().scrollable(true)).scrollTextIntoView(wanted) }; Thread.sleep(300) }
                     }
                     val tag = found ?: wanted
                     if (found != null) await(tag)
