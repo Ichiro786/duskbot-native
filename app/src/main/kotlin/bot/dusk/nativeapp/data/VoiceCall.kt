@@ -32,7 +32,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
@@ -48,6 +47,11 @@ data class CallUi(
     val ended: String? = null,
 ) {
     enum class Phase { Connecting, Listening, Thinking, Speaking, Ended }
+
+    internal fun afterRequest(next: String?): CallUi = if (phase == Phase.Ended) this else copy(
+        asking = next,
+        phase = if (next == null && phase == Phase.Thinking) Phase.Listening else phase,
+    )
 }
 
 /**
@@ -80,7 +84,7 @@ class VoiceCall(
     private var echo: AcousticEchoCanceler? = null
     private var noise: NoiseSuppressor? = null
     private val playback = Channel<ByteArray>(Channel.UNLIMITED)
-    private val asks = ConcurrentHashMap<String, Job>()
+    private val asks = linkedMapOf<String, Pair<String, Job>>()
     @Volatile private var ready = false
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -106,7 +110,9 @@ class VoiceCall(
             }
             previousMode = mode
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            route(speaker = true)
+            val speaker = headset() == null
+            route(speaker)
+            _ui.update { it.copy(speaker = speaker) }
             val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
             socket = http.newWebSocket(Request.Builder().url(GeminiLive.url(config.geminiKey)).build(), Listener())
             startPlayback()
@@ -123,8 +129,10 @@ class VoiceCall(
     @Synchronized
     fun setSpeaker(on: Boolean) {
         if (_ui.value.phase == CallUi.Phase.Ended) return
-        route(on)
-        _ui.update { it.copy(speaker = on) }
+        try {
+            route(on)
+            _ui.update { it.copy(speaker = on) }
+        } catch (_: RuntimeException) { end("Couldn’t change call audio output") }
     }
 
     @Synchronized
@@ -149,11 +157,21 @@ class VoiceCall(
         micLevel = 0f; outLevel = 0f
     }
 
+    private fun headset(): AudioDeviceInfo? {
+        val devices = if (Build.VERSION.SDK_INT >= 31) audio.availableCommunicationDevices
+            else audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        return devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+    }
+
     private fun route(speaker: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val wanted = if (speaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            val device = audio.availableCommunicationDevices.firstOrNull { it.type == wanted }
-            if (device != null) audio.setCommunicationDevice(device) else audio.clearCommunicationDevice()
+            val device = (if (speaker) null else headset()) ?: audio.availableCommunicationDevices.firstOrNull { it.type == wanted }
+            if (device == null || !audio.setCommunicationDevice(device)) audio.clearCommunicationDevice()
         } else {
             @Suppress("DEPRECATION")
             audio.isSpeakerphoneOn = speaker
@@ -179,8 +197,11 @@ class VoiceCall(
         scope.launch {
             val buffer = ByteArray(chunk)
             while (isActive) {
-                val read = recorder.read(buffer, 0, buffer.size)
-                if (read <= 0) continue
+                val read = try { recorder.read(buffer, 0, buffer.size) } catch (_: RuntimeException) { -1 }
+                if (read <= 0) {
+                    end("Microphone stopped responding")
+                    return@launch
+                }
                 micLevel = level(buffer, read)
                 if (!_ui.value.muted && ready) socket?.send(GeminiLive.audio(buffer, read))
             }
@@ -235,7 +256,10 @@ class VoiceCall(
             is GeminiLive.Event.Heard -> _ui.update { it.copy(heard = (if (it.phase == CallUi.Phase.Listening) it.heard else "") + event.text, said = "") }
             is GeminiLive.Event.Said -> _ui.update { it.copy(said = it.said + event.text) }
             is GeminiLive.Event.Call -> ask(event)
-            is GeminiLive.Event.Cancelled -> event.ids.forEach { asks.remove(it)?.cancel() }
+            is GeminiLive.Event.Cancelled -> {
+                event.ids.forEach { asks.remove(it)?.second?.cancel() }
+                _ui.update { it.afterRequest(asks.values.lastOrNull()?.first) }
+            }
             GeminiLive.Event.GoingAway -> Unit
         }
     }
@@ -247,7 +271,7 @@ class VoiceCall(
             return
         }
         _ui.update { it.copy(phase = CallUi.Phase.Thinking, asking = request) }
-        asks[call.id] = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val answer = try {
                 GeminiLive.toolResponse(call.id, call.name, workspace.askAndWait(botId, request))
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -257,10 +281,14 @@ class VoiceCall(
             } catch (e: Exception) {
                 GeminiLive.toolResponse(call.id, call.name, e.message ?: "$botName couldn't be reached", failed = true)
             }
-            asks.remove(call.id)
-            socket?.send(answer)
-            _ui.update { it.copy(asking = null) }
+            synchronized(this@VoiceCall) {
+                if (!isActive || asks.remove(call.id) == null) return@launch
+                socket?.send(answer)
+                _ui.update { it.afterRequest(asks.values.lastOrNull()?.first) }
+            }
         }
+        asks.put(call.id, request to job)?.second?.cancel()
+        job.start()
     }
 
     private inner class Listener : WebSocketListener() {

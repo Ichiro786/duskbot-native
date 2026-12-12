@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +61,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +94,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
+// The navigation entry survives activity recreation and is cleared on a committed pop.
+private class CallSession : androidx.lifecycle.ViewModel(), androidx.lifecycle.DefaultLifecycleObserver {
+    var call by mutableStateOf<VoiceCall?>(null)
+    var refused by mutableStateOf(false)
+    init { ProcessLifecycleOwner.get().lifecycle.addObserver(this) }
+
+    override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+        call?.end("Call ended because dusk bot went into the background")
+    }
+
+    override fun onCleared() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
+        call?.end()
+    }
+}
+
 /**
  * A live voice call with a bot. With a Gemini key set up on this phone, the call runs here: the bot's mascot is the
  * caller's picture and listens, thinks and speaks with the call. Without one, the screen says how to set calls up and
@@ -101,25 +123,28 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
     val config by model.voiceCall.collectAsStateWithLifecycle()
     val bot = state.bots.firstOrNull { it.id == botId } ?: return Loading(Modifier.fillMaxSize())
     val context = LocalContext.current
-    var call by remember { mutableStateOf<VoiceCall?>(null) }
-    var refused by remember { mutableStateOf(false) }
+    val session = androidx.lifecycle.viewmodel.compose.viewModel<CallSession> { CallSession() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) config?.let { c -> call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() } } else refused = true
+        if (granted) config?.let { c -> session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() } } else session.refused = true
     }
     fun startCall() {
         val c = config ?: return
-        refused = false
+        session.refused = false
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() }
+            session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() }
         } else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
-    LaunchedEffect(config != null) { if (config != null && call == null) startCall() }
-    DisposableEffect(Unit) { onDispose { call?.end() } }
-
-    val active = call
+    LaunchedEffect(config != null) { if (config != null && session.call == null && !session.refused) startCall() }
+    val active = session.call
     val ui by (active?.ui ?: remember { kotlinx.coroutines.flow.MutableStateFlow(CallUi(phase = CallUi.Phase.Ended)) }).collectAsStateWithLifecycle()
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("live.call"), horizontalAlignment = Alignment.CenterHorizontally) {
+    val view = LocalView.current
+    if (active != null && ui.phase != CallUi.Phase.Ended) DisposableEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("live.call"), horizontalAlignment = Alignment.CenterHorizontally) {
         GlassTopBar("Voice call", { active?.end(); onBack() }, subtitle = bot.name)
         WorkspaceCall(model, botName = bot.name)
         Spacer(Modifier.weight(1f))
@@ -149,7 +174,7 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         Spacer(Modifier.height(6.dp))
         val status = when {
             config == null -> "Voice calls aren't set up on this phone"
-            refused -> "Calls need the microphone"
+            session.refused -> "Calls need the microphone"
             active == null -> "Ready"
             else -> when (ui.phase) {
                 CallUi.Phase.Connecting -> "Connecting…"
@@ -162,8 +187,8 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         val statusText: @Composable (String) -> Unit = { text ->
             Text(
                 text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-                color = if (ui.ended != null || refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 32.dp).testTag("call.status"),
+                color = if (ui.ended != null || session.refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 32.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("call.status"),
             )
         }
         if (still) statusText(status)
@@ -176,7 +201,7 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             Text(
                 line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp).height(64.dp),
+                modifier = Modifier.padding(horizontal = 32.dp).heightIn(min = 64.dp),
             )
         }
         Spacer(Modifier.weight(1f))
