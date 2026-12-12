@@ -17,10 +17,12 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 
 // Scoped to the navigation entry. Only the authorization request survives rotation.
 internal class ReturnSession : ViewModel() {
-    var client: WorkspaceClient? = null
+    var client by mutableStateOf<WorkspaceClient?>(null)
+    private var operation: kotlinx.coroutines.Job? = null
     var name = ""
     var provider: SignIn? = null
     var composio = false
@@ -31,6 +33,7 @@ internal class ReturnSession : ViewModel() {
 
     fun start(client: WorkspaceClient, name: String, initial: McpSignInState? = null,
               provider: SignIn? = null, composio: Boolean = false) {
+        if (busy || flow?.terminal == false) return
         this.client = client
         this.name = name
         this.provider = provider
@@ -40,27 +43,30 @@ internal class ReturnSession : ViewModel() {
         flow = initial
         if (initial != null) return
         busy = true
-        viewModelScope.launch {
+        operation = viewModelScope.launch {
             try {
-                flow = if (provider == null) client.startMcpSignIn(name) else {
+                val next = if (provider == null) client.startMcpSignIn(name) else {
                     val f = checkNotNull(client.startSignIn(name))
                     McpSignInState(f.flowId, f.phase, f.url, null, true, f.expiresAt)
                 }
+                if (isActive) flow = next
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { flow = McpSignInState(null, "failed", null, null) }
-            finally { busy = false }
+            catch (_: Exception) { if (isActive) flow = McpSignInState(null, "failed", null, null) }
+            finally { if (isActive) busy = false }
         }
     }
 
     fun close() {
-        val f = flow ?: return
-        val id = f.flowId
+        operation?.cancel()
+        busy = false
+        val f = flow
+        val id = f?.flowId
         val owner = client ?: return
         val target = name
         val mcp = provider == null
         flow = null
         client = null
-        if (!f.terminal && id != null) viewModelScope.launch {
+        if (id != null && !f.terminal) viewModelScope.launch {
             runCatching { if (mcp) owner.cancelMcpSignIn(target, id) else owner.cancelSignIn(target, id) }
         }
     }
@@ -77,15 +83,16 @@ internal class ReturnSession : ViewModel() {
         }
         busy = true
         error = null
-        viewModelScope.launch {
+        operation = viewModelScope.launch {
             try {
-                flow = if (provider == null) owner.completeMcpSignIn(name, f, value) else {
+                val next = if (provider == null) owner.completeMcpSignIn(name, f, value) else {
                     owner.finishSignIn(name, auth, value, allowCode)
                     f.copy(phase = "succeeded")
                 }
+                if (isActive) flow = next
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Couldn’t finish. Check the response or cancel and start again." }
-            finally { busy = false }
+            catch (_: Exception) { if (isActive) error = "Couldn’t finish. Check the response or cancel and start again." }
+            finally { if (isActive) busy = false }
         }
     }
 }
@@ -96,11 +103,11 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
     val session = viewModel<ReturnSession>()
     val f = session.flow
     if (session.client !== client || client == null) {
-        LaunchedEffect(client) { session.close() }
+        if (session.client != null) LaunchedEffect(client) { session.close() }
         return session
     }
     if (f == null) {
-        if (session.busy) GlassDialog("Starting sign-in…", {}, DialogAction("Please wait", enabled = false) {}, dismissible = false) { LinearProgressIndicator() }
+        if (session.busy) GlassDialog("Starting sign-in…", session::close, DialogAction("Cancel", onClick = session::close)) { LinearProgressIndicator() }
         return session
     }
     val context = LocalContext.current
@@ -122,6 +129,7 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
             return@LaunchedEffect
         }
         if (!session.opened) { session.opened = true; open() }
+        var poll = true
         while (true) {
             delay(2_000)
             now = System.currentTimeMillis()
@@ -129,10 +137,19 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
                 session.flow = f.copy(phase = "expired")
                 break
             }
+            if (!poll) continue
             val phase = try {
                 if (session.provider == null) client.mcpSignInStatus(session.name, id).phase
                 else client.signInStatus(session.name, id)?.phase
             } catch (e: CancellationException) { throw e }
+            catch (e: HttpError) {
+                if (e.status == 404 && session.provider != null) {
+                    // Manual providers may have no status endpoint.
+                    poll = false
+                    continue
+                }
+                if (e.status in listOf(401, 403, 404)) "failed" else null
+            }
             catch (_: Exception) { null }
             if (phase == null) {
                 if (session.error == null) session.error = "Can’t check sign-in yet. Retrying…"
