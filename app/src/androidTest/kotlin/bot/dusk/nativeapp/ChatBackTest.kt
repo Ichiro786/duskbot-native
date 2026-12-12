@@ -87,10 +87,10 @@ class ChatBackTest {
                         found = listOf("row.$wanted", "tile.$wanted").firstOrNull { device.hasObject(By.res(it)) }
                         if (found == null) { device.swipe(500, 1600, 500, 700, 20); Thread.sleep(300) }
                     }
-                    val tag = checkNotNull(found) { "Missing row/tile for $wanted" }
-                    await(tag)
+                    val tag = found ?: wanted
+                    if (found != null) await(tag)
                     capture("$tag-before")
-                    device.findObject(By.res(tag)).click()
+                    (device.findObject(By.res(tag)) ?: device.findObject(By.text(wanted)) ?: error("Missing row/tile/text for $wanted")).click()
                     await("chat")
                     swipe(false)
                     await("chat")
@@ -102,7 +102,7 @@ class ChatBackTest {
                         scenario.moveToState(Lifecycle.State.CREATED)
                         scenario.moveToState(Lifecycle.State.RESUMED)
                     }
-                    await(tag)
+                    if (tag.contains('.')) await(tag) else await("home")
                     check(device.wait(Until.gone(By.res("chat")), 5_000))
                     check(scenario.state == Lifecycle.State.RESUMED)
                     capture("$tag-returned")

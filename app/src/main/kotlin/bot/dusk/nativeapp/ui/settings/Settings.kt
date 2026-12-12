@@ -561,6 +561,6 @@ internal fun MissingWorkspace(onBack: () -> Unit) {
 @Composable
 internal fun WorkspaceBanner(ws: Workspace) {
     val link by remember(ws) { ws.state.map { it.link }.distinctUntilChanged() }
-        .collectAsStateWithLifecycle(ws.state.value.link)
+        .collectAsStateWithLifecycle(bot.dusk.nativeapp.data.Link.Connecting)
     ConnectionBanner(link, ws.saved.shown, ws::retry, ws::wake)
 }
