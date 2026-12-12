@@ -2,6 +2,12 @@
 
 ## 0.5.0 release candidate
 
+- Browser returns and device sign-in pause during a disconnect and resume on the same workspace. Refresh finishes pending Composio approvals.
+- Email setup seals the address, password and optional server settings together. A failed connection keeps the form open. The phone remembers the workspace signing identity for subsequent sealed submissions.
+- Calls handle immediate hang-up and quick redial. Mute and Speaker keep their TalkBack labels as their state changes.
+- Configured builds register saved workspaces for push, open encrypted previews and match read receipts to the displayed line. Foreground workspaces report presence every 25 seconds.
+- Android requests verification for dusk.bot links. Manual builds with signing configured produce a signed Play bundle and its mapping file. Profile capture has a separate unminified variant.
+
 - Plugins and supported providers share browser sign-in with manual return, expiry, retry and cancellation. For Vercel, copy the whole localhost URL even if the browser reports a connection error. Composio finishes workspace sign-in before opening the app connection. Reconnect preserves old accounts until explicitly disconnected.
 - External pairing and Slack returns ask for confirmation. Notification taps identify the workspace and thread-only links wait for conversation data. Advanced shows registration results.
 - Model controls have larger targets. Custom colours support hue and saturation sliders. CI checks a separate Play bundle and the benchmark covers scrolling.

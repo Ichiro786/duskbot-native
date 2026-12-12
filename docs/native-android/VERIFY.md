@@ -4,7 +4,7 @@ Use JDK 17 and Android SDK 36 from the standalone repository root.
 
 ```sh
 ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :benchmark:compileBenchmarkKotlin :benchmark:compileProfileKotlin
 ./gradlew :app:assembleRelease :app:bundlePlay
 ```
 
@@ -20,7 +20,7 @@ On a clean API 35 emulator with animations enabled, CI runs the following comman
 
 ```sh
 adb shell settings put secure show_ime_with_hard_keyboard 1
-./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest
+./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest,bot.dusk.nativeapp.AccessibilityTest,bot.dusk.nativeapp.CallServiceTest,bot.dusk.nativeapp.AttachmentUiTest,bot.dusk.nativeapp.ChatPartsUiTest,bot.dusk.nativeapp.GenUiUiTest
 ```
 
 The back test dispatches predictive progress, cancel and commit through the activity. It checks the foreground destination, chat semantics and Back after a notification-style link. Compare before, cancelled and returned screenshots in the emulator results when the runner provides additional test output. On a gesture-navigation phone, also inspect the pixels.
@@ -32,7 +32,16 @@ The back test dispatches predictive progress, cancel and commit through the acti
 - Rotate or change font size during a call. Verify the mic stays active, headset and speaker selection work and audio continues with the screen off. Check one notification after recreation. Mute and unmute, end from the notification, then verify capture and the notification stop. Repeat with microphone permission denied and with notifications disabled.
 - On disposable test data, simulate vault failure. Retry and Cancel must preserve the file. Confirm reset separately. Test offline edits, rejected approvals, Retry and Discard after restart.
 
-## Phase 2 device checks
+## Phase 3 integration
+
+- Use isolated test accounts and mock mail. Keep passwords, tokens, return URLs, clipboard data, QR codes and message contents out of screenshots and logs.
+- During browser and device sign-in, switch networks, wait for reconnection and finish without restarting. Switch workspace and confirm a single cancellation. Set the phone clock ahead and verify the workspace decides expiry. Check Composio waiting → Refresh → enabled and a declined flow.
+- Check email setup is hidden without the capability. Test discovery over 45 seconds, a wrong app password, manual IMAP and SMTP, and a mailbox that can only read. Restart the server with its identity intact and confirm one reseal. A replay must fail. On a disposable pairing, change identity and confirm the phone refuses to submit.
+- Pair two workspaces on a push-enabled phone. Rotate the token, check both registrations and verify a preview and a generic fallback. Deliver an old read after a newer message. Forget the inactive workspace and check removal. Inspect presence while viewing a thread, after 25 seconds and after backgrounding.
+- On Android 14 or later, hang up immediately, start twice and redial quickly. Check that the latest call retains its notification and that ending it releases the microphone.
+- After site deployment, install the signed release and run `adb shell pm verify-app-links --re-verify bot.dusk.nativeapp`. Wait for verification and run `adb shell pm get-app-links bot.dusk.nativeapp`. Expect dusk.bot verified. Repeat with a Play-signed installation once its certificate is listed.
+
+## Sign-in and navigation
 
 - On a disposable workspace, test Vercel, a custom MCP server and reconnect from detail and the MCP list. Copy the complete return address directly into the masked dialog. Confirm a mismatched port, path or state fails locally. Check retry, cancel, expiry, rotation and success. Never capture authorization screens, clipboard contents or response bodies in logs or reports.
 - Start Composio with a signed-out bridge. Complete the first sign-in, continue to the app and verify status only after returning. Try a browser provider, Antigravity, Claude and a device-code provider. Follow an MCP card to settings.
@@ -41,8 +50,9 @@ The back test dispatches predictive progress, cancel and commit through the acti
 
 ## Release artifacts
 
-CI builds `:app:bundlePlay` before signing credentials are loaded and checks the bundle archive, profile and absence of the installer permission. For distribution, build again with upload signing configured. Inspect About on the Play build for absence of APK updates. The standalone release APK retains updates.
+CI checks the unsigned Play archive, profile and absence of installer permission. A manual run with signing credentials rebuilds and verifies the AAB with `jarsigner` and uploads `duskbot-native-play-signed` containing the bundle and matching `mapping.txt`. Confirm the signing certificate is the intended upload certificate. Inspect About for absence of APK updates. The standalone release APK retains updates.
 
+For release and Play on manual runs, set all four repository variables or secrets `DUSK_FCM_APP_ID`, `DUSK_FCM_API_KEY`, `DUSK_FCM_PROJECT_ID` and `DUSK_FCM_SENDER_ID`. Secrets take precedence. Use the native registration in project `dusk-bot-514309`. A partial set fails and an empty set disables push. The debug package needs separate Firebase registration.
 
 The manual **Android build** workflow packages a debug update, the arm64 release APK and `SHA256SUMS`. Release signing requires the four `DUSK_ANDROID_KEYSTORE_BASE64`, `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` secrets. Without them the artifact explicitly marks the release APK unsigned.
 
@@ -93,10 +103,10 @@ it once, then `./gradlew :benchmark:connectedBenchmarkAndroidTest`).
 
 ## Capture a baseline profile
 
-Install and pair the benchmark variant on an arm64 device with a visible bot. Run the generator separately from timing measurements.
+Install and pair the unminified profile variant (`:app:assembleProfile`, same .benchmark package as the timing build) on an arm64 device with a visible bot. Run the generator separately from timing measurements.
 
 ```sh
-./gradlew :benchmark:connectedBenchmarkAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.benchmark.ChatBaselineProfile
+./gradlew :benchmark:connectedProfileAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.benchmark.ChatBaselineProfile
 ```
 
 Collect the generated baseline profile from the managed test output, review it against `app/src/main/baseline-prof.txt`, and rebuild to verify `assets/dexopt/baseline.prof`. The hand-written profile remains in place until capture and validation.
