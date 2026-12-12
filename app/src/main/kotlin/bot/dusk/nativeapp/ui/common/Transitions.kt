@@ -118,42 +118,54 @@ internal fun AnimatedVisibilityScope.backProgress(outgoing: Boolean): () -> Floa
     return { progress.value }
 }
 
-// Home can be newly composed on pop. Wait until draw, after both pages have been placed.
+// Home can be newly composed on pop. Resolve the row target in draw, after both pages
+// have been placed, but transform with a plain graphics layer: recording drawContent()
+// into a layer recurses through the shared-element overlay (StackOverflow on close).
 @Composable
 internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnchors, key: String): Modifier {
     val target = remember(anchors, key) { BackMotion.Target<RowAnchors.Target>() }
-    val layer = rememberGraphicsLayer()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val edge = MaterialTheme.colorScheme.outlineVariant
-    return drawWithContent {
+    return graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        if (p == 0f || size.isEmpty()) {
-            drawContent()
-            return@drawWithContent
-        }
-        val rtl = layoutDirection == LayoutDirection.Rtl
+        if (p == 0f || size.isEmpty()) return@graphicsLayer
         val destination = target.resolve(anchors.target(key))
-        val corner = 28.dp.toPx()
+        val corner = with(density) { 28.dp.toPx() }
         val pose = if (destination != null) {
-            BackMotion.containerPose(p, size.width, size.height, destination.row, corner, rtl)
+            BackMotion.containerPose(p, size.width.toFloat(), size.height.toFloat(), destination.row, corner, rtl)
         } else {
-            BackMotion.slidePose(p, size.width, size.height, corner, rtl)
+            BackMotion.slidePose(p, size.width.toFloat(), size.height.toFloat(), corner, rtl)
         }
-        val crop = Size(pose.width / pose.scale, pose.height / pose.scale)
-        val radius = pose.radius / pose.scale
-        layer.record {
-            this@drawWithContent.drawContent()
-            if (destination != null && pose.cover > 0f) drawRect(destination.color, alpha = pose.cover)
-            drawRoundRect(edge, size = crop, cornerRadius = CornerRadius(radius), style = Stroke(2.dp.toPx()))
+        transformOrigin = TransformOrigin(0f, 0f)
+        scaleX = pose.scale
+        scaleY = pose.scale
+        translationX = pose.x
+        translationY = pose.y
+        alpha = pose.alpha
+        clip = true
+        // Crop to the pose box (in unscaled page coordinates) with the morphing radius.
+        shape = object : androidx.compose.ui.graphics.Shape {
+            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: androidx.compose.ui.unit.Density) =
+                androidx.compose.ui.graphics.Outline.Rounded(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = 0f, top = 0f,
+                        right = pose.width / pose.scale, bottom = pose.height / pose.scale,
+                        cornerRadius = CornerRadius(pose.radius / pose.scale),
+                    ),
+                )
         }
-        layer.pivotOffset = Offset.Zero
-        layer.scaleX = pose.scale
-        layer.scaleY = pose.scale
-        layer.translationX = pose.x
-        layer.translationY = pose.y
-        layer.alpha = pose.alpha
-        layer.setRoundRectOutline(Offset.Zero, crop, radius)
-        layer.clip = true
-        drawLayer(layer)
+    }.drawWithContent {
+        drawContent()
+        val p = progress().coerceIn(0f, 1f)
+        if (p > 0f) {
+            val destination = target.resolve(anchors.target(key))
+            if (destination != null) {
+                val pose = BackMotion.containerPose(p, size.width, size.height, destination.row, 28.dp.toPx(), rtl)
+                if (pose.cover > 0f) drawRect(destination.color, alpha = pose.cover)
+            }
+            drawRoundRect(edge, cornerRadius = CornerRadius(28.dp.toPx()), style = Stroke(2.dp.toPx()))
+        }
     }
 }
 
