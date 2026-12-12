@@ -811,7 +811,7 @@ private fun Pill(label: String, enabled: Boolean, strong: Boolean, onClick: () -
 
 /** For a bot whose computer has its own screen (a VM, or a Cloud's own desktop): what it is, and its browser when it has one. */
 @Composable
-fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit, watchDesktop: () -> Unit = {}) {
+fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrowser: () -> Unit, watchDesktop: () -> Unit) {
     GlassSheet(onDismiss, tag = "computer.sheet") { sheet ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

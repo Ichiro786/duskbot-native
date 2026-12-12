@@ -179,7 +179,6 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
     }
     val loaded = rememberProviders(ws, reload) { fresh.also { fresh = false } }
     var adding by remember { mutableStateOf(false) }
-    if (adding) AddAccountSheet(ws, onDismiss = { adding = false }, onAdded = { newId -> reload++; open(newId) })
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("providers")) {
         GlassTopBar("Providers", onBack, subtitle = ws.saved.shown) {
             IconButton(onClick = { adding = true }, modifier = Modifier.testTag("providers.add")) { Icon(Icons.Rounded.Add, "Add an account") }
@@ -209,6 +208,7 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
             }
         }
     }
+    if (adding) AddAccountSheet(ws, onDismiss = { adding = false }, onAdded = { newId -> reload++; open(newId) })
 }
 
 @Composable

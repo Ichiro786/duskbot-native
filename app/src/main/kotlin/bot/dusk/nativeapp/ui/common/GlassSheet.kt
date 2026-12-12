@@ -66,7 +66,7 @@ fun GlassSheet(onDismiss: () -> Unit, tag: String = "sheet", content: @Composabl
             then()
         }
     }
-    OverlayBack(shown, closing) { close() }
+    OverlayBack(shown, closing, peek = .12f) { close() }
     val sheet = remember { SheetScope { then -> close(then) } }
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
     Box(Modifier.fillMaxSize()) {

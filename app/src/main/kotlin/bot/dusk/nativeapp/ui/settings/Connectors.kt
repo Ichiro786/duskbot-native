@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.data.PhoneRefusal
+import bot.dusk.nativeapp.data.Workspace
+import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.MessengerPerson
 import bot.dusk.nativeapp.protocol.MessengerStatus
@@ -143,6 +145,9 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
         pending = null
         tick++
     }
+    val ws = workspace
+    val bots = ws?.state?.collectAsStateWithLifecycle()?.value?.bots.orEmpty()
+    var editing by remember(ws, state.enabled) { mutableStateOf<String?>(null) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     @Suppress("UNUSED_EXPRESSION") tick
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("phoneApps")) {
@@ -191,7 +196,7 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
                     }
                 }
             }
-            BotPhoneAccess(model)
+            BotPhoneAccess(bots) { editing = it }
             Text(
                 "Reminders and Home aren't offered: Android has no system app for them. Messages never send by themselves.",
                 Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -199,6 +204,9 @@ fun PhoneAppsScreen(model: AppModel, onBack: () -> Unit) {
             OutlinedButton(onClick = { confirmDisconnect = true }, Modifier.padding(horizontal = 24.dp).testTag("phoneApps.disconnect")) { Text("Disconnect this phone") }
             Spacer(Modifier.padding(12.dp))
         }
+    }
+    if (ws != null) bots.firstOrNull { it.id == editing }?.let { bot ->
+        BotPhoneAccessSheet(ws, bot) { editing = null }
     }
     if (confirmDisconnect) GlassDialog(
         "Disconnect this phone?",
@@ -214,16 +222,10 @@ private val GRANT_LABELS = listOf("off" to "Off", "read" to "Read", "write" to "
 
 /** Each bot's own access to this phone's apps (PATCH /api/bots/:id phoneApps). The workspace's default is every app. */
 @Composable
-private fun BotPhoneAccess(model: AppModel) {
-    val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return
-    val state by ws.state.collectAsStateWithLifecycle()
-    val snackbar = LocalSnackbar.current
-    val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<String?>(null) }
-    if (state.bots.isEmpty()) return
+private fun BotPhoneAccess(bots: List<Bot>, edit: (String) -> Unit) {
+    if (bots.isEmpty()) return
     SectionLabel("Which bots can use them")
-    state.bots.forEach { bot ->
+    bots.forEach { bot ->
         val apps = bot.phoneApps
         SettingRow(
             bot.name,
@@ -232,13 +234,18 @@ private fun BotPhoneAccess(model: AppModel) {
                 apps.isEmpty() -> "None"
                 else -> apps.entries.joinToString(", ") { (k, v) -> PHONE_APPS.firstOrNull { it.key == k }?.title.orEmpty().ifEmpty { k } + if (v == "read") " (read)" else "" }
             },
-            Icons.Rounded.SmartToy, onClick = { editing = bot.id }, modifier = Modifier.testTag("phoneApps.bot.${bot.id}"),
+            Icons.Rounded.SmartToy, onClick = { edit(bot.id) }, modifier = Modifier.testTag("phoneApps.bot.${bot.id}"),
         )
     }
-    val bot = state.bots.firstOrNull { it.id == editing } ?: return
+}
+
+@Composable
+private fun BotPhoneAccessSheet(ws: Workspace, bot: Bot, onDismiss: () -> Unit) {
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
     val draft = remember(bot.id) { mutableStateMapOf<String, String>().apply { PHONE_APPS.forEach { put(it.key, bot.phoneApps?.get(it.key) ?: if (bot.phoneApps == null) "write" else "off") } } }
     var saving by remember(bot.id) { mutableStateOf(false) }
-    GlassSheet({ editing = null }, tag = "phoneApps.botSheet") { sheet ->
+    GlassSheet(onDismiss, tag = "phoneApps.botSheet") { sheet ->
         Text("${bot.name} on this phone", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp))
         PHONE_APPS.forEach { app ->
             Text(app.title, Modifier.padding(start = 24.dp, top = 12.dp), style = MaterialTheme.typography.labelLarge)
@@ -260,7 +267,7 @@ private fun BotPhoneAccess(model: AppModel) {
                     try {
                         client.patchBot(bot.id, kotlinx.serialization.json.buildJsonObject { put("phoneApps", grants) })
                         ws.refresh()
-                        sheet.close { editing = null }
+                        sheet.close {}
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                         saving = false; snackbar.showSnackbar(chatReason(e))
                     }

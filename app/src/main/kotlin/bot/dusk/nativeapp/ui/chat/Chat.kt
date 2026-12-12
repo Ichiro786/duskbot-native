@@ -17,6 +17,7 @@ import android.content.Intent
 import android.net.Uri
 import bot.dusk.nativeapp.ui.common.OverlayBack
 import bot.dusk.nativeapp.ui.common.predictivePage
+import bot.dusk.nativeapp.ui.common.behindDetail
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -79,6 +80,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
@@ -405,6 +408,7 @@ private fun Conversation(
 
     CompositionLocalProvider(LocalHaze provides haze) {
     Box(Modifier.fillMaxSize().chatBounds(chatBoundsKey(bot?.id, roomId), screen = true).background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
+    Box(Modifier.fillMaxSize().behindDetail(viewing != null || selecting != null)) {
         when {
             messages == null -> Loading(Modifier.fillMaxSize())
             else -> LazyColumn(
@@ -557,8 +561,13 @@ private fun Conversation(
         ) {
             GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { list.animateScrollToItem(0) } }, size = 40)
         }
-            AnimatedVisibility(findOpen, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            AnimatedVisibility(
+                findOpen,
+                enter = if (still) EnterTransition.None else fadeIn() + expandVertically(),
+                exit = if (still) ExitTransition.None else fadeOut() + shrinkVertically(),
+            ) {
                 val shown = remember { Animatable(1f) }
+                LaunchedEffect(findOpen) { if (findOpen) shown.snapTo(1f) }
                 OverlayBack(shown, closing = !findOpen) { findOpen = false; findQuery = "" }
                 Row(
                     Modifier.fillMaxWidth().graphicsLayer { alpha = shown.value }.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -690,10 +699,11 @@ private fun Conversation(
                 else FileChip(split.files.firstOrNull()?.name ?: split.images.firstOrNull()?.name ?: "Attachment", null)
             }
         }
+    }
 
         viewing?.let { path -> ImageViewer(ws, path) { viewing = null } }
         selecting?.let { text -> SelectTextPage(text) { selecting = null } }
-        if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) })
+        if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) }, watchDesktop = openDesktop)
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
         if (modelOpen && bot != null) ModelSheet(ws, bot, threadId, onDismiss = { modelOpen = false }, settings = model.settings, onManageProviders = openProviders)
         PinsDrawer(
@@ -863,23 +873,36 @@ private fun ImageViewer(ws: Workspace, path: String, onClose: () -> Unit) {
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
         )
         val ctx = LocalContext.current
+        val snackbar = LocalSnackbar.current
         val scope = rememberCoroutineScope()
         Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier.size(48.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).clickable(role = Role.Button, onClickLabel = "Share image") {
                     scope.launch {
-                        val bytes = runCatching { ws.client?.attachmentBytes(path) }.getOrNull() ?: return@launch
                         val name = path.substringAfterLast('/').ifBlank { "image.png" }
-                        val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
-                        val file = File(dir, name)
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.writeBytes(bytes) }
-                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                        val uri = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bytes = ws.client?.attachmentBytes(path) ?: return@runCatching null
+                                val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+                                val file = File(dir, name)
+                                file.writeBytes(bytes)
+                                FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+                            }.getOrElse {
+                                if (it is kotlinx.coroutines.CancellationException) throw it
+                                null
+                            }
+                        }
+                        if (uri == null) {
+                            snackbar.showSnackbar("Couldn't share image")
+                            return@launch
+                        }
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "image/*"
                             putExtra(Intent.EXTRA_STREAM, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         runCatching { ctx.startActivity(Intent.createChooser(intent, "Share image")) }
+                            .onFailure { snackbar.showSnackbar("Couldn't share image") }
                     }
                 }.testTag("image.viewer.share"),
                 contentAlignment = Alignment.Center,

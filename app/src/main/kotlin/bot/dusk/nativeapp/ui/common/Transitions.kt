@@ -16,7 +16,15 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -54,10 +62,6 @@ fun Modifier.chatBounds(key: String, screen: Boolean = false): Modifier {
     val shared = LocalSharedScope.current ?: return this
     val scope = LocalScreenScope.current ?: return this
     if (LocalDusk.current.reducedMotion) return this
-    // Only an entering chat may match a row. A settled chat must never shrink on back.
-    if (screen && (scope.transition.currentState != EnterExitState.PreEnter ||
-            scope.transition.targetState != EnterExitState.Visible)
-    ) return this
     return with(shared) {
         this@chatBounds.sharedBounds(
             rememberSharedContentState(key),
@@ -97,23 +101,56 @@ object ScreenMotion {
 fun AnimatedContentTransitionScope<NavBackStackEntry>.homeToChat(home: String): Boolean =
     initialState.destination.route == home && ScreenMotion.isChat(targetState.destination.route)
 
-/** Seek with NavHost so cancelling and committing both continue from the finger. */
+// NavHost seeks by play time and exposes no gesture flag here. Button pops share this
+// linear clock so neither page can outrun the finger during a gesture or its settle.
 @Composable
-internal fun AnimatedVisibilityScope.backLayer(still: Boolean, pushedOver: () -> Boolean): Modifier {
-    if (still) return Modifier
+internal fun AnimatedVisibilityScope.backLayer(outgoing: Boolean): Modifier {
+    val end = if (outgoing) EnterExitState.PostExit else EnterExitState.Visible
     val progress = transition.animateFloat(
-        transitionSpec = { tween(300, easing = LinearEasing) },
+        transitionSpec = { tween(375, easing = LinearEasing) },
         label = "Back",
-    ) { if (it == EnterExitState.PostExit && !pushedOver()) 1f else 0f }
-    return Modifier.backLayer { progress.value }
+    ) { if (it == end) 1f else 0f }
+    return if (outgoing) Modifier.backLayer { progress.value }
+    else Modifier.previousLayer { progress.value }
 }
 
-internal fun Modifier.backLayer(progress: () -> Float) = graphicsLayer {
-    val p = progress().coerceIn(0f, 1f)
-    scaleX = BackMotion.scale(p)
-    scaleY = scaleX
-    translationX = size.width * BackMotion.shift(p)
-    alpha = BackMotion.alpha(p)
-    clip = p > 0f
-    if (clip) shape = RoundedCornerShape(28.dp * p)
+@Composable
+internal fun Modifier.backLayer(progress: () -> Float): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val edge = MaterialTheme.colorScheme.outlineVariant
+    return graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, .5f)
+        scaleX = BackMotion.scale(p)
+        scaleY = scaleX
+        translationX = size.width * BackMotion.shift(p) * (if (rtl) -1f else 1f)
+        alpha = BackMotion.alpha(p)
+        clip = p > 0f
+        if (clip) shape = RoundedCornerShape(28.dp * BackMotion.corner(p))
+    }.drawWithContent {
+        drawContent()
+        val p = progress()
+        if (p > 0f) {
+            val radius = 28.dp.toPx() * BackMotion.corner(p)
+            // The layer clips the outside half of the stroke.
+            drawRoundRect(edge, cornerRadius = CornerRadius(radius), style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.previousLayer(progress: () -> Float): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dark = LocalDusk.current.dark
+    val background = MaterialTheme.colorScheme.background
+    return drawWithContent {
+        drawRect(background)
+        drawContent()
+        drawRect(Color.Black, alpha = BackMotion.scrim(progress().coerceIn(0f, 1f), dark))
+    }.graphicsLayer {
+        val p = progress().coerceIn(0f, 1f)
+        scaleX = BackMotion.previousScale(p)
+        scaleY = scaleX
+        translationX = size.width * BackMotion.previousShift(p) * (if (rtl) -1f else 1f)
+    }
 }

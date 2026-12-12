@@ -1,6 +1,8 @@
 package bot.dusk.nativeapp.ui.rooms
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -52,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -244,9 +247,15 @@ fun BoxScope.PinsDrawer(
                 detectHorizontalDragGestures(onDragStart = { pulled = 0f }) { _, drag -> pulled += drag; if (pulled < -48f) { pulled = 0f; onOpen() } }
             },
     )
-    AnimatedVisibility(open, Modifier.align(Alignment.CenterEnd), enter = slideInHorizontally(motion.offset) { it } + fadeIn(), exit = slideOutHorizontally(motion.offset) { it } + fadeOut()) {
+    val still = LocalDusk.current.reducedMotion
+    AnimatedVisibility(
+        open, Modifier.align(Alignment.CenterEnd),
+        enter = if (still) EnterTransition.None else slideInHorizontally(motion.offset) { it } + fadeIn(),
+        exit = if (still) ExitTransition.None else slideOutHorizontally(motion.offset) { it } + fadeOut(),
+    ) {
         val shown = remember { Animatable(1f) }
-        OverlayBack(shown, closing = !open, onCommit = onClose)
+        LaunchedEffect(open) { if (open) shown.snapTo(1f) }
+        OverlayBack(shown, closing = !open, peek = .12f, onCommit = onClose)
         var drag by remember { mutableFloatStateOf(0f) }
         Column(
             Modifier.fillMaxHeight().width(320.dp).graphicsLayer { translationX = (1f - shown.value) * size.width }.statusBarsPadding().padding(top = 72.dp, bottom = 96.dp, end = 8.dp)

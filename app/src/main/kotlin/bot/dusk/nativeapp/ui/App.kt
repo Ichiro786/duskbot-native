@@ -6,12 +6,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import bot.dusk.nativeapp.ui.theme.Backdrop
 import bot.dusk.nativeapp.ui.theme.LocalBackdrop
+import bot.dusk.nativeapp.ui.theme.LocalDusk
 import androidx.compose.animation.SharedTransitionLayout
 import bot.dusk.nativeapp.ui.common.LocalScreenScope
 import bot.dusk.nativeapp.ui.common.LocalSharedScope
 import bot.dusk.nativeapp.ui.common.ScreenMotion
 import bot.dusk.nativeapp.ui.common.backLayer
 import androidx.compose.foundation.background
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import bot.dusk.nativeapp.ui.common.homeToChat
@@ -37,6 +39,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import bot.dusk.nativeapp.ui.common.LocalDetailMotion
+import bot.dusk.nativeapp.ui.common.DetailMotion
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -266,27 +273,55 @@ private class ScreenNav(private val nav: NavHostController, private val entry: N
 @Composable
 private fun Graph(root: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val still = appearance.reducedMotion
+    var pop by remember { mutableStateOf<Pair<String, String>?>(null) }
     fun NavGraphBuilder.screen(
         route: String,
         arguments: List<NamedNavArgument> = emptyList(),
         content: @Composable AnimatedContentScope.(ScreenNav, NavBackStackEntry) -> Unit,
     ) = composable(route, arguments) { entry ->
-        // On a push the departing entry is immediately below the new top. On back it is
-        // still the top during the gesture, or already popped for a button press.
-        val layer = backLayer(still) { root.previousBackStackEntry == entry }
-        Box(Modifier.fillMaxSize().then(layer).background(MaterialTheme.colorScheme.background)) {
-            content(this@composable, remember(entry) { ScreenNav(root, entry) }, entry)
+        val pair = if (transition.currentState != transition.targetState) pop else null
+        val outgoing = pair?.first == entry.id
+        val incoming = pair?.second == entry.id
+        val layer = if ((outgoing || incoming) && !LocalDusk.current.reducedMotion) backLayer(outgoing) else Modifier
+        val page = Modifier.fillMaxSize().then(layer)
+        val shared = LocalSharedScope.current
+        val chat = ScreenMotion.isChat(route)
+        // Keep the opening match and its transparent parent together until both animations settle.
+        var openingChat by remember(entry) {
+            mutableStateOf(chat && !incoming && transition.currentState == EnterExitState.PreEnter)
+        }
+        if (openingChat && transition.currentState == EnterExitState.Visible && shared?.isTransitionActive != true) {
+            SideEffect { openingChat = false }
+        }
+        Box(if (openingChat) page else page.background(MaterialTheme.colorScheme.background)) {
+            CompositionLocalProvider(
+                LocalDetailMotion provides remember(entry) { DetailMotion() },
+                LocalSharedScope provides if (incoming || (chat && !openingChat)) null else shared,
+            ) {
+                content(this@composable, remember(entry) { ScreenNav(root, entry) }, entry)
+            }
         }
     }
     SharedTransitionLayout {
     CompositionLocalProvider(LocalSharedScope provides this) {
     NavHost(
         root, startDestination = start,
-        enterTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still) },
-        exitTransition = { if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still) },
-        // The previous screen is opaque immediately. Only the outgoing layer moves.
-        popEnterTransition = { EnterTransition.None },
-        popExitTransition = { ExitTransition.None },
+        enterTransition = {
+            pop = null
+            if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still)
+        },
+        exitTransition = {
+            pop = null
+            if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still)
+        },
+        popEnterTransition = {
+            pop = initialState.id to targetState.id
+            EnterTransition.None
+        },
+        popExitTransition = {
+            pop = initialState.id to targetState.id
+            ExitTransition.None
+        },
     ) {
         screen(Routes.PAIR) { nav, _ -> PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
         screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }

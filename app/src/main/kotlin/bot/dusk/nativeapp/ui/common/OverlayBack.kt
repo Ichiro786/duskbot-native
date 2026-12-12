@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,6 +25,7 @@ import kotlinx.coroutines.launch
 internal fun OverlayBack(
     shown: Animatable<Float, AnimationVector1D>,
     closing: Boolean = false,
+    peek: Float = .04f,
     onCommit: () -> Unit,
 ) {
     val still = LocalDusk.current.reducedMotion
@@ -34,7 +37,7 @@ internal fun OverlayBack(
         }
         val start = shown.value.coerceIn(0f, 1f)
         try {
-            events.collect { if (!still) shown.snapTo(start * (1f - it.progress)) }
+            events.collect { if (!still) shown.snapTo(start * (1f - peek * it.progress.coerceIn(0f, 1f))) }
         } catch (cancel: CancellationException) {
             if (!still) scope.launch { shown.animateTo(1f, Motion.effects(false)) }
             throw cancel
@@ -44,11 +47,11 @@ internal fun OverlayBack(
 }
 
 @Composable
-internal fun DismissOnBack(shown: Animatable<Float, AnimationVector1D>, onDismiss: () -> Unit) {
+internal fun DismissOnBack(shown: Animatable<Float, AnimationVector1D>, onDismiss: () -> Unit, peek: Float = .04f) {
     val still = LocalDusk.current.reducedMotion
     val scope = rememberCoroutineScope()
     val closing = remember(shown) { mutableStateOf(false) }
-    OverlayBack(shown, closing.value) {
+    OverlayBack(shown, closing.value, peek) {
         if (closing.value) return@OverlayBack
         closing.value = true
         scope.launch {
@@ -58,14 +61,34 @@ internal fun DismissOnBack(shown: Animatable<Float, AnimationVector1D>, onDismis
     }
 }
 
+// The detail and its list are siblings. Share only the active animation within this entry.
+internal class DetailMotion {
+    val progress = mutableStateOf<(() -> Float)?>(null)
+}
+
+internal val LocalDetailMotion = staticCompositionLocalOf<DetailMotion?> { null }
+
 @Composable
 internal fun Modifier.predictivePage(onDismiss: () -> Unit): Modifier {
     val shown = remember { Animatable(1f) }
-    DismissOnBack(shown, onDismiss)
-    return backLayer { 1f - shown.value }
+    val detail = LocalDetailMotion.current
+    val progress = remember(shown) { { 1f - shown.value } }
+    DisposableEffect(detail, progress) {
+        detail?.progress?.value = progress
+        onDispose { detail?.progress?.value = null }
+    }
+    DismissOnBack(shown, peek = 1f, onDismiss = onDismiss)
+    return backLayer(progress)
         .background(MaterialTheme.colorScheme.background)
         .pointerInput(Unit) { detectTapGestures {} }
 }
 
 // Keep the list available for the peek without exposing its controls to accessibility.
-internal fun Modifier.behindDetail(covered: Boolean) = if (covered) clearAndSetSemantics {} else this
+@Composable
+internal fun Modifier.behindDetail(covered: Boolean): Modifier {
+    if (!covered) return this
+    val hidden = clearAndSetSemantics {}
+    val detail = LocalDetailMotion.current ?: return hidden
+    if (LocalDusk.current.reducedMotion) return hidden
+    return hidden.previousLayer { detail.progress.value?.invoke() ?: 0f }
+}
