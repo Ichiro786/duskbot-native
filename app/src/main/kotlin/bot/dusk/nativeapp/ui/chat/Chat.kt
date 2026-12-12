@@ -250,7 +250,10 @@ fun ChatScreen(
         }
     }
     val unread = bot?.unread ?: room?.unread ?: false
-    LaunchedEffect(threadId, online) { if (online) ws.present(threadId) }
+    androidx.compose.runtime.DisposableEffect(ws, threadId) {
+        onDispose { ws.leaveChat(threadId) }
+    }
+    LaunchedEffect(ws, threadId, online) { ws.present(threadId) }
     LaunchedEffect(threadId, unread, online) {
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }

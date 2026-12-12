@@ -18,6 +18,12 @@ import bot.dusk.nativeapp.BuildConfig
 import bot.dusk.nativeapp.DuskApp
 import bot.dusk.nativeapp.MainActivity
 import bot.dusk.nativeapp.R
+import bot.dusk.nativeapp.protocol.Codec
+import bot.dusk.nativeapp.protocol.Connector
+import bot.dusk.nativeapp.protocol.WorkspaceClient
+import bot.dusk.nativeapp.protocol.previewPublicKey
+import bot.dusk.nativeapp.protocol.registerPush
+import bot.dusk.nativeapp.protocol.unregisterPush
 import bot.dusk.nativeapp.protocol.NotificationRoute
 import bot.dusk.nativeapp.protocol.PushPayload
 import com.google.firebase.FirebaseApp
@@ -25,6 +31,19 @@ import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -43,6 +62,51 @@ object Push {
     private val _token = MutableStateFlow<String?>(null)
     /** The current token once asked for; a refreshed one replaces it, and the workspace is told again. */
     val token: StateFlow<String?> = _token
+
+    // FCM can rotate the token before an activity (or its model) exists.
+    @Volatile var activeId: String? = null
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val registered = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun start(context: Context) {
+        if (app(context) == null) return
+        val vault = Vault(context)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            token.filterNotNull().collectLatest { current ->
+                val places = runCatching { vault.read().places }.getOrNull() ?: return@collectLatest
+                registerInactive(places, activeId) { saved ->
+                    register(vault, saved, current, null)
+                }
+            }
+        }
+    }
+
+    suspend fun register(vault: Vault, saved: SavedPlace, current: String, client: WorkspaceClient?): Boolean? {
+        val id = saved.place.id
+        return locks.getOrPut(id) { Mutex() }.withLock {
+            val contents = vault.read()
+            if (contents.places.none { it.place.id == id && it.token == saved.token }) return@withLock null
+            val privateKey = contents.pushPrivateKey ?: vault.update {
+                if (it.pushPrivateKey != null) it else it.copy(pushPrivateKey = Codec.randomToken())
+            }.pushPrivateKey ?: return@withLock null
+            val publicKey = previewPublicKey(privateKey)
+            val fingerprint = Codec.sha256hex("${saved.token}:$current:$publicKey")
+            val check = registered[id] == fingerprint
+            val result = if (client != null) client.registerPush(current, publicKey, check)
+                else if (id != activeId) saved.withPushClient { it.registerPush(current, publicKey, check) }
+                else null
+            if (result != null) registered[id] = fingerprint
+            result
+        }
+    }
+
+    suspend fun unregister(saved: SavedPlace, client: WorkspaceClient?) {
+        val id = saved.place.id
+        locks.getOrPut(id) { Mutex() }.withLock {
+            registered.remove(id)
+            if (client != null) client.unregisterPush() else saved.withPushClient { it.unregisterPush() }
+        }
+    }
 
     @Synchronized
     private fun app(context: Context): FirebaseApp? {
@@ -63,6 +127,7 @@ object Push {
     /** Asks Firebase for this phone's token; null when push isn't built in or Play services can't give one. */
     suspend fun fetchToken(context: Context): String? {
         app(context) ?: return null
+        val before = _token.value
         val fetched = runCatching {
             suspendCancellableCoroutine { done ->
                 FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
@@ -70,22 +135,38 @@ object Push {
                 }
             }
         }.getOrNull()
-        if (fetched != null) _token.value = fetched
+        if (fetched != null) _token.compareAndSet(before, fetched)
         return fetched
     }
 
     internal fun tokenChanged(token: String) { _token.value = token }
 
     private const val ID = 1
+    const val LINE_ID = "bot.dusk.nativeapp.lineId"
 
     /** Draws a push the way the in-app notices are drawn, one per conversation, so either replaces the other. */
+    @androidx.annotation.WorkerThread
     fun show(context: Context, push: PushPayload) {
-        val manager = NotificationManagerCompat.from(context)
         val prefix = push.environmentId?.let { "$it:" }.orEmpty()
         val tag = prefix + push.threadId
-        if (push.isRead) { runCatching { manager.cancel(tag, ID) }; return }
-        if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (push.isRead) {
+            synchronized(this) {
+                runCatching {
+                    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+                    if (manager.activeNotifications.any { it.id == ID && it.tag == tag && push.clears(it.notification.extras.getString(LINE_ID)) }) {
+                        manager.cancel(tag, ID)
+                    }
+                }
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        // Firebase invokes this on its worker thread. A forgotten place may still have a push in flight.
+        val contents = runCatching { runBlocking { withTimeoutOrNull(2_000) { Vault(context).read() } } }.getOrNull()
+        val saved = contents?.places?.find { it.place.environmentId == push.environmentId }
+        if (contents != null && (contents.places.isEmpty() || push.environmentId != null && saved == null)) return
+        if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            (saved == null || saved.place.id == activeId)) return
         val target = Uri.parse(NotificationRoute.buildOpenUri(push.botId.ifBlank { null }, push.groupId, push.threadId, push.environmentId))
         val open = PendingIntent.getActivity(
             context, push.threadId.hashCode(),
@@ -93,16 +174,17 @@ object Push {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val roomName = NoticeRules.roomName(push.groupId)
-        val layout = NoticeText.layout(push.kind, push.botName, roomName, null, "")
+        val preview = contents?.pushPrivateKey?.let(push::preview)?.takeIf { it.isNotBlank() }
+        val layout = NoticeText.layout(push.kind, push.botName, roomName, null, preview.orEmpty())
         if (!NoticeRules.allows(push.botId.ifBlank { null }, push.kind, layout.mentionsYou)) return
-        // The preview itself is sealed to the phone's key and not read here, so the line says what happened.
-        val line = if (layout.mentionsYou) "Mentioned you" else push.line
+        val line = if (preview != null || layout.mentionsYou) layout.text else push.line
         val built = messaging(context, layout.copy(text = line), null)
+            .apply { extras.putString(LINE_ID, push.id) }
             .setGroup(prefix + NotificationRoute.stackKey(push.botId.ifBlank { null }, push.groupId))
             .apply { push.badge?.let { setNumber(it) } }
             .setContentIntent(open)
             .build()
-        runCatching { manager.notify(tag, ID, built) }
+        notify(context, tag, ID, built)
     }
 
     /**
@@ -129,6 +211,7 @@ object Push {
     }
 
     /** The in-app notice's slot for a conversation, shared with pushes. */
+    @Synchronized
     fun notify(context: Context, threadId: String?, fallbackId: Int, notification: android.app.Notification) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = NotificationManagerCompat.from(context)
@@ -143,4 +226,28 @@ class DuskPushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         PushPayload.from(message.data)?.let { Push.show(applicationContext, it) }
     }
+}
+
+internal suspend fun registerInactive(places: List<SavedPlace>, activeId: String?, send: suspend (SavedPlace) -> Unit) = coroutineScope {
+    for (saved in places) if (saved.place.id != activeId) launch {
+        runCatching { send(saved) }
+        currentCoroutineContext().ensureActive()
+    }
+}
+
+// No workspace activation, snapshot download or wake request for a background registration.
+private suspend fun <T : Any> SavedPlace.withPushClient(send: suspend (WorkspaceClient) -> T): T? {
+    val connector = Connector(place, token, relay)
+    for (route in connector.candidates()) {
+        try {
+            val result = withTimeoutOrNull(8_000) {
+                connector.transport(route).use { send(WorkspaceClient(it)) }
+            }
+            if (result != null) return result
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (e is bot.dusk.nativeapp.protocol.HttpError && e.status == 401) return null
+        }
+    }
+    return null
 }

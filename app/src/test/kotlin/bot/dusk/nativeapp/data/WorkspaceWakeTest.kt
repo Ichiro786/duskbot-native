@@ -44,6 +44,7 @@ private class FakeCloud {
     val wakes = AtomicInteger(0)
     val requests = AtomicInteger(0)
     val helloSent = AtomicBoolean(false)
+    val pushDeleted = AtomicBoolean(false)
     val releaseSend = CountDownLatch(1)
     /** Event frames sent right after hello, in this order. */
     val frames = Collections.synchronizedList(mutableListOf<String>())
@@ -115,6 +116,10 @@ private class FakeCloud {
             }
             !awake.get() -> out.answer(503, "This dusk bot is asleep. It wakes when someone uses it.", "X-Dusk-Cloud-Power" to "asleep", "Retry-After" to "5", "Content-Type" to "text/plain")
             x.path == "/api/bots" -> out.answer(200, "{\"bots\":[{\"id\":\"b\",\"name\":\"Nova\",\"threadId\":\"t\",\"messages\":[]}],\"groups\":[],\"sections\":[],\"cursor\":\"1\",\"computerControl\":{\"b\":{\"held\":true}}}", json)
+            x.path == "/api/mobile/push" && x.method == "DELETE" -> {
+                pushDeleted.set(true)
+                out.answer(200, "{}", json)
+            }
             x.path == "/api/mobile/routes" -> out.answer(200, "{\"https\":[],\"companion\":[]}", json)
             x.path == "/api/events" -> {
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".toByteArray())
@@ -269,6 +274,14 @@ class WorkspaceWakeTest {
 
     private suspend fun Workspace.until(what: String, test: (WorkspaceState) -> Boolean) =
         try { withTimeout(15_000) { state.first(test) } } catch (e: Exception) { throw AssertionError("never $what; last ${state.value.link}", e) }
+
+    @Test fun unregistersInactivePlaceWithoutOpeningWorkspace() = runBlocking<Unit> {
+        cloud.awake.set(true)
+        Push.unregister(place(), null)
+        assertTrue(cloud.pushDeleted.get())
+        assertEquals(1, cloud.requests.get())
+        assertFalse(cloud.helloSent.get())
+    }
 
     @Test fun persistsBehindHungSendAndRestoresARefusal() = runBlocking<Unit> {
         val store = MemoryStore()

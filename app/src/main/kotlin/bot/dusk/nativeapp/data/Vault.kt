@@ -40,6 +40,7 @@ data class VaultContents(
     val account: AccountGrant? = null,
     val pendingSignIn: PendingSignIn? = null,
     val voiceCall: VoiceCallConfig? = null,
+    val pushPrivateKey: String? = null,
 )
 
 /**
@@ -52,7 +53,6 @@ data class VoiceCallConfig(val geminiKey: String, val model: String, val voice: 
 /** Session tokens and relay private keys, sealed with an AES key that never leaves the Android Keystore. */
 class Vault(context: Context) {
     private val file = File(context.noBackupFilesDir, "vault.bin")
-    private val lock = Mutex()
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -110,6 +110,8 @@ class Vault(context: Context) {
     }
 
     companion object {
+        // The background FCM service and the activity access the same file.
+        private val lock = Mutex()
         private const val ALIAS = "dusk.vault.v1"
         fun newRelaySecrets(): RelaySecrets = Codec.createRelaySecrets()
     }

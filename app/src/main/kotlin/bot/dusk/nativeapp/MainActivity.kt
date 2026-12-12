@@ -104,6 +104,7 @@ internal fun AppModel.watchNotices(context: android.app.Application) {
             val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
             if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
             val built = bot.dusk.nativeapp.data.Push.messaging(context, layout, avatar)
+                .apply { extras.putString(bot.dusk.nativeapp.data.Push.LINE_ID, notice.lineId) }
                 .setGroup(env + ":" + NotificationRoute.stackKey(notice.botId, notice.roomId))
                 .setContentIntent(open)
                 .build()

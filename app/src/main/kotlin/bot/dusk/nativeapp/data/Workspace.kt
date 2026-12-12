@@ -40,6 +40,7 @@ import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.reordered
 import bot.dusk.nativeapp.protocol.moveBotsToSection
 import bot.dusk.nativeapp.protocol.presence
+import bot.dusk.nativeapp.protocol.mobilePresence
 import kotlinx.coroutines.flow.first
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
@@ -178,6 +179,7 @@ data class Notice(
     val avatarUrl: String? = null,
     val botName: String? = null,
     val roomName: String? = null,
+    val lineId: String? = null,
 )
 
 /**
@@ -258,6 +260,14 @@ class Workspace(
             run()
         }
         keeping = scope.launch {
+            launch {
+                state.map { it.link is Link.Online }.distinctUntilChanged().collectLatest { online ->
+                    if (online) while (true) {
+                        if (foreground()) reportPresence(false)
+                        delay(25_000)
+                    }
+                }
+            }
             launch { keepLog() }
             keepConversations()
         }
@@ -333,6 +343,7 @@ class Workspace(
     fun stop() {
         loop?.cancel()
         keeping?.cancel()
+        mobileReport?.cancel()
         client?.transport?.close()
         client = null
     }
@@ -714,6 +725,7 @@ class Workspace(
                 val roomId = n.str("groupId")
                 val bot = botId?.let { id -> _state.value.bots.firstOrNull { it.id == id } }
                 _notices.tryEmit(Notice(
+                    lineId = n.str("id"),
                     title = n.str("title") ?: saved.shown,
                     body = n.str("body") ?: n.str("text").orEmpty(),
                     botId = botId,
@@ -835,6 +847,25 @@ class Workspace(
         }.take(6_000)
     }
 
+    private var viewedThread: String? = null
+    private var mobileReport: Job? = null
+
+    private fun reportPresence(away: Boolean) {
+        val linked = client ?: return
+        mobileReport?.cancel()
+        mobileReport = scope.launch { runCatching { linked.mobilePresence(away, viewedThread) } }
+    }
+
+    fun leaveChat(threadId: String) {
+        if (viewedThread == threadId) present()
+    }
+
+    fun away() = reportPresence(true)
+    fun resumePresence() {
+        reportPresence(false)
+        present(viewedThread)
+    }
+
     private val presenceGate = bot.dusk.nativeapp.protocol.PresenceGate()
 
     /**
@@ -842,6 +873,10 @@ class Workspace(
      * an older workspace without the route, or a dropped link, is not worth an error on screen.
      */
     fun present(threadId: String? = null) {
+        if (viewedThread != threadId) {
+            viewedThread = threadId
+            if (foreground()) reportPresence(false)
+        }
         val linked = client ?: return
         if (!presenceGate.due(threadId, System.currentTimeMillis())) return
         scope.launch {

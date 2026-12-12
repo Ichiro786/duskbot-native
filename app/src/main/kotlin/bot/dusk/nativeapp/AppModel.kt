@@ -2,8 +2,7 @@ package bot.dusk.nativeapp
 
 import bot.dusk.nativeapp.ui.chat.ComposerState
 import bot.dusk.nativeapp.data.draftKey
-import bot.dusk.nativeapp.protocol.registerPush
-import bot.dusk.nativeapp.protocol.unregisterPush
+import bot.dusk.nativeapp.data.Push
 import bot.dusk.nativeapp.protocol.exchangeSlack
 import android.app.Application
 import android.net.ConnectivityManager
@@ -151,10 +150,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun onStart(owner: LifecycleOwner) {
             inFront = true
             _workspace.value?.nudge(networkChanged = false)
-            _workspace.value?.present()
+            _workspace.value?.resumePresence()
         }
 
-        override fun onStop(owner: LifecycleOwner) { inFront = false }
+        override fun onStop(owner: LifecycleOwner) {
+            inFront = false
+            _workspace.value?.away()
+        }
     }
 
     private val _wakeOnOpen = MutableStateFlow(true)
@@ -224,6 +226,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } finally { loadingVault = false }
             _vault.value = contents
             accounts.restore(contents.account)
+            if (Push.configured && contents.places.isNotEmpty()) launch { Push.fetchToken(getApplication()) }
             launch { accounts.state.map { it.clouds }.distinctUntilChanged().drop(1).collect { _workspace.value?.retry() } }
             contents.places.firstOrNull { it.place.id == contents.active }?.let(::activate)
                 ?: contents.places.firstOrNull()?.let(::activate)
@@ -245,6 +248,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         ) { updated ->
             save { v -> v.copy(places = v.places.map { if (it.place.id == updated.place.id) updated else it }) }
         }
+        Push.activeId = id
         _workspace.value = workspace
         wakeSetting = viewModelScope.launch {
             val setting = settings.wakeOnOpen(id)
@@ -257,8 +261,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         roomNames = viewModelScope.launch {
             workspace.state.collect { s -> bot.dusk.nativeapp.data.NoticeRules.rememberRooms(s.rooms.associate { it.id to it.name }) }
         }
-        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration?.cancel()
-        if (bot.dusk.nativeapp.data.Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
+        pushRegistration?.cancel()
+        if (Push.configured) pushRegistration = viewModelScope.launch { registerPush(workspace) }
     }
 
     val pushStatus = MutableStateFlow("Waiting for the workspace")
@@ -273,16 +277,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         kotlinx.coroutines.flow.combine(
             workspace.state.map { it.link is bot.dusk.nativeapp.data.Link.Online }.distinctUntilChanged(),
-            bot.dusk.nativeapp.data.Push.token,
+            Push.token,
         ) { online, token -> online to token }.collect { (online, token) ->
             pushStatus.value = if (online) "Registering this phone…" else "Waiting for the workspace"
             if (!online) return@collect
-            val current = token ?: bot.dusk.nativeapp.data.Push.fetchToken(app) ?: run {
+            val current = token ?: Push.fetchToken(app) ?: run {
                 pushStatus.value = "Firebase registration failed. Reconnect to retry."
                 return@collect
             }
             if (token == null) return@collect // fetchToken set it; the next emission registers
-            val delivering = runCatching { workspace.client?.registerPush(current) }.getOrNull()
+            val delivering = runCatching {
+                workspace.client?.let { Push.register(vault, workspace.saved, current, it) }
+            }.getOrNull()
             if (workspace === _workspace.value) pushStatus.value = when (delivering) {
                 true -> "Registered. The workspace can send notifications."
                 false -> "Registered, but the workspace sender isn’t configured."
@@ -460,23 +466,28 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         drafts.keys.removeAll { it.startsWith("${placeId.length}:$placeId|") }
         viewModelScope.launch {
             val current = _workspace.value
+            val saved = _vault.value?.places?.find { it.place.id == placeId } ?: return@launch
+            val linked = current?.takeIf { it.saved.place.id == placeId }?.client
+            val hadPush = Push.configured || _vault.value?.pushPrivateKey != null
             if (current?.saved?.place?.id == placeId) {
                 pushRegistration?.cancel()
-                if (bot.dusk.nativeapp.data.Push.configured) runCatching { current.client?.unregisterPush() }
+                if (hadPush && linked != null) runCatching { Push.unregister(saved, linked) }
                 val deviceId = current.saved.place.deviceId
                 runCatching { if (deviceId != null) current.client?.forgetDevice(deviceId) }
                 runCatching { (current.client?.transport as? bot.dusk.nativeapp.protocol.RelayChannel)?.forget() }
                 current.stop()
-                _workspace.value = null
+                if (current === _workspace.value) { _workspace.value = null; Push.activeId = null }
             }
             runCatching { SealedPlaceStore(getApplication(), placeId).clear() }
             runCatching { settings.forgetPlace(placeId) }
             val next = save { v -> v.copy(places = v.places.filterNot { it.place.id == placeId }, active = if (v.active == placeId) null else v.active) } ?: return@launch
             if (_workspace.value == null) next.places.firstOrNull()?.let(::activate)
+            if (hadPush && linked == null) runCatching { Push.unregister(saved, null) }
         }
     }
 
     override fun onCleared() {
+        Push.activeId = null
         runCatching { connectivity?.unregisterNetworkCallback(network) }
         ProcessLifecycleOwner.get().lifecycle.removeObserver(foreground)
         _workspace.value?.stop()
