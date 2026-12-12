@@ -6,7 +6,10 @@ import kotlinx.coroutines.withTimeout
 data class Connected(val client: WorkspaceClient, val snapshot: Snapshot, val route: String)
 
 /** Opens a paired place over the first of its routes that answers, the one that worked last tried first. */
-class Connector(private val place: Place, private val token: String, private val relay: RelaySecrets?) {
+class Connector(
+    private val place: Place, private val token: String, private val relay: RelaySecrets?,
+    private val pinIdentity: suspend (String) -> Unit = {},
+) {
     companion object {
         val BACKOFF_MS = longArrayOf(1_000, 5_000, 15_000, 60_000, 180_000, 600_000, 1_800_000)
         fun backoff(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.size - 1)]
@@ -82,7 +85,7 @@ class Connector(private val place: Place, private val token: String, private val
         val routes = candidates(extra)
         for (route in routes) {
             val transport = transport(route)
-            val client = WorkspaceClient(transport)
+            val client = WorkspaceClient(transport, pinIdentity)
             try {
                 val snapshot = withTimeout(if (route is Route.Relay) 25_000 else Pairing.timeout(route, routes).coerceAtLeast(6_000)) { client.snapshot(messages) }
                 lastPower = null

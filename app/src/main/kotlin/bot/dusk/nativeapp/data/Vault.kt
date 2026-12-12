@@ -9,6 +9,7 @@ import bot.dusk.nativeapp.protocol.InstaBoxLink
 import bot.dusk.nativeapp.protocol.PendingSignIn
 import bot.dusk.nativeapp.protocol.Place
 import bot.dusk.nativeapp.protocol.RelaySecrets
+import bot.dusk.nativeapp.protocol.SealTrustError
 import bot.dusk.nativeapp.protocol.WireJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +29,11 @@ import javax.crypto.spec.GCMParameterSpec
  * [instabox]: the owner's InstaBox machine this workspace runs on, and the key that resumes it.
  */
 @Serializable
-data class SavedPlace(val place: Place, val token: String, val relay: RelaySecrets? = null, val name: String? = null, val instabox: InstaBoxLink? = null) {
+data class SavedPlace(
+    val place: Place, val token: String, val relay: RelaySecrets? = null,
+    val name: String? = null, val instabox: InstaBoxLink? = null,
+    val sealIdentity: String? = null,
+) {
     val shown: String get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: place.label
 }
 
@@ -42,6 +47,14 @@ data class VaultContents(
     val voiceCall: VoiceCallConfig? = null,
     val pushPrivateKey: String? = null,
 )
+
+internal fun VaultContents.pinIdentity(pairing: SavedPlace, identity: String): VaultContents {
+    val current = places.singleOrNull { it.place.id == pairing.place.id && it.token == pairing.token }
+        ?: throw SealTrustError()
+    if (current.sealIdentity == identity) return this
+    if (current.sealIdentity != null) throw SealTrustError()
+    return copy(places = places.map { if (it === current) it.copy(sealIdentity = identity) else it })
+}
 
 /**
  * Live voice calls through the person's own Gemini API key: the key stays in this sealed vault and goes only to
@@ -84,6 +97,7 @@ class Vault(context: Context) {
         withContext(Dispatchers.IO) {
             try { block() }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: SealTrustError) { throw e }
             catch (e: Exception) { throw java.io.IOException("Could not access saved pairings", e) }
         }
     }

@@ -208,6 +208,7 @@ class Workspace(
     private val foreground: () -> Boolean = { true },
     private val account: CloudAccount? = null,
     private val instabox: InstaBoxClient = InstaBoxClient(),
+    private val pinIdentity: suspend (String) -> Unit = {},
     private val remember: suspend (SavedPlace) -> Unit,
 ) {
     var saved: SavedPlace = initial
@@ -437,7 +438,7 @@ class Workspace(
      * again). A deleted Cloud stops the loop.
      */
     private suspend fun open(extra: List<Route>): Connected? {
-        val connector = Connector(saved.place, saved.token, saved.relay)
+        val connector = Connector(saved.place, saved.token, saved.relay, pinIdentity)
         val first = try { return connector.connect(extra) } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
         val link = saved.instabox
         val instaboxPage = (first.power as? Power.Waking)?.providerPaused == true
@@ -1270,11 +1271,13 @@ class Workspace(
             ?: throw IllegalStateException("The workspace did not return a sealing key")
         suspend fun sendSealed(sealKey: CardSealKey) {
             val sealed = CardSeal.sealCardSecret(value, sealKey, botId, threadId, messageId, requestKey, remember)
+            client.pinIdentity(checkNotNull(sealKey.identity))
             client.saveSecretCard(botId, messageId, threadId, sealed, remember, username = username, address = address)
         }
         try {
             sendSealed(key)
         } catch (e: HttpError) {
+            if (e.status != 409) throw e
             val fresh = (e.answer as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
             if (fresh != null && fresh.keyId != key.keyId) sendSealed(fresh) else throw e
         }

@@ -203,7 +203,7 @@ object UploadMedia {
 }
 
 /** The workspace's HTTP API (server/routes) over whichever route the phone reached it by. */
-class WorkspaceClient(val transport: Transport) {
+class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String) -> Unit = {}) {
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     suspend fun request(method: String, path: String, body: JsonElement? = null, timeoutMs: Long = 20_000): JsonElement? = withContext(Dispatchers.IO) {

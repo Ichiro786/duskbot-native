@@ -70,7 +70,7 @@ internal fun CredentialDialog(
                     catch (e: Exception) {
                         problem = when (e) {
                             is CredentialProblem -> e.description
-                            is SealTrustError -> "Could not verify this workspace. Nothing was sent."
+                            is SealTrustError -> "Could not verify the workspace identity. Check with its owner before pairing again."
                             is HttpError -> when {
                                 (e.answer as? JsonObject)?.str("check") == "wrong_key" -> "The provider rejected this key. Check it and try again."
                                 e.status == 403 -> "Your account lacks permission to do this."

@@ -70,6 +70,7 @@ private suspend fun WorkspaceClient.postSealed(
     val key = sealKey() ?: error("The workspace did not return a sealing key.")
     suspend fun postWith(k: CardSealKey): JsonObject {
         val sealed = SealedFields.sealValues(values, k, purpose, listOfNotNull(provider))
+        pinIdentity(checkNotNull(k.identity))
         return request("POST", path, buildJsonObject {
             if (provider != null) put("provider", provider)
             if (fields.isNotEmpty()) put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))

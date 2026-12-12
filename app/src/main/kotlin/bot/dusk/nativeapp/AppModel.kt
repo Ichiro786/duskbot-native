@@ -245,8 +245,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             foreground = { inFront },
             account = accounts.cloudAccount { _workspace.value?.saved?.place?.takeIf { it.id == id } ?: saved.place },
             instabox = instabox,
+            pinIdentity = { identity ->
+                save { it.pinIdentity(saved, identity) } ?: throw bot.dusk.nativeapp.protocol.SealTrustError()
+            },
         ) { updated ->
-            save { v -> v.copy(places = v.places.map { if (it.place.id == updated.place.id) updated else it }) }
+            save { v -> v.copy(places = v.places.map { if (it.place.id == updated.place.id && it.token == updated.token) it.copy(place = updated.place) else it }) }
         }
         Push.activeId = id
         _workspace.value = workspace

@@ -77,6 +77,15 @@ class Phase2ParityTest {
         answers.add(409 to envelope("third"))
         assertFailsWith<HttpError> { connect() }
         assertEquals(6, ids.size)
+
+        var pin: String? = null
+        val paired = WorkspaceClient(transport) { identity ->
+            if (pin != null && pin != identity) throw SealTrustError()
+            pin = identity
+        }
+        answers.add(409 to envelope("substituted"))
+        assertFailsWith<SealTrustError> { paired.connectEmail(status, "a@example.org", "test") }
+        assertEquals(7, ids.size)
     }
 
     @Test
