@@ -602,6 +602,11 @@ class Workspace(
 
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
     private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item ->
+        val messages = s.bots.firstOrNull { it.threadId == item.threadId }?.messages
+            ?: s.rooms.firstOrNull { it.threadId == item.threadId }?.messages
+        if (messages?.any { it.sendId == item.sendId && !it.id.startsWith(LOCAL) } == true) {
+            return@fold s.copy(failedSends = s.failedSends - item.sendId)
+        }
         val next = s.withMessage(item.threadId, local(item))
         if (item.failed) next.copy(failedSends = next.failedSends + item.sendId) else next
     }
@@ -615,7 +620,8 @@ class Workspace(
             previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
             else -> next
         }
-        s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+        val updated = s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+        if (frame.bot["messages"] != null) updated.withQueued() else updated
     }
 
     private fun keepTranscript(bot: Bot, previous: Bot?): Bot {
@@ -687,7 +693,8 @@ class Workspace(
                 _state.update { s ->
                     val previous = s.rooms.firstOrNull { it.id == id }
                     val next = (if (previous === seen) parsed else Room.from(frame.room, previous)) ?: return@update s
-                    s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                    val updated = s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                    if (frame.room["messages"] != null) updated.withQueued() else updated
                 }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
@@ -948,14 +955,14 @@ class Workspace(
             streamGuard.onThreadLoaded(bot.threadId, msgs, isWorking = bot.busy || bot.threadId in _state.value.working)
             _streaming.value = streamGuard.liveSnapshot()
         }
-        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }) }
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }).withQueued() }
     }
 
     fun loadRoom(roomId: String, threadId: String) = act { client ->
         val page = client.older(threadId, null)
         streamGuard.onThreadLoaded(threadId, page.messages, isWorking = threadId in _state.value.working)
         _streaming.value = streamGuard.liveSnapshot()
-        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }) }
+        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }).withQueued() }
     }
 
     /** Branches into a fresh conversation with [botId]; answers its thread, or null when the workspace refused. */
