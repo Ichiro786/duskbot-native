@@ -3,6 +3,7 @@ package bot.dusk.nativeapp
 import bot.dusk.nativeapp.ui.chat.ComposerState
 import bot.dusk.nativeapp.data.draftKey
 import bot.dusk.nativeapp.data.Push
+import bot.dusk.nativeapp.data.pinIdentity
 import bot.dusk.nativeapp.protocol.exchangeSlack
 import android.app.Application
 import android.net.ConnectivityManager
