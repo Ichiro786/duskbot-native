@@ -47,7 +47,7 @@ class StreamGuard(private val maxIdsPerThread: Int = 128) {
 
     /**
      * Handles `content.delta` for assistant text.
-     * Returns the updated accumulated text if accepted, or null if the delta belongs to an already-completed
+     * Returns true if accepted, or false if the delta belongs to an already-completed
      * turn, an already-settled message, a mismatched turn, or a replayed prefix of an already-settled reply.
      */
     fun onContentDelta(
@@ -56,27 +56,25 @@ class StreamGuard(private val maxIdsPerThread: Int = 128) {
         messageId: String?,
         delta: String,
         isWorking: Boolean,
-    ): String? {
-        if (delta.isEmpty()) return null
-        if (turnId != null && isTurnCompleted(threadId, turnId)) return null
-        if (messageId != null && isMessageSettled(threadId, messageId)) return null
+    ): Boolean {
+        if (delta.isEmpty()) return false
+        if (turnId != null && isTurnCompleted(threadId, turnId)) return false
+        if (messageId != null && isMessageSettled(threadId, messageId)) return false
         val currentTurn = activeTurns[threadId]
-        if (currentTurn != null && turnId != null && currentTurn != turnId) return null
+        if (currentTurn != null && turnId != null && currentTurn != turnId) return false
         if (currentTurn == null && turnId != null) {
             activeTurns[threadId] = turnId
         }
-        val existing = liveBuffers[threadId]?.toString().orEmpty()
-        val candidate = existing + delta
         // Guard against legacy frames (no turnId/messageId) replaying text of an already-settled assistant reply when idle.
         if (!isWorking && turnId == null && messageId == null) {
             val settled = settledTexts[threadId]
-            if (!settled.isNullOrEmpty() && settled.startsWith(candidate)) {
-                return null
+            if (!settled.isNullOrEmpty() && settled.startsWith(liveBuffers[threadId]?.toString().orEmpty() + delta)) {
+                return false
             }
         }
         val buf = liveBuffers.getOrPut(threadId) { StringBuilder() }
         buf.append(delta)
-        return buf.toString()
+        return true
     }
 
     /** Handles `turn.completed`, `turn.failed`, `turn.interrupted`, or `turn.aborted`. */

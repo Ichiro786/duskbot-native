@@ -34,8 +34,10 @@ class StreamGuardAndComposerTest {
     fun completedTurnNeverReentersLiveStreamingOnSseReplay() {
         val guard = StreamGuard()
         assertTrue(guard.onTurnStarted("t1", "turn-1"))
-        assertEquals("Hello ", guard.onContentDelta("t1", "turn-1", "m1", "Hello ", isWorking = true))
-        assertEquals("Hello world", guard.onContentDelta("t1", "turn-1", "m1", "world", isWorking = true))
+        assertTrue(guard.onContentDelta("t1", "turn-1", "m1", "Hello ", isWorking = true))
+        assertEquals("Hello ", guard.liveSnapshot()["t1"])
+        assertTrue(guard.onContentDelta("t1", "turn-1", "m1", "world", isWorking = true))
+        assertEquals("Hello world", guard.liveSnapshot()["t1"])
 
         guard.onTurnEnded("t1", "turn-1")
         assertTrue(guard.onMessageAdded("t1", assistantMessage("m1", "Hello world"), patch = false))
@@ -43,13 +45,14 @@ class StreamGuardAndComposerTest {
 
         // Simulated SSE reconnect replaying the same completed turn & deltas
         assertFalse(guard.onTurnStarted("t1", "turn-1"))
-        assertNull(guard.onContentDelta("t1", "turn-1", "m1", "Hello ", isWorking = false))
-        assertNull(guard.onContentDelta("t1", null, "m1", "Hello ", isWorking = false))
+        assertFalse(guard.onContentDelta("t1", "turn-1", "m1", "Hello ", isWorking = false))
+        assertFalse(guard.onContentDelta("t1", null, "m1", "Hello ", isWorking = false))
         assertTrue(guard.liveSnapshot().isEmpty())
 
         // A genuinely new turn streams normally
         assertTrue(guard.onTurnStarted("t1", "turn-2"))
-        assertEquals("Next reply", guard.onContentDelta("t1", "turn-2", "m2", "Next reply", isWorking = true))
+        assertTrue(guard.onContentDelta("t1", "turn-2", "m2", "Next reply", isWorking = true))
+        assertEquals("Next reply", guard.liveSnapshot()["t1"])
     }
 
     @Test
@@ -65,7 +68,7 @@ class StreamGuardAndComposerTest {
         assertTrue(guard.isMessageSettled("t1", "m1"))
 
         // Legacy frame without turnId/messageId replaying settled reply prefix while idle is dropped
-        assertNull(guard.onContentDelta("t1", null, null, "Completed", isWorking = false))
+        assertFalse(guard.onContentDelta("t1", null, null, "Completed", isWorking = false))
         assertTrue(guard.liveSnapshot().isEmpty())
     }
 

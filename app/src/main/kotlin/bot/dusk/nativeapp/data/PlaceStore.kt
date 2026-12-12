@@ -68,7 +68,7 @@ class SealedPlaceStore(context: Context, placeId: String) : PlaceStore {
             dir.mkdirs()
             val temp = File(dir, "$name.tmp")
             temp.writeBytes(seal(text.toByteArray()))
-            if (!temp.renameTo(File(dir, name))) temp.delete()
+            java.nio.file.Files.move(temp.toPath(), File(dir, name).toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
             Unit
         }
     }

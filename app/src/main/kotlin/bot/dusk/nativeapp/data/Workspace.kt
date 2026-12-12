@@ -220,6 +220,7 @@ class Workspace(
     private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
     val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
     private val streamGuard = StreamGuard()
+    private var publishStream: Job? = null
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -234,6 +235,7 @@ class Workspace(
     private val clearing = mutableMapOf<String, Job>()
     private val outbox = Outbox()
     private val sending = Mutex()
+    private val writing = Mutex()
     @Volatile private var queued: List<Outgoing> = emptyList()
     @Volatile private var wantWake = false
     @Volatile private var heard = false
@@ -335,7 +337,7 @@ class Workspace(
         client = null
     }
 
-    private fun wanted() = wantWake || queued.isNotEmpty()
+    private fun wanted() = wantWake || queued.any { !it.failed }
 
     private fun queue(change: Outbox.() -> Unit) {
         outbox.change()
@@ -346,19 +348,18 @@ class Workspace(
     private suspend fun restore() {
         val store = store ?: return
         val span = AsyncTrace("dusk.restore").apply { begin() }
-        try { restoreFrom(store) } finally { span.end() }
+        try { writing.withLock { restoreFrom(store) } } finally { span.end() }
     }
 
     private suspend fun restoreFrom(store: PlaceStore) {
         runCatching { store.connectionLog() }.getOrNull()?.let { log.restore(ConnectionLog.decode(it)) }
         val kept = runCatching { store.snapshot() }.getOrNull()
         val waiting = runCatching { store.outbox() }.getOrNull()
+        if (waiting != null) queue { waiting.items.forEach { add(it) } }
         _state.update { s ->
             var next = if (kept != null && !s.loaded) s.copy(loaded = true, bots = kept.bots, rooms = kept.rooms, sections = kept.sections) else s
-            waiting?.items?.forEach { item -> next = next.withMessage(item.threadId, local(item)) }
-            next
+            next.withQueued()
         }
-        if (waiting != null) sending.withLock { queue { waiting.items.forEach { add(it) } } }
     }
 
     private suspend fun keepLog() {
@@ -474,7 +475,7 @@ class Workspace(
             throw first
         }
         log.add("Can't reach the workspace (${MachineWake.brief(first)}); InstaBox says the machine is ${machine.word}${if (machine.word == "running" && !machine.ready) ", not ready" else ""}")
-        val held = System.currentTimeMillis() < wakeHeldUntil && queued.isEmpty()
+        val held = System.currentTimeMillis() < wakeHeldUntil && queued.none { !it.failed }
         when (machine.state) {
             MachineState.Running -> throw first
             MachineState.Failed -> throw InstaBoxError(200, "machine_${machine.word}", InstaBoxProblem.NotFound)
@@ -593,13 +594,17 @@ class Workspace(
                 rooms = nextRooms,
                 sections = connected.snapshot.sections,
                 steerQueue = connected.snapshot.queued,
+                control = connected.snapshot.control,
                 working = emptySet(),
             ).withQueued()
         }
     }
 
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
-    private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item -> s.withMessage(item.threadId, local(item)) }
+    private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item ->
+        val next = s.withMessage(item.threadId, local(item))
+        if (item.failed) next.copy(failedSends = next.failedSends + item.sendId) else next
+    }
 
     /** Applies a parsed `bot` frame; [parsed] was built against [seen], and is built again if the bot changed since. */
     private fun applyBot(frame: Frame.BotChanged, id: String, seen: Bot?, parsed: Bot) = _state.update { s ->
@@ -745,8 +750,12 @@ class Workspace(
             } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
-                val updated = streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working) ?: return
-                _streaming.update { it + (thread to updated) }
+                if (!streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working)) return
+                // Coalesce token bursts. Read the current buffers so a landed reply cannot reappear.
+                if (publishStream?.isActive != true) publishStream = scope.launch {
+                    delay(16)
+                    _streaming.value = streamGuard.liveSnapshot()
+                }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
                 streamGuard.onTurnEnded(thread, frame.turnId)
@@ -835,9 +844,16 @@ class Workspace(
         }
     }
 
-    fun act(block: suspend (WorkspaceClient) -> Unit) {
+    fun act(block: suspend (WorkspaceClient) -> Unit) = actThen({}, block)
+
+    fun actThen(done: (Boolean) -> Unit, block: suspend (WorkspaceClient) -> Unit) {
         scope.launch {
-            try { block(need()) } catch (e: Exception) { report(e) }
+            var accepted = false
+            try {
+                block(need())
+                accepted = true
+            } catch (e: Exception) { report(e) }
+            finally { done(accepted) }
         }
     }
 
@@ -868,9 +884,9 @@ class Workspace(
         val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, followUp)
         _state.update { it.withMessage(threadId, local(item)).copy(failedSends = it.failedSends - sendId) }
         scope.launch {
-            sending.withLock {
-                queue { add(item) }
-                runCatching { store?.saveOutbox(outbox) }
+            persist {
+                if (items.any { it.sendId == sendId && it.failed }) remove(sendId)
+                add(item)
             }
             when (_state.value.link) {
                 is Link.Online -> flush()
@@ -880,21 +896,31 @@ class Workspace(
         }
     }
 
+    private suspend fun persist(change: Outbox.() -> Unit) = writing.withLock {
+        queue(change)
+        try { store?.saveOutbox(outbox) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { _errors.tryEmit("Couldn’t save the outgoing queue. Keep the app open until delivery.") }
+    }
+
     private suspend fun flush() {
         val done = sending.withLock {
             val client = client ?: return
-            val drained = outbox.flush(
+            // Snapshot only persisted sends. Never hold the disk lock while waiting for the network.
+            val batch = writing.withLock { Outbox(queued.filterNot { it.failed }) }
+            batch.flush(
                 send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId, followUp = it.followUp) },
                 report = { result ->
+                    persist {
+                        remove(result.item.sendId)
+                        if (result is Flushed.Refused) add(result.item.copy(failed = true))
+                    }
                     if (result is Flushed.Refused) {
                         _state.update { it.copy(failedSends = it.failedSends + result.item.sendId) }
                         report(result.reason)
                     }
                 },
             )
-            queued = outbox.items
-            runCatching { store?.saveOutbox(outbox) }
-            drained
         }
         if (!done && _state.value.link is Link.Online) scope.launch {
             delay(5_000)
@@ -903,7 +929,7 @@ class Workspace(
     }
 
     fun discardFailed(threadId: String, sendId: String) {
-        scope.launch { sending.withLock { queue { remove(sendId) }; runCatching { store?.saveOutbox(outbox) } } }
+        scope.launch { persist { remove(sendId) } }
         _state.update { s ->
             fun drop(list: List<Message>?) = list?.filterNot { it.sendId == sendId && it.id.startsWith(LOCAL) }
             s.copy(
@@ -914,7 +940,7 @@ class Workspace(
         }
     }
 
-    fun answer(botId: String, threadId: String, message: Message, reply: CardReply) = act { it.answerCard(botId, threadId, message, reply) }
+    fun answer(botId: String, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
 
     fun loadThread(botId: String, threadId: String) = act { client ->
         val bot = client.switchTask(botId, threadId) ?: return@act
@@ -1152,7 +1178,7 @@ class Workspace(
         val prior = queued.firstOrNull { it.sendId == sendId }
         val replyToId = prior?.replyToId ?: message.replyToId
         val mentions = prior?.mentions?.takeIf { it.isNotEmpty() } ?: message.mentions
-        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions)
+        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions, followUp = prior?.followUp)
     }
 
     suspend fun deleteBot(botId: String) {

@@ -1,6 +1,6 @@
 package bot.dusk.nativeapp.protocol
 
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,6 +52,21 @@ class OutboxTest {
         assertFalse(Outbox.refusedForGood(HttpError(401, null)))
         assertFalse(Outbox.refusedForGood(HttpError(503, null)))
         assertFalse(Outbox.refusedForGood(IOException("timeout")))
+    }
+
+    @Test fun restartDuringSend() = runBlocking {
+        val first = Outgoing("b", null, "t", "hi", null, "1", 0, followUp = "queue")
+        val second = first.copy(sendId = "2")
+        val box = Outbox(listOf(first))
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { box.flush({ awaitCancellation() }, {}) }
+        box.add(second)
+        val restarted = Outbox.decode(box.encode())
+        job.cancelAndJoin()
+        assertEquals(listOf(first, second), restarted.items)
+        restarted.flush({ if (it == first) throw HttpError(400, null) }, {})
+        val again = Outbox.decode(restarted.encode())
+        assertEquals(listOf(first.copy(failed = true)), again.items)
+        assertTrue(again.flush({ error("refused message resent") }, {}))
     }
 
     @Test fun survivesBeingWrittenDown() {

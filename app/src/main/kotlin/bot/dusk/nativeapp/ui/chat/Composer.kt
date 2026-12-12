@@ -184,6 +184,7 @@ class ComposerState {
     var text by mutableStateOf(TextFieldValue(""))
     val uploads = mutableStateListOf<Upload>()
     var replyTo by mutableStateOf<Message?>(null)
+    internal var savingEdit by mutableStateOf(false)
     var editing by mutableStateOf<Message?>(null)
     var picker by mutableStateOf(false)
 
@@ -195,7 +196,7 @@ class ComposerState {
 
     val busyUploading get() = uploads.any { it.path == null && it.failed == null }
     val hasFailedUploads get() = uploads.any { it.failed != null }
-    val canSend get() = !busyUploading && !hasFailedUploads && (text.text.isNotBlank() || uploads.any { it.path != null })
+    val canSend get() = !savingEdit && !busyUploading && !hasFailedUploads && (text.text.isNotBlank() || uploads.any { it.path != null })
 
     fun insert(addition: String) {
         val current = text.text
@@ -938,13 +939,25 @@ fun Composer(
     val useInline = remember(inline, prefs.voiceInlineDictation) { prefs.voiceInlineDictation && inline.isAvailable() }
     val canDictate = remember(useInline) { useInline || voiceIntent.resolveActivity(context.packageManager) != null }
 
+    fun sent() {
+        state.clear()
+        state.restored = true
+        draftScope.launch { saveDraft() }
+        onSent()
+    }
+
     fun sendNow(followUp: String?) {
         val editing = state.editing
         if (editing != null && botId != null) {
             val text = state.text.text.trim()
             val kept = splitAttachments(editing.text)
             val full = composeMessage(text, kept.images, kept.files)
-            workspace.act { it.edit(botId, threadId, editing.id, full) }
+            if (state.savingEdit) return
+            state.savingEdit = true
+            workspace.actThen({ accepted ->
+                state.savingEdit = false
+                if (accepted && state.editing === editing && state.text.text.trim() == text) sent()
+            }) { it.edit(botId, threadId, editing.id, full) }
         } else {
             val outgoing = if (roomId != null) everyoneCommand(state.outgoing()) else state.outgoing()
             workspace.send(
@@ -952,11 +965,8 @@ fun Composer(
                 mentions = if (roomId != null) mentioned(outgoing, members) else emptyList(),
                 followUp = if (working) followUp else null,
             )
+            sent()
         }
-        state.clear()
-        state.restored = true
-        draftScope.launch { saveDraft() }
-        onSent()
     }
 
     val query = if (roomId != null) state.mentionQuery() else null

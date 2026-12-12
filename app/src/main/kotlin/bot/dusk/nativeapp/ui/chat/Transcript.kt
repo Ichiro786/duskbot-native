@@ -379,6 +379,15 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
     var sent by remember(message.id) { mutableStateOf<String?>(null) }
     var showPreview by rememberSaveable(message.id) { mutableStateOf(false) }
     var undoSent by remember(message.id) { mutableStateOf(false) }
+    var pending by remember(message.id) { mutableStateOf(false) }
+    fun answer(label: String, choice: CardReply) {
+        if (pending || botId == null) return
+        pending = true
+        workspace.answer(botId, threadId, message, choice) { accepted ->
+            pending = false
+            if (accepted) sent = label
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     val warn = facts.kind == CardKind.Purchase
     Column(
@@ -442,9 +451,13 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
                 )
                 val requestId = card.str("requestId")
                 if (facts.undoable && !facts.undone && !undoSent && requestId != null) {
-                    TextButton(onClick = { undoSent = true; workspace.act { it.undoCard(threadId, requestId) } }, modifier = Modifier.testTag("card.undo")) { Text("Undo") }
+                    TextButton(enabled = !pending, onClick = {
+                        pending = true
+                        workspace.actThen({ accepted -> pending = false; undoSent = accepted }) { it.undoCard(threadId, requestId) }
+                    }, modifier = Modifier.testTag("card.undo")) { Text("Undo") }
                 }
             }
+            pending -> Text("Sending…")
             settled != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.CheckCircle, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -454,7 +467,7 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
             botId == null -> Text("Answer this on the computer", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
             else -> {
                 options.forEachIndexed { index, option ->
-                    val choose = { sent = option; workspace.answer(botId, threadId, message, CardReply.Choose(option)) }
+                    val choose = { answer(option, CardReply.Choose(option)) }
                     val deny = option.equals("Deny", true) || option.equals("No", true)
                     when {
                         index == 0 && !deny -> Button(onClick = choose, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("card.option")) { Text(option) }
@@ -467,9 +480,9 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
                         reply, { reply = it }, Modifier.fillMaxWidth(), placeholder = { Text("Or answer in your own words") },
                         shape = RoundedCornerShape(20.dp), maxLines = 4,
                     )
-                    if (reply.isNotBlank()) Button(onClick = { sent = reply; workspace.answer(botId, threadId, message, CardReply.Answer(reply.trim())) }, modifier = Modifier.align(Alignment.End)) { Text("Send answer") }
+                    if (reply.isNotBlank()) Button(onClick = { answer(reply, CardReply.Answer(reply.trim())) }, modifier = Modifier.align(Alignment.End)) { Text("Send answer") }
                 }
-                TextButton(onClick = { sent = "Dismissed"; workspace.answer(botId, threadId, message, CardReply.Dismiss) }, modifier = Modifier.align(Alignment.End)) { Text("Dismiss") }
+                TextButton(onClick = { answer("Dismissed", CardReply.Dismiss) }, modifier = Modifier.align(Alignment.End)) { Text("Dismiss") }
             }
         }
     }

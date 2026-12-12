@@ -17,12 +17,14 @@ data class Outgoing(
     val mentions: List<String> = emptyList(),
     /** How a message sent while the bot works meets the running turn: steer, queue or restart (shared/follow-up.ts). */
     val followUp: String? = null,
+    val failed: Boolean = false,
 )
 
 sealed interface Flushed {
-    data class Sent(val item: Outgoing) : Flushed
+    val item: Outgoing
+    data class Sent(override val item: Outgoing) : Flushed
     /** The workspace refused it for good (it will refuse a retry too): [reason] says why. */
-    data class Refused(val item: Outgoing, val reason: Throwable) : Flushed
+    data class Refused(override val item: Outgoing, val reason: Throwable) : Flushed
 }
 
 /**
@@ -45,23 +47,23 @@ class Outbox(items: List<Outgoing> = emptyList()) {
     fun remove(sendId: String) = queue.removeAll { it.sendId == sendId }
 
     /**
-     * Sends from the front until one doesn't go through: each sent or refused one leaves the queue and is reported; one
+     * Sends from the front until one doesn't go through: refusals remain visible but are skipped until explicit retry; one
      * that may not have arrived (no answer, the workspace asleep or failing) stays at the front and the flush stops.
      */
-    suspend fun flush(send: suspend (Outgoing) -> Unit, report: (Flushed) -> Unit): Boolean {
+    suspend fun flush(send: suspend (Outgoing) -> Unit, report: suspend (Flushed) -> Unit): Boolean {
         while (true) {
-            val next = queue.firstOrNull() ?: return true
+            val next = queue.firstOrNull { !it.failed } ?: return true
             try {
                 send(next)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!refusedForGood(e)) return false
-                queue.removeFirst()
+                queue[queue.indexOf(next)] = next.copy(failed = true)
                 report(Flushed.Refused(next, e))
                 continue
             }
-            queue.removeFirst()
+            queue.remove(next)
             report(Flushed.Sent(next))
         }
     }
