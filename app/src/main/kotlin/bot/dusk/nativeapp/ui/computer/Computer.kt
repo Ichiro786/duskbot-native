@@ -780,7 +780,7 @@ private fun KeyChip(label: String?, icon: ImageVector?, description: String, key
     val ink = MaterialTheme.colorScheme.onSurface
     val haptic = rememberHaptic()
     Box(
-        Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.08f))
+        Modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.08f))
             .clickable(role = Role.Button, onClickLabel = description) { haptic(Haptic.TAP); session.inputs(BrowserInput.key(key)) }
             .padding(horizontal = 12.dp)
             .testTag("browser.key.${key.name.lowercase()}"),
@@ -794,7 +794,7 @@ private fun KeyChip(label: String?, icon: ImageVector?, description: String, key
 @Composable
 private fun BarIcon(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tint: Color = MaterialTheme.colorScheme.onSurface) {
     Box(
-        modifier.size(44.dp).clip(CircleShape)
+        modifier.size(48.dp).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
             .graphicsLayer { alpha = if (enabled) 1f else 0.38f },
         contentAlignment = Alignment.Center,
@@ -804,7 +804,7 @@ private fun BarIcon(icon: ImageVector, label: String, onClick: () -> Unit, modif
 @Composable
 private fun FloatingIcon(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
-        modifier.size(44.dp).glass(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        modifier.size(48.dp).glass(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp)) }
 }

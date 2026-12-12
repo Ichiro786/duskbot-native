@@ -170,7 +170,7 @@ data class McpServerDraft(
     fun validate(): String? {
         val cleanName = name.trim().lowercase()
         if (cleanName.isBlank()) return "Enter a server name"
-        if (!NAME_REGEX.matches(cleanName)) return "Name must start with a letter or number (letters, numbers, -, _)"
+        if (!NAME_REGEX.matches(cleanName)) return "Use up to 32 characters, starting with a letter (letters, numbers, -, _)"
         if (type == "http") {
             val u = url.trim()
             if (!u.startsWith("http://") && !u.startsWith("https://")) return "Enter a valid http:// or https:// URL"
@@ -202,7 +202,7 @@ data class McpServerDraft(
     }
 
     companion object {
-        private val NAME_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+        private val NAME_REGEX = Regex("^[a-z][a-z0-9_-]{0,31}$")
 
         fun fromServer(server: McpServer): McpServerDraft = McpServerDraft(
             name = server.name,

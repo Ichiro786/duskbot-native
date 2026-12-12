@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -168,7 +170,7 @@ private fun CustomColorSheet(start: Color, onDismiss: () -> Unit, onPick: (Color
     val color = hsv(hue, sat, value)
     var hex by remember { mutableStateOf(BotColors.hex(start)) }
     GlassSheet(onDismiss, tag = "colors.sheet") { sheet ->
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Custom colour", style = MaterialTheme.typography.titleLarge)
             Text("Kept on this phone. The workspace keeps the nearest of its colours.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Box(Modifier.size(240.dp).aspectRatio(1f).testTag("colors.wheel")) {
@@ -195,8 +197,14 @@ private fun CustomColorSheet(start: Color, onDismiss: () -> Unit, onPick: (Color
                     drawCircle(color, 10.dp.toPx(), at)
                 }
             }
+            Text("Hue", style = MaterialTheme.typography.labelLarge)
+            Slider(hue, { hue = it; hex = BotColors.hex(hsv(hue, sat, value)) },
+                Modifier.semantics { contentDescription = "Hue" }, valueRange = 0f..359f)
+            Text("Saturation", style = MaterialTheme.typography.labelLarge)
+            Slider(sat, { sat = it; hex = BotColors.hex(hsv(hue, sat, value)) },
+                Modifier.semantics { contentDescription = "Saturation" })
             Text("Brightness", style = MaterialTheme.typography.labelLarge)
-            Slider(value, { value = it.coerceIn(0.15f, 1f); hex = BotColors.hex(hsv(hue, sat, value)) }, Modifier.testTag("colors.value"))
+            Slider(value, { value = it.coerceIn(0.15f, 1f); hex = BotColors.hex(hsv(hue, sat, value)) }, Modifier.semantics { contentDescription = "Brightness" }.testTag("colors.value"))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(44.dp).background(color, CircleShape))
                 OutlinedTextField(

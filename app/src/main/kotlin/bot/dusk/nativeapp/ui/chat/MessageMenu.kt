@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -250,7 +251,7 @@ private fun ReactionBar(mine: Set<String>, modifier: Modifier, onPick: (String) 
     val scheme = MaterialTheme.colorScheme
     val still = LocalDusk.current.reducedMotion
     Row(
-        modifier.glass(CircleShape, surface = Surface.Overlay, style = LocalDusk.current.chat).padding(horizontal = 6.dp, vertical = 4.dp).testTag("menu.reactions"),
+        modifier.glass(CircleShape, surface = Surface.Overlay, style = LocalDusk.current.chat).padding(horizontal = 6.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()).testTag("menu.reactions"),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Reaction.ALL.forEachIndexed { index, emoji ->
@@ -261,7 +262,7 @@ private fun ReactionBar(mine: Set<String>, modifier: Modifier, onPick: (String) 
                 pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium))
             }
             Box(
-                Modifier.size(44.dp)
+                Modifier.size(48.dp)
                     .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
                     .background(if (chosen) scheme.primaryContainer else Color.Transparent, CircleShape)
                     .clickable(role = Role.Button, onClickLabel = if (chosen) "Remove $emoji" else "React $emoji") { onPick(emoji) }
@@ -284,7 +285,7 @@ private fun ActionCard(groups: List<List<MenuItem>>, appear: () -> Float, modifi
             group.forEach { item ->
                 val tint = if (item.destructive) scheme.error else scheme.onSurface
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .clickable(role = Role.Button) { onPick(item) }
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                         .graphicsLayer { alpha = appear() }
@@ -439,7 +440,7 @@ fun PinnedBar(text: String, onOpen: () -> Unit, onUnpin: (() -> Unit)?) {
             Text(text.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (onUnpin != null) Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Unpin", onClick = onUnpin).testTag("chat.unpin"),
+            Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Unpin", onClick = onUnpin).testTag("chat.unpin"),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.PushPin, "Unpin", Modifier.size(18.dp), tint = scheme.onSurfaceVariant) }
     }
