@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
@@ -71,7 +70,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -86,7 +84,6 @@ import bot.dusk.nativeapp.protocol.SignIn
 import bot.dusk.nativeapp.protocol.SignInFlow
 import bot.dusk.nativeapp.protocol.cancelSignIn
 import bot.dusk.nativeapp.protocol.checkProvider
-import bot.dusk.nativeapp.protocol.finishSignIn
 import bot.dusk.nativeapp.protocol.installProgress
 import bot.dusk.nativeapp.protocol.installProvider
 import bot.dusk.nativeapp.protocol.providers
@@ -291,7 +288,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
     var busy by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<Note?>(null) }
     var flow by remember { mutableStateOf<SignInFlow?>(null) }
-    var code by remember(flow?.flowId) { mutableStateOf("") }
+    val returns = signInReturnDialog(client) { changed() }
     var progress by remember { mutableStateOf<Float?>(null) }
     var signingOut by remember { mutableStateOf(false) }
     fun openPage(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
@@ -333,7 +330,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
         changed()
     }
     val editable = client != null && !p.readOnly
-    val canSignIn = editable && !p.keyed && !p.missing && p.signedIn != true && (p.signIn == SignIn.PasteCode || p.signIn == SignIn.DeviceCode)
+    val canSignIn = editable && !p.keyed && !p.missing && p.signedIn != true && (p.signIn == SignIn.PasteCode || p.signIn == SignIn.Browser || p.signIn == SignIn.DeviceCode)
     fun busyMark(label: String): @Composable () -> Unit = { if (busy == label) LoadingIndicator(Modifier.size(28.dp)) }
 
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -363,22 +360,9 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
                         }
                         f.url?.let { url -> Button(onClick = { openPage(url) }, modifier = Modifier.fillMaxWidth()) { Text("Open sign-in page") } }
                     }
-                    SignIn.PasteCode -> {
-                        Text("Sign in on the page that opened, then paste the code it shows.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        f.url?.let { url -> FilledTonalButton(onClick = { openPage(url) }, modifier = Modifier.fillMaxWidth()) { Text("Open sign-in page again") } }
-                        OutlinedTextField(
-                            code, { code = it.take(600) }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), singleLine = true, placeholder = { Text("Code") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                            shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().testTag("provider.code"),
-                        )
-                        Button(enabled = code.isNotBlank() && busy == null, modifier = Modifier.fillMaxWidth(), onClick = {
-                            val flowId = f.flowId ?: return@Button
-                            run("finish") { client!!.finishSignIn(p.id, flowId, code); code = ""; flow = null; changed(); "${p.name} is signed in" }
-                        }) { Text(if (busy == "finish") "Signing in…" else "Finish sign-in") }
-                    }
                     else -> Unit
                 }
-                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } }; code = ""; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
+                TextButton(onClick = { f.flowId?.let { fid -> scope.launch { runCatching { client?.cancelSignIn(p.id, fid) } } }; flow = null }, modifier = Modifier.align(Alignment.End)) { Text("Cancel sign-in") }
             }
         }
 
@@ -418,10 +402,11 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, changed: (
         }
         if (canSignIn && flow == null) SettingRow(
             "Sign in",
-            if (p.signIn == SignIn.DeviceCode) "Approve this workspace with a code" else "Sign in on the provider's page, then paste its code",
+            if (p.signIn == SignIn.DeviceCode) "Approve this workspace with a code" else "Sign in in your browser and return here",
             Icons.AutoMirrored.Rounded.Login,
             onClick = {
-                run("signin") {
+                if (p.signIn != SignIn.DeviceCode) returns.start(checkNotNull(client), p.id, provider = p.signIn)
+                else run("signin") {
                     val started = client!!.startSignIn(p.id) ?: throw IllegalStateException()
                     if (started.done) { changed(); "${p.name} is signed in" } else { flow = started; started.url?.let(::openPage); null }
                 }

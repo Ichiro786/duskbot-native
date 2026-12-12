@@ -307,6 +307,7 @@ fun ConnectorCardView(
     botId: String?,
     threadId: String,
     onManageApp: ((String) -> Unit)? = null,
+    openMcp: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -347,6 +348,9 @@ fun ConnectorCardView(
         }
         if (connector.description.isNotBlank()) Text(connector.description, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         val err = localError ?: connector.error
+        if (connector.isMcp && !connected && openMcp != null) {
+            TextButton(onClick = openMcp) { Text("Open MCP servers") }
+        }
         if (!err.isNullOrBlank()) Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)
         when {
             connector.stopped && !connected -> SettledLine("Stopped before connecting", positive = false)

@@ -201,6 +201,7 @@ fun ChatScreen(
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit = { _, _ -> },
     openPlugin: (String) -> Unit = {},
+    openMcp: () -> Unit = {},
     openDesktop: () -> Unit = {},
     openCall: (String?) -> Unit = {},
     openProviders: () -> Unit = {},
@@ -254,7 +255,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openDesktop, openCall, openProviders, openBotChat, openComputer)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openMcp, openDesktop, openCall, openProviders, openBotChat, openComputer)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -274,6 +275,7 @@ private fun Conversation(
     openProfile: () -> Unit,
     openBrowser: (thread: String?, url: String?) -> Unit,
     openPlugin: (String) -> Unit,
+    openMcp: () -> Unit,
     openDesktop: () -> Unit,
     openCall: (String?) -> Unit,
     openProviders: () -> Unit,
@@ -503,7 +505,7 @@ private fun Conversation(
                             onOpenBrowser = if (bot != null) ({ url -> openBrowser(threadId, url) }) else null,
                         )
                         message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
-                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin)
+                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin, openMcp = openMcp)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
                         message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.failedReply != null -> FailedReplyCardView(

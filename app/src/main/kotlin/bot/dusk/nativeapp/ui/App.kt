@@ -516,6 +516,7 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
                 onBack = { nav.popBackStack() }, openProfile = { nav.navigate(Routes.profile(botId)) },
                 openBrowser = { thread, url -> nav.navigate(Routes.browser(botId, thread, url)) },
                 openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
+                openMcp = { nav.navigate(Routes.MCP_SERVERS) },
                 openDesktop = { nav.navigate(Routes.desktopViewer(botId)) },
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
                 openProviders = { nav.navigate(Routes.PROVIDERS) },
