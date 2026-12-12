@@ -332,6 +332,7 @@ class Phase2ParityTest {
             catalog = listOf(
                 ConnectorCatalogCard("slack", "Slack", "Team chat", listOf("Communication")),
                 ConnectorCatalogCard("stripe", "Stripe", "Payments", listOf("Finance")),
+                ConnectorCatalogCard("vercel", "Vercel", "Hosting", listOf("Code")),
             ),
             connected = ConnectedAppsAnswer(
                 services = mapOf(
@@ -342,6 +343,8 @@ class Phase2ParityTest {
             ),
             remoteApps = listOf(
                 RemoteMcpApp("linear", "Linear", "Issue tracker", "https://mcp.linear.app/mcp", listOf("Code")),
+                RemoteMcpApp("vercel", "Vercel", "Hosting", "https://mcp.vercel.com", listOf("Code")),
+                RemoteMcpApp("public", "Public", "Data", "https://example.org", listOf("Code"), auth = "none"),
             ),
             servers = listOf(
                 McpServer("whop", "http", "https://mcp.whop.com/mcp", null, emptyList(), true, "signed-in", null, null, null, JsonObject(emptyMap())),
@@ -352,6 +355,9 @@ class Phase2ParityTest {
             logins = LoginsOverview(OnePasswordStatus(false), 0),
         )
 
+        assertTrue(entries.any { it.kind == PluginKind.RemoteMcp && it.remoteUrl == "https://mcp.vercel.com" })
+        assertTrue(entries.any { it.id == "vercel" && it.kind == PluginKind.Composio })
+        assertFalse(entries.single { it.id == "public" }.requiresOAuth)
         // Connected entries sort first, then needsReconnect, then alphabetical
         val connectedFirst = entries.takeWhile { it.connected }
         assertTrue(connectedFirst.any { it.id == "stripe" })

@@ -194,7 +194,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             add(Entry("About", "Updates & what's new", "Workspace updates and release notes", Icons.Rounded.SystemUpdate, Routes.UPDATES))
             add(Entry("About", "Send feedback", "Report an issue or share ideas", Icons.Rounded.Feedback, Routes.FEEDBACK))
         }
-        add(Entry("About", "About", "Version ${BuildConfig.VERSION_NAME} · licences", Icons.Rounded.Info, Routes.ABOUT, "app updates"))
+        add(Entry("About", "About", "Version ${BuildConfig.VERSION_NAME} · licences", Icons.Rounded.Info, Routes.ABOUT, if (BuildConfig.BUILD_TYPE == "play") "version" else "app updates"))
     }
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("settings")) {
         GlassTopBar("Settings", onBack)

@@ -502,29 +502,45 @@ fun PluginDetailScreen(
     var confirmDisconnectOp by remember { mutableStateOf(false) }
     var showOpConnectDialog by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var awaitingOAuth by remember { mutableStateOf<Pair<Boolean, String?>?>(null) } // viaComposioConnect to mcpServerName
+    var awaitingOAuth by rememberSaveable(ws.saved.place.id, appId) { mutableStateOf<String?>(null) }
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
+
+    fun refreshConnection() {
+        val name = awaitingOAuth
+        if (name.isNullOrEmpty()) {
+            awaitingOAuth = null
+            statusNotice = null
+            reload++
+            return
+        }
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val client = checkNotNull(ws.client)
+                when (client.composioConnectAppStatus(appId).status) {
+                    "connected" -> {
+                        client.setMcpServerEnabled(name, true)
+                        awaitingOAuth = null
+                        statusNotice = null
+                        toast("Connected $appId")
+                    }
+                    "waiting" -> statusNotice = "Waiting for approval. Refresh after signing in."
+                    else -> {
+                        awaitingOAuth = null
+                        statusNotice = "Connection didn’t finish. Try Connect again."
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { statusNotice = "Couldn’t check the connection. Try refreshing." }
+            finally { busy = false; reload++ }
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, ws.client) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && awaitingOAuth != null) {
-                val (viaCc, srvName) = awaitingOAuth!!
-                awaitingOAuth = null
-                scope.launch {
-                    if (viaCc) {
-                        val res = runCatching { ws.client?.composioConnectAppStatus(appId) }.getOrNull()
-                        if (res?.status == "connected" && !srvName.isNullOrBlank()) {
-                            try {
-                                checkNotNull(ws.client).setMcpServerEnabled(srvName, true)
-                                toast("Connected $appId")
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { toast(pluginError(e, appId)) }
-                        }
-                    }
-                    reload++
-                }
-            }
+            if (event == Lifecycle.Event.ON_RESUME && awaitingOAuth != null) refreshConnection()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -542,7 +558,7 @@ fun PluginDetailScreen(
     }
 
     fun openExternalUrl(url: String?): Boolean {
-        if (!safeAuthorizationUrl(url)) {
+        if (url == null || !safeAuthorizationUrl(url)) {
             toast("The workspace did not return an authorization link.")
             return false
         }
@@ -555,7 +571,7 @@ fun PluginDetailScreen(
         when (outcome) {
             is ConnectorConnectOutcome.OpenAuthUrl -> {
                 if (openExternalUrl(outcome.url)) {
-                    awaitingOAuth = outcome.viaComposioConnect to outcome.mcpServerName
+                    awaitingOAuth = outcome.mcpServerName.orEmpty()
                     statusNotice = "Finish signing in to $label in your browser, then return here."
                 }
             }
@@ -599,7 +615,7 @@ fun PluginDetailScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = pluginError(e, label)
+                val msg = "Couldn’t start sign-in for $label. Check the workspace and retry."
                 statusNotice = msg
                 toast(msg)
             } finally {
@@ -611,7 +627,7 @@ fun PluginDetailScreen(
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("plugin.detail")) {
         val entry = (state as? PluginLoad.Ready)?.value?.entries?.firstOrNull { it.id == appId }
         GlassTopBar(entry?.label ?: appId, onBack) {
-            IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+            IconButton(onClick = ::refreshConnection) { Icon(Icons.Rounded.Refresh, "Refresh") }
         }
         when (val s = state) {
             PluginLoad.Loading -> Loading(Modifier.fillMaxWidth().padding(32.dp))
@@ -661,7 +677,7 @@ fun PluginDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                            TextButton(onClick = { statusNotice = null; reload++ }, modifier = Modifier.align(Alignment.End)) {
+                            TextButton(onClick = ::refreshConnection, modifier = Modifier.align(Alignment.End)) {
                                 Text("Refresh status")
                             }
                         }
@@ -725,8 +741,9 @@ fun PluginDetailScreen(
                                         scope.launch {
                                             try {
                                                 val client = ws.client ?: throw IllegalStateException("Not connected")
-                                                client.addMcpServer(name = item.id, type = "http", url = item.remoteUrl, enabled = true)
-                                                signIn.start(client, item.id)
+                                                val name = item.id.removePrefix("remote:")
+                                                client.addMcpServer(name = name, type = "http", url = item.remoteUrl, enabled = true)
+                                                if (item.requiresOAuth) signIn.start(client, name) else toast("Added ${item.label}")
                                                 reload++
                                             } catch (e: CancellationException) { throw e }
                                             catch (e: Exception) { toast(pluginError(e, item.label)) }
@@ -750,7 +767,7 @@ fun PluginDetailScreen(
                                     )
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
+                                    if (item.requiresOAuth) Button(
                                         enabled = !busy,
                                         onClick = {
                                             ws.client?.let { signIn.start(it, server.name) } ?: toast("Not connected")

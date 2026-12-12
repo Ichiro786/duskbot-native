@@ -121,7 +121,7 @@ internal fun signInReturnDialog(client: WorkspaceClient?, success: (ReturnSessio
     var now by remember(f) { mutableLongStateOf(System.currentTimeMillis()) }
     fun open() {
         if (!safeAuthorizationUrl(f.url) || runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(f.url)))
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(requireNotNull(f.url))))
             }.isFailure) session.error = "Couldn’t open the sign-in page."
     }
     LaunchedEffect(f, busy) {

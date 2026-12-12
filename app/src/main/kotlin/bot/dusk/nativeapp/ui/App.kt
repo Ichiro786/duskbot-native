@@ -565,6 +565,7 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             CompositionLocalProvider(LocalScreenScope provides this) {
                 ChatScreen(
                     model, botId = null, roomId = roomId, thread = null, focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
+                    openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
                     openMcp = { nav.navigate(Routes.MCP_SERVERS) },
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
                     openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },

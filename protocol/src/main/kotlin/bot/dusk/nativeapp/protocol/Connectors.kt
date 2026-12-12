@@ -275,6 +275,7 @@ data class MarketplaceEntry(
     val mcpServerName: String? = null,
     val domain: String? = null,
     val logo: String? = null,
+    val requiresOAuth: Boolean = true,
 )
 
 /** Merges catalog, connected status, remote MCP directory, hosted MCP, native connectors, and custom MCP servers. */
@@ -369,9 +370,12 @@ object Marketplace {
         for (app in remoteApps) {
             val match = workspaceServers.firstOrNull { sameEndpoint(it.url, app.url) }
             if (match != null) claimedServers += match.name
-            if (!seenIds.add(app.id)) continue
+            // A Composio slug can also be a vendor MCP endpoint (for example Vercel).
+            val id = if (app.id in seenIds) "remote:${app.id}" else app.id
+            if (!seenIds.add(id)) continue
             entries += MarketplaceEntry(
-                id = app.id, kind = PluginKind.RemoteMcp, label = app.label, description = app.description,
+                id = id, kind = PluginKind.RemoteMcp, label = if (id == app.id) app.label else "${app.label} · MCP",
+                description = app.description, requiresOAuth = app.auth != "none",
                 category = normalizeCategory(app.categories.firstOrNull()),
                 connected = match?.enabled == true && !match.needsSignIn,
                 needsReconnect = match?.enabled == true && match.needsSignIn,
@@ -647,7 +651,7 @@ suspend fun WorkspaceClient.continueComposioApp(slug: String, serverName: String
     val appRes = composioConnectAppStart(slug)
     return when (appRes.status) {
         "connected" -> {
-            if (!enabled) runCatching { setMcpServerEnabled(serverName, true) }
+            if (!enabled) setMcpServerEnabled(serverName, true)
             ConnectorConnectOutcome.AlreadyConnected
         }
         "started" -> {
