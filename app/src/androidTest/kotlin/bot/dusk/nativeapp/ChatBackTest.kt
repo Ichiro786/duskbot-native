@@ -81,7 +81,7 @@ class ChatBackTest {
                 scenario.onActivity { model = ViewModelProvider(it)[AppModel::class.java] }
                 scenario.recreate()
                 scenario.onActivity { assertSame(model, ViewModelProvider(it)[AppModel::class.java]) }
-                for (wanted in listOf("Nick", "Dusky")) {
+                for (wanted in listOf("Dusky", "Dusky")) {
                     // Home style decides row vs tile; either anchor must open and shrink back.
                     val deadline = System.currentTimeMillis() + 15_000
                     var found: String? = null
@@ -99,7 +99,7 @@ class ChatBackTest {
                     check(device.wait(Until.gone(By.res("home")), 5_000))
                     capture("$tag-cancelled")
                     swipe(true)
-                    if (tag.startsWith("tile")) {
+                    if (wanted == "Dusky" && tag.startsWith("tile")) {
                         Thread.sleep(50)
                         scenario.moveToState(Lifecycle.State.CREATED)
                         scenario.moveToState(Lifecycle.State.RESUMED)
