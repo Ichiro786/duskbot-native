@@ -1,6 +1,6 @@
 # Android store and privacy drafts
 
-For review only. The build remains **0.5.0**. Consider **1.0** after [release verification](VERIFY.md), owner approval and the decisions below.
+For review only. The Android build is **1.0.0**. Play publication remains separate and requires [release verification](VERIFY.md), owner approval and the decisions below.
 
 ## Store listing
 

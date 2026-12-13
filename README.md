@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/native-android/assets/duskbot-native-1.0.0-banner.jpg" alt="DuskBot Native 1.0.0 — Fully native. Built in Jetpack Compose and Kotlin. Beautifully smooth for Android." width="100%">
+
 # DuskBot Native
 
 **Your DuskBot workspace, in a native Android app.**
@@ -36,11 +38,11 @@ Pick the home layout and conversation style separately. **AMOLED Pixel** is the 
 
 ## Install and pair
 
-1. Choose a signed APK from [Releases](https://github.com/Ichiro786/duskbot-native/releases) and verify its checksum. See the [0.5.0 candidate notes](docs/native-android/CHANGELOG.md) for changes under review.
+1. Choose a signed APK from [Releases](https://github.com/Ichiro786/duskbot-native/releases) and verify its checksum. See the [1.0.0 release notes](docs/native-android/CHANGELOG.md).
 2. Install it on Android 8.0 or later. For an upgrade, match the existing package and signing identity.
 3. Open the app and scan your workspace’s pairing QR or enter its pairing code. See the [architecture notes](docs/native-android/ARCHITECTURE.md) for pairing and connection details.
 
-> **Debug prerelease.** The test signing key is public by design and is not a production signing identity. Check the release’s `SHA256SUMS`. Push while the app is closed and other parity features are not finished.
+> **1.0.0.** Install the signed release APK and check `SHA256SUMS`. Closed-app push is included as gated plumbing and needs the Firebase Android app registration described in the release notes; in-app notices work without it.
 
 ## Build locally
 

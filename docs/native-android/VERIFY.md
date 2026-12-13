@@ -1,4 +1,4 @@
-# Android 0.5.0 release checks
+# Android 1.0.0 release checks
 
 Use JDK 17 and Android SDK 36 from the standalone repository root.
 
@@ -56,7 +56,7 @@ For release and Play on manual runs, set all four repository variables or secret
 
 The manual **Android build** workflow packages a debug update, the arm64 release APK and `SHA256SUMS`. Release signing requires the four `DUSK_ANDROID_KEYSTORE_BASE64`, `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` secrets. Without them the artifact explicitly marks the release APK unsigned.
 
-Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release certificate with `apksigner verify --print-certs`. The updater matches `duskbot-native-0.5.0-debug.apk` or `duskbot-native-0.5.0-release.apk` and requires the checksum file alongside the matching APK. Never publish an unsigned build. Artifact creation does not publish a GitHub release.
+Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release certificate with `apksigner verify --print-certs`. The updater matches `duskbot-native-1.0.0-debug.apk` or `duskbot-native-1.0.0-release.apk` and requires the checksum file alongside the matching APK. Never publish an unsigned build. Artifact creation does not publish a GitHub release.
 
 ## Pair it, using a test workspace
 

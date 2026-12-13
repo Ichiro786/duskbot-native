@@ -1,4 +1,4 @@
-# Android 0.5.0 release candidate
+# Android 1.0.0 known issues
 
 ## Device checks still required
 

@@ -1,6 +1,31 @@
 # dusk native for Android: changes
 
-## 0.5.0 release candidate
+![DuskBot Native 1.0.0](assets/duskbot-native-1.0.0-banner.jpg)
+
+## 1.0.0 — Fully native. Beautifully smooth.
+
+DuskBot Native 1.0.0 is the first stable release of a fully native Android client for your DuskBot workspace, built in Kotlin and Jetpack Compose with Material 3 Expressive motion. It is not a WebView or Capacitor shell: chats, rooms, pinned bots, browser and computer control, plugins, calls, settings and pairing are designed for Android from the ground up.
+
+Open a bot and the conversation grows out of its Home row; swipe back and it shrinks home again. Pin your favourite bots into a wide sliding carousel, pair a workspace by QR, link or code, sign in to plugins from your phone, and keep working with drafts, offline recovery, background calls and accessibility support throughout.
+
+### Highlights
+
+- **Beautiful onboarding:** Scan QR, Paste pairing link or Enter code, with destination review, segmented code entry, clipboard detection, collapsible server address, keyboard-safe layout and scanner recovery.
+- **Predictive back that feels right:** agent chats and rooms deterministically shrink into their originating row or pinned card, with slow-hold, cancel and button-back handling and no launcher-exit or ghost overlay.
+- **Pinned bots carousel:** wide sliding cards with next-card peek, spring settle, dynamic scale, corner morph and avatar/text parallax.
+- **Settings and dialogs:** grouped searchable settings, proper credential dialogs, Appearance controls including Hide message footer, themes, AMOLED support and reduced motion.
+- **Plugin sign-in on the phone:** browser OAuth with paste-the-full-localhost-callback support for MCP plugins such as Vercel, plus Composio, provider and Slack return flows with expiry, retry and cancellation.
+- **Browser and computer control:** reliable tap, drag, pinch, dialog and Take control handling, bot-aware desktop selection, retained frames and trackpad support.
+- **Calls:** background microphone foreground service with notification Mute and End, accessibility labels and crash-safe hang-up/redial.
+- **Accessibility and reliability:** TalkBack headings and announcements, 200% text, larger targets, drafts, offline send recovery, vault/settings recovery and streaming performance work.
+- **Sealed email, gated honestly:** the client seals mailbox credentials and refuses plaintext fallback. It becomes live only with a compatible sealed-email server release; older servers keep the request-card route. No server was deployed as part of this Android release.
+- **Push plumbing, gated honestly:** registration, encrypted previews, read-state and cold-start routing are included, but closed-app Firebase push still needs the Android Firebase app registration and build inputs. This release does not claim live FCM push or Play Store publication.
+
+### Install
+
+Download the signed arm64-v8a APK from the GitHub release, verify it against `SHA256SUMS`, and install it over the previous signed build. Android 8.0 or later and a compatible DuskBot workspace are required.
+
+### Detailed changes
 
 - First launch offers QR scanning, pasting and manual entry. Pairing links show the destination for review, and replacing a saved connection requires confirmation. Cancelling keeps the current workspace.
 - Pixel Home has wide pinned cards with motion as you scroll. Tonal and Ink keep their compact tiles. All three let you drag freely and settle near a tile after a fling.
