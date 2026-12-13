@@ -51,7 +51,7 @@ object Updater {
         _state.value = UpdateState.Checking
         job = scope.launch {
             _state.value = try {
-                val newest = Releases.fetch(http, BuildConfig.BUILD_TYPE)
+                val newest = Releases.fetch(http, BuildConfig.BUILD_TYPE, Build.SUPPORTED_ABIS.toList())
                 if (newest != null && Releases.compare(newest.version, installed) > 0) UpdateState.Available(newest)
                 else UpdateState.UpToDate(newest?.version)
             } catch (e: CancellationException) {

@@ -82,14 +82,24 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::No release signing secrets (DUSK_ANDROID_KEYSTORE_BASE64, DUSK_ANDROID_KEYSTORE_PASSWORD, DUSK_ANDROID_KEY_ALIAS, DUSK_ANDROID_KEY_PASSWORD): the release APK is unsigned and must be signed before it installs."
           fi
-      - name: Build release APK and signed Play bundle
+      - name: Build release APKs (arm64-v8a + armeabi-v7a) and signed Play bundle
         if: github.event_name == 'workflow_dispatch'
         env:
           DUSK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.DUSK_ANDROID_KEYSTORE_PASSWORD }}
           DUSK_ANDROID_KEY_ALIAS: ${{ secrets.DUSK_ANDROID_KEY_ALIAS }}
           DUSK_ANDROID_KEY_PASSWORD: ${{ secrets.DUSK_ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleRelease
+          version=$(sed -n 's/^ *versionName = "\([0-9.]*\)".*/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a; do
+            ./gradlew :app:assembleRelease -PduskReleaseAbi="$abi"
+            if [ "${{ steps.key.outputs.signed }}" = true ]; then
+              cp app/build/outputs/apk/release/app-release.apk "dist/duskbot-native-$version-release-$abi.apk"
+            else
+              cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/duskbot-native-$version-release-$abi-UNSIGNED.apk"
+            fi
+          done
           if [ "${{ steps.key.outputs.signed }}" = true ]; then
             ./gradlew :app:bundlePlay --rerun-tasks
             bundle=app/build/outputs/bundle/play/app-play.aab
@@ -104,41 +114,37 @@ jobs:
             app/build/outputs/bundle/play/app-play.aab
             app/build/outputs/mapping/play/mapping.txt
           if-no-files-found: error
-      - name: Check release APK
+      - name: Check release APKs
         id: apk
         if: github.event_name == 'workflow_dispatch'
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          if [ "${{ steps.key.outputs.signed }}" = true ]; then
-            apk=app/build/outputs/apk/release/app-release.apk
-            "$tools/apksigner" verify --print-certs "$apk" | grep -v -i "sha-1"
-            name=duskbot-native-release-arm64-v8a
-          else
-            apk=app/build/outputs/apk/release/app-release-unsigned.apk
-            name=duskbot-native-release-arm64-v8a-UNSIGNED
-          fi
-          if "$tools/aapt2" dump badging "$apk" | grep -q "application-debuggable"; then echo "::error::release APK is debuggable"; exit 1; fi
-          abis=$(unzip -l "$apk" | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
-          if [ "$abis" != "arm64-v8a " ]; then echo "::error::release APK holds native code for: $abis"; exit 1; fi
-          unzip -l "$apk" | grep -q 'assets/dexopt/baseline.prof' || { echo "::error::no baseline profile"; exit 1; }
-          mkdir -p dist
-          if [ "${{ steps.key.outputs.signed }}" = true ]; then
-            version=$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            cp "$apk" "dist/duskbot-native-$version-release.apk"
-          else
-            cp "$apk" "dist/$name.apk"
-          fi
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then name=duskbot-native-release-apks
+          else name=duskbot-native-release-apks-UNSIGNED; fi
+          for abi in arm64-v8a armeabi-v7a; do
+            apk=$(ls dist/duskbot-native-*-release-$abi*.apk)
+            test -f "$apk"
+            if [ "${{ steps.key.outputs.signed }}" = true ]; then
+              "$tools/apksigner" verify --print-certs "$apk" | grep -v -i "sha-1"
+            fi
+            if "$tools/aapt2" dump badging "$apk" | grep -q "application-debuggable"; then echo "::error::$apk is debuggable"; exit 1; fi
+            abis=$(unzip -l "$apk" | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            if [ "$abis" != "$abi " ]; then echo "::error::$apk holds native code for: $abis (expected $abi)"; exit 1; fi
+            unzip -l "$apk" | grep -q 'assets/dexopt/baseline.prof' || { echo "::error::no baseline profile in $apk"; exit 1; }
+            {
+              echo "### $(basename "$apk")"
+              echo "- $(stat -c %s "$apk") bytes, native code: $abis"
+              echo "- $("$tools/aapt2" dump badging "$apk" | head -1)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
           (cd dist && sha256sum *.apk > SHA256SUMS)
           echo "path=dist/" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          {
-            echo "### $name"
-            echo "- \`$(basename "$apk")\`, $(stat -c %s "$apk") bytes, native code: $abis"
-            echo "- $("$tools/aapt2" dump badging "$apk" | head -1)"
-            if [ "${{ steps.key.outputs.signed }}" = true ]; then echo "- Signed with the repository's release key."
-            else echo "- **Unsigned**: no release signing secrets are set, so this APK will not install until it is signed (apksigner sign --ks <keystore> <apk>)."; fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then
+            echo "- Signed with the repository's release key." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Unsigned**: no release signing secrets are set." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:

@@ -66,9 +66,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
-            // 64-bit ARM phones only: other ABIs' copies of ML Kit's scanner library were most of the native code, and
-            // emulators run debug builds (all ABIs kept there).
-            ndk { abiFilters += setOf("arm64-v8a") }
+            // One architecture per release APK (no universal confusion): CI builds arm64-v8a and armeabi-v7a
+            // separately with -PduskReleaseAbi=<abi>. Defaults to arm64-v8a for local/Play builds.
+            val releaseAbi = providers.gradleProperty("duskReleaseAbi").orNull ?: "arm64-v8a"
+            require(releaseAbi in setOf("arm64-v8a", "armeabi-v7a")) { "duskReleaseAbi must be arm64-v8a or armeabi-v7a" }
+            ndk { abiFilters += setOf(releaseAbi) }
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

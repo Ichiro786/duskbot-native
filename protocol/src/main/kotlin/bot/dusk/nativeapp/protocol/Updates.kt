@@ -25,26 +25,30 @@ data class AppRelease(
 )
 
 /**
- * Reads this app's GitHub releases. An APK asset is named `duskbot-native-<version>-<build type>.apk`; only the build
- * type that is installed can update it (debug and release builds have different package names and signers).
+ * Reads this app's GitHub releases. An APK asset is named `duskbot-native-<version>-<build type>[-<abi>].apk`; only
+ * the build type that is installed can update it (debug and release builds have different package names and signers),
+ * and an architecture-specific APK is chosen only when the device supports that ABI.
  */
 object Releases {
     const val REPO = "Ichiro786/duskbot-native"
     const val API = "https://api.github.com/repos/$REPO/releases?per_page=10"
 
-    private val ApkName = Regex("""^duskbot-native-(\d+(?:\.\d+)*)-([a-z]+)\.apk$""")
+    private val ApkName = Regex("""^duskbot-native-(\d+(?:\.\d+)*)-([a-z]+)(?:-(arm64-v8a|armeabi-v7a))?\.apk$""")
 
-    /** The newest published (not draft) release with an APK of [buildType], or null. */
-    fun newest(releases: JsonArray, buildType: String): AppRelease? = releases.mapNotNull { item ->
+    /** The newest published (not draft) release with an APK of [buildType] for one of [abis] (most preferred first). */
+    fun newest(releases: JsonArray, buildType: String, abis: List<String> = listOf("arm64-v8a", "armeabi-v7a")): AppRelease? = releases.mapNotNull { item ->
         val o = item as? JsonObject ?: return@mapNotNull null
         if (o.bool("draft") == true) return@mapNotNull null
         val assets = o.arr("assets").orEmpty().mapNotNull { it as? JsonObject }
-        val apk = assets.firstNotNullOfOrNull { asset ->
-            val name = asset.str("name") ?: return@firstNotNullOfOrNull null
-            val match = ApkName.matchEntire(name) ?: return@firstNotNullOfOrNull null
-            if (match.groupValues[2] != buildType) return@firstNotNullOfOrNull null
-            Triple(match.groupValues[1], name, asset)
-        } ?: return@mapNotNull null
+        val candidates = assets.mapNotNull { asset ->
+            val name = asset.str("name") ?: return@mapNotNull null
+            val match = ApkName.matchEntire(name) ?: return@mapNotNull null
+            if (match.groupValues[2] != buildType) return@mapNotNull null
+            val abi = match.groupValues[3].ifEmpty { null }
+            if (abi != null && abi !in abis) return@mapNotNull null
+            Triple(match.groupValues[1], name, asset) to (abi?.let { abis.indexOf(it) } ?: abis.size)
+        }
+        val apk = candidates.minByOrNull { it.second }?.first ?: return@mapNotNull null
         val url = apk.third.str("browser_download_url") ?: return@mapNotNull null
         AppRelease(
             version = apk.first,
@@ -90,11 +94,11 @@ object Releases {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun fetch(http: OkHttpClient, buildType: String): AppRelease? = withContext(Dispatchers.IO) {
+    suspend fun fetch(http: OkHttpClient, buildType: String, abis: List<String> = listOf("arm64-v8a", "armeabi-v7a")): AppRelease? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(API).header("Accept", "application/vnd.github+json").build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("GitHub answered ${response.code}")
-            newest(WireJson.parseToJsonElement(response.body.string()).jsonArray, buildType)
+            newest(WireJson.parseToJsonElement(response.body.string()).jsonArray, buildType, abis)
         }
     }
 

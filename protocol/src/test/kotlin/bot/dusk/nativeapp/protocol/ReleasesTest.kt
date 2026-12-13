@@ -35,6 +35,21 @@ class ReleasesTest {
         assertEquals("0.10.0", Releases.newest(releases, "release")!!.version)
     }
 
+    @Test fun picksTheDeviceArchitecture() {
+        val both = list(release("v1.0.0", "duskbot-native-1.0.0-release-armeabi-v7a.apk"))
+        // A release carrying both architectures: build a two-asset release by hand.
+        val json = WireJson.parseToJsonElement("""[{"tag_name":"v1.0.0","draft":false,"prerelease":false,
+            "html_url":"https://example.test/v1.0.0","body":"notes","assets":[
+            {"name":"duskbot-native-1.0.0-release-armeabi-v7a.apk","size":1,"browser_download_url":"https://example.test/v7a"},
+            {"name":"duskbot-native-1.0.0-release-arm64-v8a.apk","size":2,"browser_download_url":"https://example.test/v8a"},
+            {"name":"SHA256SUMS","browser_download_url":"https://example.test/SHA256SUMS"}]}]""").jsonArray
+        assertEquals("duskbot-native-1.0.0-release-arm64-v8a.apk",
+            Releases.newest(json, "release", listOf("arm64-v8a", "armeabi-v7a"))!!.apkName)
+        assertEquals("duskbot-native-1.0.0-release-armeabi-v7a.apk",
+            Releases.newest(json, "release", listOf("armeabi-v7a"))!!.apkName)
+        assertEquals("1.0.0", Releases.newest(both, "release", listOf("armeabi-v7a"))!!.version)
+    }
+
     @Test fun skipsDraftsAndForeignAssets() {
         val releases = list(release("v1", "duskbot-native-9.0.0-debug.apk", draft = true), release("v2", "other.apk"))
         assertNull(Releases.newest(releases, "debug"))

@@ -23,7 +23,7 @@ Open a bot and the conversation grows out of its Home row; swipe back and it shr
 
 ### Install
 
-Download the signed arm64-v8a APK from the GitHub release, verify it against `SHA256SUMS`, and install it over the previous signed build. Android 8.0 or later and a compatible DuskBot workspace are required.
+Download the signed APK for your phone from the GitHub release — `arm64-v8a` for almost every modern Android phone, `armeabi-v7a` only for older 32-bit ARM devices — verify it against `SHA256SUMS`, and install it over the previous signed build. Android 8.0 or later and a compatible DuskBot workspace are required.
 
 ### Detailed changes
 

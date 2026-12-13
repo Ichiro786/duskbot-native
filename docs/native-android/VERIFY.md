@@ -54,9 +54,9 @@ CI checks the unsigned Play archive, profile and absence of installer permission
 
 For release and Play on manual runs, set all four repository variables or secrets `DUSK_FCM_APP_ID`, `DUSK_FCM_API_KEY`, `DUSK_FCM_PROJECT_ID` and `DUSK_FCM_SENDER_ID`. Secrets take precedence. Use the native registration in project `dusk-bot-514309`. A partial set fails and an empty set disables push. The debug package needs separate Firebase registration.
 
-The manual **Android build** workflow packages a debug update, the arm64 release APK and `SHA256SUMS`. Release signing requires the four `DUSK_ANDROID_KEYSTORE_BASE64`, `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` secrets. Without them the artifact explicitly marks the release APK unsigned.
+The manual **Android build** workflow packages a debug update, signed `arm64-v8a` and `armeabi-v7a` release APKs and `SHA256SUMS`. Release signing requires the four `DUSK_ANDROID_KEYSTORE_BASE64`, `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD` secrets. Without them the artifact explicitly marks the release APK unsigned.
 
-Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release certificate with `apksigner verify --print-certs`. The updater matches `duskbot-native-1.0.0-debug.apk` or `duskbot-native-1.0.0-release.apk` and requires the checksum file alongside the matching APK. Never publish an unsigned build. Artifact creation does not publish a GitHub release.
+Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release certificate with `apksigner verify --print-certs`. The updater matches `duskbot-native-1.0.0-debug.apk`, `duskbot-native-1.0.0-release-arm64-v8a.apk` or `duskbot-native-1.0.0-release-armeabi-v7a.apk` for the device ABI and requires the checksum file alongside the matching APK. Never publish an unsigned build. Artifact creation does not publish a GitHub release.
 
 ## Pair it, using a test workspace
 
