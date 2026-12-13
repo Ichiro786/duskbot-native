@@ -2,6 +2,9 @@
 
 ## 0.5.0 release candidate
 
+- First launch offers QR scanning, pasting and manual entry. Pairing links show the destination for review, and replacing a saved connection requires confirmation. Cancelling keeps the current workspace.
+- Pixel Home has wide pinned cards with motion as you scroll. Tonal and Ink keep their compact tiles. All three let you drag freely and settle near a tile after a fling.
+
 - Browser returns and device sign-in pause during a disconnect and resume on the same workspace. Refresh finishes pending Composio approvals.
 - Email setup seals the address, password and optional server settings together. A failed connection keeps the form open. The phone remembers the workspace signing identity for subsequent sealed submissions.
 - Calls handle immediate hang-up and quick redial. Mute and Speaker keep their TalkBack labels as their state changes.

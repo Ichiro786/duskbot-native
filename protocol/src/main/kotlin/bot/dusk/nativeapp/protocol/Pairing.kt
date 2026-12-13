@@ -44,7 +44,9 @@ data class Place(
     val lastRoute: String? = null,
 )
 
-data class Paired(val place: Place, val token: String, val relay: RelaySecrets?)
+data class Paired(val place: Place, val token: String, val relay: RelaySecrets?) {
+    override fun toString() = "Paired(redacted)"
+}
 
 data class DeviceInfo(val name: String, val app: String, val install: String)
 
@@ -228,7 +230,7 @@ object Pairing {
 
     /** `POST /api/pair` for a server's own QR or a typed `host CODE`: the code is redeemed at that origin over https. */
     suspend fun redeemCode(origin: String, code: String, attemptId: String, deviceName: String, now: Long = System.currentTimeMillis()): Paired = withContext(Dispatchers.IO) {
-        if (!origin.startsWith("https://")) throw PairException(PairFailure.Invalid)
+        if (Links.serverOrigin(origin) != origin) throw PairException(PairFailure.Invalid)
         val json = "application/json".toMediaType()
         suspend fun post(path: String, body: JsonObject, token: String? = null): Pair<Int, JsonObject?> {
             val builder = Request.Builder().url(origin + path)

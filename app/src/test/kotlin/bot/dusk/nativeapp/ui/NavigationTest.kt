@@ -11,6 +11,14 @@ class NavigationTest {
         assertEquals(ChatBack.Ignore, chatBack(front = false, hasPrevious = false))
     }
 
+    @Test fun onlyChatsReturningToHomeSelectTheirOwnRow() {
+        assertEquals("chat/bot/a", backRowKey(Routes.CHAT, Routes.HOME, "a", "b"))
+        assertEquals("chat/room/b", backRowKey(Routes.ROOM, Routes.HOME, "a", "b"))
+        assertNull(backRowKey(Routes.PROFILE, Routes.CHAT, "a", null))
+        assertNull(backRowKey(Routes.CHAT, Routes.SEARCH, "a", null))
+        assertNull(backRowKey(Routes.ROOM, Routes.HOME, "a", null))
+    }
+
     @Test fun onlyInterruptedChatTransitionsNeedRecovery() {
         assertTrue(interruptedChat(listOf(Routes.HOME, Routes.CHAT)))
         assertTrue(interruptedChat(listOf(Routes.ROOM, Routes.HOME)))

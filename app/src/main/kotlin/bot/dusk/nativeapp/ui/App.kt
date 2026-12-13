@@ -83,6 +83,8 @@ import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.data.Appearance
 import bot.dusk.nativeapp.ui.chat.ChatScreen
 import bot.dusk.nativeapp.ui.home.HomeScreen
+import bot.dusk.nativeapp.PairState
+import bot.dusk.nativeapp.ui.pair.PairReview
 import bot.dusk.nativeapp.ui.pair.CodeScreen
 import bot.dusk.nativeapp.ui.pair.PairLanding
 import bot.dusk.nativeapp.ui.pair.ScannerScreen
@@ -217,7 +219,8 @@ fun AppRoot(model: AppModel) {
             Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
                 Box(if (menus.open == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
-                    GuardedGraph(nav, model, settled, if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME)
+                    val start = rememberSaveable { if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME }
+                    GuardedGraph(nav, model, settled, start)
                 }
                 SnackbarHost(snackbar, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
                 bot.dusk.nativeapp.ui.settings.PreparedMessagePrompt(model)
@@ -278,20 +281,32 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
     val places by model.places.collectAsStateWithLifecycle()
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val prompt by model.linkPrompt.collectAsStateWithLifecycle()
+    (pair as? PairState.Review)?.let { review ->
+        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            PairReview(model, review, places?.places.orEmpty())
+        }
+    }
     prompt?.let { pending ->
         val dismiss = { model.linkPrompt.value = null }
         val online = if (pending.slack) workspace?.state?.collectAsStateWithLifecycle()?.value?.link is bot.dusk.nativeapp.data.Link.Online else true
         GlassDialog(
             if (pending.slack) "Connect Slack?" else "Continue with this link?",
             if (pending.slack) "Only continue if you started Slack setup on ${workspace?.saved?.shown ?: "this workspace"}."
-            else "This link can sign you in or pair and switch workspaces. Only continue if you requested it.",
+            else "This link can sign you in. Only continue if you requested it.",
             dismiss,
             DialogAction("Continue", enabled = online) {
                 dismiss()
                 pending.accept(workspace)
+                if (!pending.slack) nav.navigate(Routes.ACCOUNT) { launchSingleTop = true }
             },
             DialogAction("Cancel", onClick = dismiss),
         )
+    }
+    val empty = places?.places?.isEmpty() == true
+    var hadPlaces by rememberSaveable { mutableStateOf(!empty) }
+    LaunchedEffect(empty) {
+        if (empty && hadPlaces) nav.navigate(Routes.PAIR) { popUpTo(0) }
+        hadPlaces = !empty
     }
     var attempted by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(workspace) {
@@ -311,7 +326,7 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
         }
     }
     LaunchedEffect(places?.places, pair, workspace) {
-        if (pair is bot.dusk.nativeapp.PairState.Working) return@LaunchedEffect
+        if (!pair.editing) return@LaunchedEffect
         model.open.collectLatest { incoming ->
             if (places?.places.isNullOrEmpty()) return@collectLatest
             val ws = workspace ?: return@collectLatest
@@ -345,12 +360,19 @@ private fun OpenLinks(model: AppModel, nav: NavHostController) {
             model.opened()
         }
     }
-    LaunchedEffect(pair, places?.places?.size) {
-        val count = places?.places?.size ?: 0
-        if (pair is bot.dusk.nativeapp.PairState.Working || pair is bot.dusk.nativeapp.PairState.Failed) {
-            if (nav.currentDestination?.route?.startsWith("pair") != true) nav.navigate(Routes.PAIR)
-        } else if (count > 0 && nav.currentDestination?.route?.startsWith("pair") == true) {
+    androidx.activity.compose.BackHandler(pair is PairState.Working || pair is PairState.Saving || pair is PairState.Done) {
+        if (pair is PairState.Working) model.resetPairing(pair)
+    }
+    val haptic = bot.dusk.nativeapp.ui.common.rememberHaptic()
+    LaunchedEffect(pair) {
+        if (pair is PairState.Done) {
+            haptic(bot.dusk.nativeapp.ui.common.Haptic.CONFIRM)
+            kotlinx.coroutines.delay(450)
+            model.pairDraft.clear()
             nav.navigate(Routes.HOME) { popUpTo(0) }
+            model.resetPairing(PairState.Done)
+        } else if (pair !is PairState.Idle && pair !is PairState.Review && nav.currentDestination?.route?.startsWith("pair") != true) {
+            nav.navigate(Routes.PAIR)
         }
     }
 }
@@ -363,12 +385,26 @@ internal fun chatBack(front: Boolean, hasPrevious: Boolean) = when {
     else -> ChatBack.Home
 }
 
+internal fun backRowKey(from: String?, to: String?, botId: String?, roomId: String?): String? =
+    if (to != Routes.HOME) null else when (from) {
+        Routes.CHAT -> botId?.let { chatBoundsKey(it, null) }
+        Routes.ROOM -> roomId?.let { chatBoundsKey(null, it) }
+        else -> null
+    }
+
 internal fun interruptedChat(routes: List<String?>) = Routes.HOME in routes && routes.any(ScreenMotion::isChat)
 
 @Composable
 private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val visible by nav.visibleEntries.collectAsStateWithLifecycle()
     val current by nav.currentBackStackEntryAsState()
+    LaunchedEffect(current) {
+        val route = current?.destination?.route ?: return@LaunchedEffect
+        val draft = model.pairDraft
+        if (!route.startsWith(Routes.PAIR) && (draft.value.text.isNotEmpty() || draft.address.isNotEmpty() || draft.advanced)) {
+            if (runCatching { nav.getBackStackEntry(Routes.PAIR) }.isFailure) draft.clear()
+        }
+    }
     // Normal chat-over-Home back belongs to NavHost so the approved predictive shrink can seek
     // with the finger. Guard only the two unsafe cases: chat is the root entry (back would exit
     // the app), or chat is still visible while closing over Home (another back would leave Home).
@@ -431,15 +467,14 @@ private class ScreenNav(private val nav: NavHostController, private val entry: N
 @Composable
 private fun Graph(root: NavHostController, model: AppModel, appearance: Appearance, start: String) {
     val still = appearance.reducedMotion
-    val anchors = remember { RowAnchors() }
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    val anchors = remember(workspace) { RowAnchors() }
+    var openingEntry by remember { mutableStateOf<String?>(null) }
     data class Pop(val from: String, val to: String, val rowKey: String?)
     var pop by remember { mutableStateOf<Pop?>(null) }
     fun closing(from: NavBackStackEntry, to: NavBackStackEntry): Pop {
-        val key = if (to.destination.route != Routes.HOME) null else when (from.destination.route) {
-            Routes.CHAT -> from.arguments?.getString("botId")?.let { chatBoundsKey(it, null) }
-            Routes.ROOM -> from.arguments?.getString("roomId")?.let { chatBoundsKey(null, it) }
-            else -> null
-        }
+        val key = backRowKey(from.destination.route, to.destination.route,
+            from.arguments?.getString("botId"), from.arguments?.getString("roomId"))
         return Pop(from.id, to.id, key)
     }
 
@@ -453,23 +488,27 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
         val incoming = pair?.to == entry.id
         val shared = LocalSharedScope.current
         // An interrupted shared opening already owns both surfaces. Let it reverse alone.
-        val reversing = remember(pair) { pair?.rowKey != null && shared?.isTransitionActive == true }
+        val reversing = remember(pair) { pair?.rowKey != null && pair.from == openingEntry && shared?.isTransitionActive == true }
         val animateBack = (outgoing || incoming) && !reversing && !LocalDusk.current.reducedMotion
         val layer = if (animateBack) {
             val progress = backProgress(outgoing)
             val key = pair?.rowKey
             when {
                 incoming -> Modifier.previousLayer(progress)
-                key != null -> Modifier.containerBackLayer(progress, anchors, key)
+                ScreenMotion.isChat(route) -> Modifier.containerBackLayer(progress, anchors, key)
                 else -> Modifier.backLayer(progress)
             }
         } else Modifier
         // Measure below previousLayer so Home's parallax never enters the target.
-        val measureRows = animateBack && incoming && pair?.rowKey != null
+        val measureRows = route == Routes.HOME && !still && transition.targetState == EnterExitState.Visible
         val page = Modifier.fillMaxSize().then(layer)
         val measured = if (measureRows) {
-            DisposableEffect(anchors) { onDispose { anchors.home = null } }
-            page.onGloballyPositioned { anchors.home = it }
+            val owner = remember(anchors, entry) { RowAnchors.Page() }
+            DisposableEffect(owner) {
+                anchors.page = owner
+                onDispose { if (anchors.page === owner) anchors.page = null }
+            }
+            page.onGloballyPositioned { owner.coordinates = it }
         } else page
         val chat = ScreenMotion.isChat(route)
         // Keep the opening match and its transparent parent together until both animations settle.
@@ -477,7 +516,10 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             mutableStateOf(chat && !incoming && transition.currentState == EnterExitState.PreEnter)
         }
         if (openingChat && transition.currentState == EnterExitState.Visible && shared?.isTransitionActive != true) {
-            SideEffect { openingChat = false }
+            SideEffect {
+                openingChat = false
+                if (openingEntry == entry.id) openingEntry = null
+            }
         }
         Box(if (openingChat) measured else measured.background(MaterialTheme.colorScheme.background)) {
             CompositionLocalProvider(
@@ -495,11 +537,19 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
         root, startDestination = start,
         enterTransition = {
             pop = null
-            if (homeToChat(Routes.HOME)) ScreenMotion.chatEnter(still) else ScreenMotion.enter(still)
+            val opening = homeToChat(Routes.HOME)
+            openingEntry = if (opening) targetState.id else null
+            if (opening || (ScreenMotion.isChat(initialState.destination.route) && targetState.destination.route == Routes.HOME)) {
+                ScreenMotion.chatEnter(still)
+            } else ScreenMotion.enter(still)
         },
         exitTransition = {
             pop = null
-            if (homeToChat(Routes.HOME)) ScreenMotion.homeExit(still) else ScreenMotion.exit(still)
+            when {
+                homeToChat(Routes.HOME) -> ScreenMotion.homeExit(still)
+                ScreenMotion.isChat(initialState.destination.route) && targetState.destination.route == Routes.HOME -> ScreenMotion.chatExit(still)
+                else -> ScreenMotion.exit(still)
+            }
         },
         popEnterTransition = {
             pop = closing(initialState, targetState)
@@ -510,15 +560,16 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
             ExitTransition.None
         },
     ) {
-        screen(Routes.PAIR) { nav, _ -> PairLanding(model, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
-        screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }
-        screen(Routes.CODE) { nav, _ -> CodeScreen(model, onBack = { nav.popBackStack() }) }
+        screen(Routes.PAIR) { nav, _ -> PairLanding(model, onAccount = { nav.navigate(Routes.ACCOUNT) }, onScan = { nav.navigate(Routes.SCAN) }, onCode = { nav.navigate(Routes.CODE) }, onBack = if (nav.previousBackStackEntry != null) ({ nav.popBackStack() }) else null) }
+        screen(Routes.SCAN) { nav, _ -> ScannerScreen(model, onAccount = { nav.navigate(Routes.ACCOUNT) }, onBack = { nav.popBackStack() }, onCode = { nav.navigate(Routes.CODE) { popUpTo(Routes.PAIR) } }) }
+        screen(Routes.CODE) { nav, _ -> CodeScreen(model, onBack = { nav.popBackStack() },
+            onAccount = { nav.navigate(Routes.ACCOUNT) }, onScan = { nav.navigate(Routes.SCAN) { popUpTo(Routes.PAIR) } }) }
         screen(Routes.HOME) { nav, _ ->
             CompositionLocalProvider(LocalScreenScope provides this) {
             HomeScreen(
                 model,
-                openBot = { nav.navigate(Routes.chat(it)) },
-                openRoom = { nav.navigate(Routes.room(it)) },
+                openBot = { anchors.target(chatBoundsKey(it, null)); nav.navigate(Routes.chat(it)) },
+                openRoom = { anchors.target(chatBoundsKey(null, it)); nav.navigate(Routes.room(it)) },
                 openSearch = { nav.navigate(Routes.SEARCH) },
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 createBot = { nav.navigate(Routes.CREATE) },

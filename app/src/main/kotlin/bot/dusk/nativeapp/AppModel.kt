@@ -35,7 +35,6 @@ import bot.dusk.nativeapp.protocol.syncedPrefs
 import bot.dusk.nativeapp.protocol.AccountDevice
 import bot.dusk.nativeapp.protocol.Codec
 import bot.dusk.nativeapp.protocol.DeviceInfo
-import bot.dusk.nativeapp.protocol.LinkPayload
 import bot.dusk.nativeapp.protocol.DeepLinkTarget
 import bot.dusk.nativeapp.protocol.DeepLinks
 import bot.dusk.nativeapp.protocol.Links
@@ -60,12 +59,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-
-sealed interface PairState {
-    data object Idle : PairState
-    data class Working(val label: String) : PairState
-    data class Failed(val failure: PairFailure) : PairState
-}
 
 data class SharedDraft(val text: String, val files: List<android.net.Uri>)
 
@@ -117,8 +110,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _pair = MutableStateFlow<PairState>(PairState.Idle)
-    val pair: StateFlow<PairState> = _pair
+    val pairDraft = bot.dusk.nativeapp.ui.pair.PairDraft()
+    private val session = PairSession()
+    val pair = session.state
     private var pairing: Job? = null
     private val attemptKeys = mutableMapOf<String, bot.dusk.nativeapp.protocol.RelaySecrets>()
 
@@ -363,6 +357,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val linkPrompt = MutableStateFlow<LinkPrompt?>(null)
 
     fun handleLink(text: String, external: Boolean = false): Boolean {
+        if (external && (linkPrompt.value != null || !pair.value.editing) && Links.readScanned(text) != null) return true
         if (text.startsWith(AccountClient.REDIRECT)) {
             accounts.providerFinish(text)
             return true
@@ -378,7 +373,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 is DeepLinkTarget.OpenPlugin -> _open.tryEmit(OpenTarget(pluginId = dl.appId))
                 is DeepLinkTarget.InstallGithub -> _open.tryEmit(OpenTarget(installUrl = dl.url))
                 DeepLinkTarget.CloudAccount -> _open.tryEmit(OpenTarget(openAccount = true))
-                is DeepLinkTarget.SlackOAuth -> linkPrompt.value = LinkPrompt(true) { ws ->
+                is DeepLinkTarget.SlackOAuth -> if (linkPrompt.value == null && pair.value.editing) linkPrompt.value = LinkPrompt(true) { ws ->
                     viewModelScope.launch {
                         val ok = runCatching { checkNotNull(ws?.client).exchangeSlack(dl) }.isSuccess
                         _problems.emit(if (ok) "Slack connected" else "Slack couldn’t connect. Restart from the original workspace.")
@@ -388,23 +383,59 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         val scanned = Links.readScanned(text) ?: return false
-        if (external && scanned !is Scanned.Store) linkPrompt.value = LinkPrompt(false) { acceptScan(scanned) }
-        else acceptScan(scanned)
+        if (scanned is Scanned.SignIn && scanned.code != null && !scanned.preview) {
+            if (external) linkPrompt.value = LinkPrompt(false) { accounts.phoneCode(requireNotNull(scanned.code)) }
+            else accounts.phoneCode(requireNotNull(scanned.code))
+        } else pairingInput(scanned, external = external)
         return true
     }
 
-    private fun acceptScan(scanned: Scanned) {
-        when (scanned) {
-            is Scanned.Pair -> redeem(scanned.payload)
-            is Scanned.Code -> if (scanned.origin != null) redeemCode(scanned.origin!!, scanned.code) else resolveCode(scanned.code)
-            Scanned.Store -> _pair.value = PairState.Failed(PairFailure.StoreQr)
-            is Scanned.SignIn -> if (scanned.code != null && !scanned.preview) accounts.phoneCode(scanned.code!!) else _pair.value = PairState.Failed(PairFailure.SignIn)
+    fun pairingInput(input: Scanned, paste: Boolean = false, external: Boolean = false) {
+        if (linkPrompt.value != null) return
+        when (input) {
+            Scanned.Store -> session.begin(PairState.Failed(PairFailure.StoreQr))
+            is Scanned.SignIn -> session.begin(PairState.Failed(PairFailure.SignIn, input))
+            else -> {
+                val review = PairState.Review(input, external, paste = paste)
+                if (!session.begin(review)) return
+                if (!paste && !external && !(input is Scanned.Code && input.origin != null) &&
+                    replacements(review, _vault.value?.places.orEmpty()).isEmpty()) acceptPair(review, emptyList())
+            }
         }
     }
 
-    fun resetPairing() {
+    private fun removed(saved: SavedPlace): Boolean {
+        val ws = _workspace.value ?: return false
+        return ws.saved.place.id == saved.place.id && ws.state.value.link == bot.dusk.nativeapp.data.Link.Removed
+    }
+
+    fun replacements(review: PairState.Review, places: List<SavedPlace>): List<SavedPlace> {
+        val env = review.candidate?.place?.environmentId ?: (review.input as? Scanned.Pair)?.payload?.workspace?.environmentId
+        return places.filter { (it.place.environmentId == env || it.place.id == review.candidate?.place?.id) && !removed(it) }
+    }
+
+    fun resetPairing(expected: PairState = pair.value) {
+        if (!session.reset(expected)) return
         pairing?.cancel()
-        _pair.value = PairState.Idle
+        if (expected is PairState.Review) expected.candidate?.let(::discardCandidate)
+    }
+
+    private fun discardCandidate(saved: SavedPlace) {
+        val id = saved.place.deviceId ?: return
+        if (_vault.value?.places.orEmpty().any { it.place.deviceId == id || it.token == saved.token }) return
+        viewModelScope.launch {
+            try {
+                val connector = bot.dusk.nativeapp.protocol.Connector(saved.place, saved.token, saved.relay)
+                val route = connector.candidates().firstOrNull { Pairing.routeKey(it) == saved.place.lastRoute } ?: return@launch
+                connector.transport(route).use { transport ->
+                    bot.dusk.nativeapp.protocol.WorkspaceClient(transport).forgetDevice(id)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best effort when the newly paired device is already offline.
+            }
+        }
     }
 
     private fun deviceName(): String =
@@ -416,53 +447,71 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         install = install,
     )
 
-    private fun attempt(label: String, block: suspend (VaultContents) -> SavedPlace) {
-        pairing?.cancel()
-        _pair.value = PairState.Working(label)
+    fun connectCode(input: Scanned.Code) {
+        val request = PairState.Review(input, false)
+        if (session.begin(request)) acceptPair(request, emptyList())
+    }
+
+    fun acceptPair(request: PairState.Review, approved: List<SavedPlace>) {
+        val input = request.input
+        val work = PairState.Working(when (input) {
+            is Scanned.Pair -> "Joining ${input.payload.workspace.name}"
+            is Scanned.Code -> input.origin?.let { "Joining $it" } ?: "Looking up the code"
+            else -> return
+        })
+        if (!session.advance(request, work)) return
         pairing = viewModelScope.launch {
+            var stage: PairState = work
+            var storage = false
             try {
+                if (session.lookup(work, request) { Pairing.resolveTypedCode(it) }) return@launch
+                storage = true
                 val contents = vault.read()
-                val saved = block(contents)
-                save { v ->
-                    val others = v.places.filterNot { it.place.environmentId == saved.place.environmentId || it.place.id == saved.place.id }
-                    v.copy(places = others + saved, active = saved.place.id)
-                } ?: run {
-                    _pair.value = PairState.Idle
+                storage = false
+                val saved = request.candidate ?: join(input, contents)
+                val review = PairState.Review(input, request.external, saved)
+                val conflicts = replacements(review, contents.places)
+                if (!session.afterJoin(work, review, conflicts, approved, ::discardCandidate)) return@launch
+                stage = PairState.Saving
+                storage = true
+                val allowed = contents.places.filter { removed(it) || it in conflicts }
+                val result = save { it.withPairing(saved, allowed) }
+                if (result == null) {
+                    session.advance(stage, PairState.StorageError)
                     return@launch
                 }
                 activate(saved)
-                _pair.value = PairState.Idle
+                session.advance(stage, PairState.Done)
             } catch (e: PairException) {
-                _pair.value = PairState.Failed(e.failure)
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                _pair.value = PairState.Failed(PairFailure.Unreachable)
-            } catch (e: java.io.IOException) {
-                _pair.value = PairState.Failed(PairFailure.Unreachable)
+                session.advance(stage, PairState.Failed(e.failure, input))
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                session.advance(stage, PairState.Failed(PairFailure.Unreachable, input))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                session.advance(stage, if (storage) PairState.StorageError else
+                    PairState.Failed(if (e is java.io.IOException) PairFailure.Unreachable else PairFailure.Invalid, input))
             }
         }
     }
 
-    fun redeem(payload: LinkPayload) = attempt("Joining ${payload.workspace.name}") { contents ->
+    private suspend fun join(input: Scanned, contents: VaultContents): SavedPlace {
+        if (input is Scanned.Code && input.origin != null) {
+            val origin = requireNotNull(input.origin)
+            val attemptId = Codec.sha256hex("$origin\u0000${input.code}").take(32)
+            val paired = Pairing.redeemCode(origin, input.code, attemptId, device(contents.install).name)
+            return SavedPlace(paired.place, paired.token, null)
+        }
+        val payload = when (input) {
+            is Scanned.Pair -> input.payload
+            is Scanned.Code -> Pairing.resolveTypedCode(input.code)
+            else -> throw PairException(PairFailure.Invalid)
+        }
         if (payload.grant.issuedAt == null && payload.grant.expiresAt < System.currentTimeMillis()) throw PairException(PairFailure.Expired)
         val attemptId = Codec.sha256hex("grant:${payload.grant.id}").take(32)
         val keys = if (payload.via.any { it is Route.Relay }) attemptKeys.getOrPut(attemptId) { Vault.newRelaySecrets() } else null
         val paired = Pairing.redeem(payload, attemptId, device(contents.install), keys)
-        SavedPlace(paired.place, paired.token, paired.relay)
-    }
-
-    private fun resolveCode(code: String) = attempt("Looking up the code") { contents ->
-        val payload = Pairing.resolveTypedCode(code)
-        _pair.value = PairState.Working("Joining ${payload.workspace.name}")
-        val attemptId = Codec.sha256hex("grant:${payload.grant.id}").take(32)
-        val keys = if (payload.via.any { it is Route.Relay }) attemptKeys.getOrPut(attemptId) { Vault.newRelaySecrets() } else null
-        val paired = Pairing.redeem(payload, attemptId, device(contents.install), keys)
-        SavedPlace(paired.place, paired.token, paired.relay)
-    }
-
-    private fun redeemCode(origin: String, code: String) = attempt("Joining ${origin.removePrefix("https://")}") { contents ->
-        val attemptId = Codec.sha256hex("$origin\u0000$code").take(32)
-        val paired = Pairing.redeemCode(origin, code, attemptId, device(contents.install).name)
-        SavedPlace(paired.place, paired.token, null)
+        return SavedPlace(paired.place, paired.token, paired.relay)
     }
 
     /** Forgets a place on this phone, telling the workspace first when it can still be reached. */

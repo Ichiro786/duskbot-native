@@ -63,9 +63,12 @@ Run `sha256sum -c SHA256SUMS` in the extracted directory. Verify the release cer
 Use a throwaway workspace, not your everyday one. `pnpm demo` starts a separate copy with test bots
 (harness 8899, UI 5299, data in `~/.duskbot-demo`). Then, from that workspace's phone pairing screen:
 
-- **QR**: tap **Scan the code** and point the camera at the QR.
-- **Typed code**: tap **Type a code** and enter the 12 characters. For a self-hosted server, add its address.
-- **Link**: copy the pairing link and tap **Paste link**, or open it on the phone.
+- Tap **Scan QR code**. Check the torch, deny permission and return from **Open settings**. Test a device without a rear camera. Cancel a scan with the QR still in view and retry explicitly. A server QR needs review. Account QRs should offer Account without signing in.
+- Tap **Enter code**. Type across both group boundaries, move the cursor, delete forward and backward and replace a selection. Try Gboard and Samsung keyboard paste. Check the optional server address with a long tunnel hostname, a trailing slash, a pairing path, invalid ports and HTTP. Connect must stay above the keyboard at 360 × 640 dp.
+- Tap **Paste pairing link**. Check the system clipboard notice appears only after tapping with a text clip. Verify the name source, all routes, local HTTP warning and replacement action. Send a different link while reviewing and check the original remains. Do not capture credentials in screenshots or logs.
+- From a connected workspace, cancel a pending join, dismiss an error, rotate and switch system theme. Check the original workspace and manual input survive. Decline a duplicate connection and check the test server for device cleanup. Try a removed place and a failed vault write. Only a successful save should open Home.
+- At 320 dp and 200% text, check all actions and the full address are reachable. With TalkBack, check headings, one editable code node, count, value and live errors. Verify Light, Dark, Black, AMOLED, skins and RTL. Capture only an empty landing screen and check the hero is visible.
+- With enough pinned bots and rooms to overflow, drag slowly and fling in both directions on all Home presets at 120 Hz. Run `ChatOpenBenchmark.scrollHomeAndChat` and inspect frame overruns. Verify tap and predictive return to the correct card after scrolling, hold menus, badges, saved order and reduced motion.
 
 Check, in order:
 

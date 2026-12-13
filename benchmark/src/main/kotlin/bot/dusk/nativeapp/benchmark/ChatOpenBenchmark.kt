@@ -58,6 +58,15 @@ class ChatOpenBenchmark {
             device.waitForIdle()
         },
     ) {
+        device.findObject(By.res(Pattern.compile("home\\.(carousel|pinned)")))?.visibleBounds?.let { bounds ->
+            val left = bounds.left + bounds.width() / 5
+            val right = bounds.right - bounds.width() / 5
+            val y = bounds.centerY()
+            check(device.swipe(right, y, left, y, 30))
+            device.waitForIdle()
+            check(device.swipe(left, y, right, y, 30))
+            device.waitForIdle()
+        }
         scrollBothWays("home")
         openFirstChat()
         scrollBothWays("transcript")

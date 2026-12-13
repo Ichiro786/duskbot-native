@@ -2,6 +2,8 @@
 
 ## Device checks still required
 
+- Camera hardware, keyboard paste, accessibility and carousel frame pacing need the [pairing and Home checks](VERIFY.md#pair-it-using-a-test-workspace). A server may create a device before revealing a duplicate workspace. Cleanup after cancellation or declining replacement is best effort and needs connectivity and a new device ID. If the server creates a device but the join response is lost, the phone cannot remove it. Check the workspace device list and remove any unused entry.
+
 - Predictive back and shared bounds need a real launcher and gesture check. A test can detect a lingering chat node while a stale graphics layer may only be visible in a screenshot.
 - Test the upgrade from 0.4.3, TalkBack, contrast, 200% fonts, hardware keyboard focus, Gemini calls, Bluetooth and wired headset routing. Headsets connected during a call may require toggling Speaker. Older Android versions rely on system routing.
 - Verify screen-off calls and notification actions on Android 14 and later. If notifications are disabled, return to the call screen to end capture. Leaving that screen ends the call.

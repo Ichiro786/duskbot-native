@@ -19,10 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -53,8 +50,6 @@ val LocalSharedScope = compositionLocalOf<SharedTransitionScope?> { null }
 /** The screen's own enter/exit animation, which shared elements on it follow. Null outside the navigation graph. */
 val LocalScreenScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
-/** The shared key a chat's home row and its chat screen use: the row grows into the screen (a container transform). */
-fun chatBoundsKey(botId: String?, roomId: String?): String = if (roomId != null) "chat/room/$roomId" else "chat/bot/$botId"
 
 /**
  * Marks a home row or a chat screen as one container in the Home → Chat transform. The chat is laid out at full size and
@@ -97,6 +92,8 @@ object ScreenMotion {
 
     /** The row supplies the movement on the way into a chat. */
     fun chatEnter(still: Boolean): EnterTransition = if (still) EnterTransition.None else fadeIn(Motion.effects(false))
+    fun chatExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else
+        fadeOut(Motion.effects(false)) + scaleOut(Motion.spatial(false), targetScale = .88f)
     fun homeExit(still: Boolean): ExitTransition = if (still) ExitTransition.None else fadeOut(Motion.effectsSlow(false)) + scaleOut(Motion.spatial(false), targetScale = 0.96f)
 
     fun isChat(route: String?) = route != null && (route.startsWith("chat/") || route.startsWith("room/"))
@@ -122,28 +119,35 @@ internal fun AnimatedVisibilityScope.backProgress(outgoing: Boolean): () -> Floa
 // have been placed, but transform with a plain graphics layer: recording drawContent()
 // into a layer recurses through the shared-element overlay (StackOverflow on close).
 @Composable
-internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnchors, key: String): Modifier {
+internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnchors, key: String?): Modifier {
     val target = remember(anchors, key) { BackMotion.Target<RowAnchors.Target>() }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val density = androidx.compose.ui.platform.LocalDensity.current
     val edge = MaterialTheme.colorScheme.outlineVariant
+    val background = MaterialTheme.colorScheme.background
+    val corner = with(density) { 28.dp.toPx() }
+    val rowHeight = with(density) { 72.dp.toPx() }
+
+    fun frame(p: Float, size: Size): BackMotion.Pose {
+        val (w, h) = size
+        val destination = key?.let { anchors.target(it) ?: anchors.edge(it, w, h, rowHeight, background) }
+        return target.pose(p, destination) {
+            if (it == null) BackMotion.fallbackPose(p, w, h, corner)
+            else BackMotion.containerPose(p, w, h, it.row.clamped(w, h), corner, rtl)
+        }
+    }
+
     return graphicsLayer {
         val p = progress().coerceIn(0f, 1f)
-        if (p == 0f || size.isEmpty()) return@graphicsLayer
-        val destination = target.resolve(anchors.target(key))
-        val corner = with(density) { 28.dp.toPx() }
-        val pose = if (destination != null) {
-            BackMotion.containerPose(p, size.width.toFloat(), size.height.toFloat(), destination.row, corner, rtl)
-        } else {
-            BackMotion.slidePose(p, size.width.toFloat(), size.height.toFloat(), corner, rtl)
-        }
+        if (size.isEmpty()) return@graphicsLayer
+        val pose = frame(p, size)
         transformOrigin = TransformOrigin(0f, 0f)
         scaleX = pose.scale
         scaleY = pose.scale
         translationX = pose.x
         translationY = pose.y
         alpha = pose.alpha
-        clip = true
+        clip = p > 0f
         // Crop to the pose box (in unscaled page coordinates) with the morphing radius.
         shape = object : androidx.compose.ui.graphics.Shape {
             override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: androidx.compose.ui.unit.Density) =
@@ -159,11 +163,8 @@ internal fun Modifier.containerBackLayer(progress: () -> Float, anchors: RowAnch
         drawContent()
         val p = progress().coerceIn(0f, 1f)
         if (p > 0f) {
-            val destination = target.resolve(anchors.target(key))
-            if (destination != null) {
-                val pose = BackMotion.containerPose(p, size.width, size.height, destination.row, 28.dp.toPx(), rtl)
-                if (pose.cover > 0f) drawRect(destination.color, alpha = pose.cover)
-            }
+            val pose = frame(p, size)
+            if (pose.cover > 0f) drawRect(target.last?.color ?: background, alpha = pose.cover)
             drawRoundRect(edge, cornerRadius = CornerRadius(28.dp.toPx()), style = Stroke(2.dp.toPx()))
         }
     }

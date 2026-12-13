@@ -86,4 +86,6 @@ object Codec {
 }
 
 @kotlinx.serialization.Serializable
-data class RelaySecrets(val priv: String, val pub: String, val token: String)
+data class RelaySecrets(val priv: String, val pub: String, val token: String) {
+    override fun toString() = "RelaySecrets(redacted)"
+}

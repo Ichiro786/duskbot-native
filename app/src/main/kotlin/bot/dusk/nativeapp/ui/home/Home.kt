@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
+import bot.dusk.nativeapp.ui.common.LocalRowAnchors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.Role
@@ -167,6 +168,11 @@ fun HomeScreen(
     val placeId = ws.saved.place.id
     val layout by remember(placeId) { model.homeLayout(placeId) }.collectAsStateWithLifecycle(HomeLayout())
     val lists = remember(state.bots, state.rooms, layout) { homeLists(state, layout) }
+    val anchors = LocalRowAnchors.current
+    if (anchors != null && state.loaded) {
+        val keys = remember(lists) { (lists.pinned + lists.chats).map { it.boundsKey } }
+        SideEffect { anchors.updateKeys(keys) }
+    }
     val home = remember(ws) { HomeControl() }
     SideEffect {
         home.pinnedRooms = layout.pinnedRooms

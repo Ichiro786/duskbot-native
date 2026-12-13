@@ -34,6 +34,7 @@ data class SavedPlace(
     val name: String? = null, val instabox: InstaBoxLink? = null,
     val sealIdentity: String? = null,
 ) {
+    override fun toString() = "SavedPlace(redacted)"
     val shown: String get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: place.label
 }
 

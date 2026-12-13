@@ -18,7 +18,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,8 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -160,14 +157,10 @@ fun LazyListScope.tonalHome(
     if (pinned.isNotEmpty()) {
         item(key = "pinned-label") { Label("Pinned") }
         item(key = "pinned") {
-            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("home.pinned")) {
-                items(pinned, key = { it.key }) { entry ->
-                    Box(homeItem()) {
-                        when (entry) {
-                            is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
-                            is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
-                        }
-                    }
+            PinnedRow(pinned) { entry, _, _, _ ->
+                when (entry) {
+                    is ChatEntry.OfBot -> PinnedCookie(entry.bot, state) { open(entry.bot) }
+                    is ChatEntry.OfRoom -> PinnedRoomCookie(entry.room, state) { openRoom(entry.room) }
                 }
             }
         }

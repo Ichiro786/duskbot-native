@@ -11,6 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import java.util.Locale
 import java.net.URI
 import java.net.URLDecoder
 
@@ -27,7 +28,9 @@ sealed interface Route {
     data class Https(val url: String, val spki: String? = null) : Route
 
     @Serializable @SerialName("relay")
-    data class Relay(val base: String, val channel: String, val token: String, val key: String) : Route
+    data class Relay(val base: String, val channel: String, val token: String, val key: String) : Route {
+        override fun toString() = "Relay(redacted)"
+    }
 
     @Serializable @SerialName("companion")
     data class Local(val url: String, val net: String, val priority: Int) : Route
@@ -37,22 +40,33 @@ sealed interface Route {
 data class Workspace(val name: String, val environmentId: String? = null, val kind: String)
 
 @Serializable
-data class Grant(val id: String, val secret: String, val expiresAt: Long, val issuedAt: Long? = null)
+data class Grant(val id: String, val secret: String, val expiresAt: Long, val issuedAt: Long? = null) {
+    override fun toString() = "Grant(redacted)"
+}
 
 @Serializable
-data class LinkPayload(val v: Int, val workspace: Workspace, val grant: Grant, val via: List<Route>)
+data class LinkPayload(val v: Int, val workspace: Workspace, val grant: Grant, val via: List<Route>) {
+    override fun toString() = "LinkPayload(redacted)"
+}
 
 sealed interface Scanned {
-    data class Pair(val payload: LinkPayload) : Scanned
-    data class Code(val code: String, val origin: String? = null) : Scanned
+    data class Pair(val payload: LinkPayload) : Scanned {
+        override fun toString() = "Pair(redacted)"
+    }
+    data class Code(val code: String, val origin: String? = null) : Scanned {
+        override fun toString() = "Code(redacted)"
+    }
     data object Store : Scanned
     /** A desktop's "sign in a phone" link: the account's email and, when it carries one, the one-time phone code. */
-    data class SignIn(val email: String, val code: String?, val preview: Boolean) : Scanned
+    data class SignIn(val email: String, val code: String?, val preview: Boolean) : Scanned {
+        override fun toString() = "SignIn(redacted)"
+    }
 }
 
 internal val linkId = Regex("^[A-Za-z0-9_.:-]{1,200}$")
 
 object Links {
+    private val HOST_CODE = Regex("""[A-Za-z0-9]{4}([-–\s]?[A-Za-z0-9]{4}){2}""")
     private val B64URL = Regex("^[A-Za-z0-9_-]+$")
     private val RELAY_ID = Regex("^[a-z2-7]{10}$")
     private val COMPANION_KINDS = setOf("hosted", "tailnet", "lan", "bonjour")
@@ -93,8 +107,16 @@ object Links {
         return runCatching { parsePayload(WireJson.parseToJsonElement(String(Codec.unbase64(encoded)))) }.getOrNull()
     }
 
+    fun serverOrigin(input: String): String? {
+        if (input.length > MAX_RETURN_LENGTH) return null
+        val value = input.trim().removeSuffix("/").removeSuffix("/pair")
+        if (value.endsWith('/')) return null
+        return origin(if ("://" in value) value else "https://$value", setOf("https"))
+    }
+
     private fun origin(value: String?, schemes: Set<String>): String? {
         val url = runCatching { URI(value ?: return null) }.getOrNull() ?: return null
+        if (url.rawAuthority?.endsWith(":") == true || url.port != -1 && url.port !in 1..65535) return null
         if (url.scheme !in schemes || url.host.isNullOrEmpty() || url.userInfo != null) return null
         if (!(url.rawPath.isNullOrEmpty() || url.rawPath == "/") || url.rawQuery != null || url.rawFragment != null) return null
         val default = if (url.scheme == "https") 443 else 80
@@ -183,26 +205,43 @@ object Links {
         return Scanned.SignIn(email, code, query["s"] == "preview")
     }
 
+    // Preserve the selected range even when pasted text shares its prefix with the draft.
+    fun insertedText(old: String, start: Int, end: Int, next: String): String {
+        val limit = next.length - (old.length - end)
+        if (limit >= start && next.startsWith(old.take(start)) && next.endsWith(old.drop(end))) {
+            return next.substring(start, limit)
+        }
+        val removed = old.length - next.length
+        if (removed > 0 && start == end) {
+            if (removed <= start && old.removeRange(start - removed, start) == next) return ""
+            if (start + removed <= old.length && old.removeRange(start, start + removed) == next) return ""
+        }
+        return next
+    }
+
+    private fun code(text: String): String? = text.replace(Regex("[-–\\s]"), "")
+        .takeIf { Regex("[a-zA-Z0-9]{12}").matches(it) }?.uppercase(Locale.ROOT)
+
     fun readScanned(input: String): Scanned? {
+        if (input.length > MAX_RETURN_LENGTH) return null
         if (isStoreLink(input)) return Scanned.Store
         val value = appLinkFromUniversal(input) ?: input.trim()
         if (value.startsWith("duskbot://signin")) return signIn(value)
         if (value.startsWith("duskbot:")) return parseMobileLink(value)?.let(Scanned::Pair)
         serverPairQr(value)?.let { return it }
-        val code = value.replace(Regex("[-\\s]"), "").uppercase()
-        if (Regex("^[A-Z0-9]{12}$").matches(code)) return Scanned.Code(code)
-        val match = Regex("^(\\S+)\\s+([A-Za-z0-9]{12})$").find(value) ?: return null
-        val host = match.groupValues[1]
-        val origin = origin(if (host.contains("://")) host else "https://$host", setOf("https")) ?: return null
-        return Scanned.Code(match.groupValues[2].uppercase(), origin)
+        code(value)?.let { return Scanned.Code(it) }
+        val host = value.takeWhile { !it.isWhitespace() }
+        val part = value.drop(host.length).trimStart()
+        if (!HOST_CODE.matches(part)) return null
+        val raw = code(part) ?: return null
+        return Scanned.Code(raw, serverOrigin(host) ?: return null)
     }
 
     private fun serverPairQr(value: String): Scanned.Code? {
         val url = runCatching { URI(value) }.getOrNull() ?: return null
         if (url.scheme != "https" || url.userInfo != null || url.path != "/pair" || url.rawQuery != null) return null
-        val code = query(url.rawFragment)["code"]?.replace(Regex("[-\\s]"), "")?.uppercase() ?: return null
-        if (!Regex("^[A-Z0-9]{12}$").matches(code)) return null
-        return Scanned.Code(code, "https://${url.host}${if (url.port == -1) "" else ":${url.port}"}")
+        val origin = serverOrigin(value.substringBefore('#')) ?: return null
+        return Scanned.Code(code(query(url.rawFragment)["code"] ?: return null) ?: return null, origin)
     }
 
     fun lookupId(code: String): String = Codec.hex(Codec.hkdf(code.toByteArray(), MOBILE_LOOKUP_SALT, "lookup", 16))

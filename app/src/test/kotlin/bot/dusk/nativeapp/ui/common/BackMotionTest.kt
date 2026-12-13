@@ -71,10 +71,10 @@ class BackMotionTest {
         assertEquals(pose(1f), pose(1f, true))
     }
 
-    @Test fun slideStaysSlideAndShrinkKeepsLastVisibleTarget() {
+    @Test fun retriesUntilPositionedThenFollowsAndKeepsLastTarget() {
         val slide = BackMotion.Target<String>()
         assertEquals(null, slide.resolve(null))
-        assertEquals(null, slide.resolve("late"))
+        assertEquals("late", slide.resolve("late"))
         val shrink = BackMotion.Target<String>()
         assertEquals("first", shrink.resolve("first"))
         assertEquals("moved", shrink.resolve("moved"))
@@ -89,24 +89,42 @@ class BackMotionTest {
         assertTrue(end.scale * 400f >= card.height)
     }
 
-    @Test fun missingRowMatchesLeadingEdgeSlide() {
-        for (rtl in listOf(false, true)) for (i in 0..100) {
-            val p = i / 100f
-            val slide = BackMotion.slidePose(p, 400f, 800f, 28f, rtl)
-            val leadingEdge = if (rtl) slide.x + slide.width else slide.x
-            assertEquals(if (rtl) 400f * (1f - p) else 400f * p, leadingEdge, .0001f)
-            assertEquals(400f, slide.y + slide.height / 2f, .0001f)
-            assertEquals(BackMotion.scale(p), slide.scale, 0f)
-            assertEquals(1f, slide.alpha, 0f)
-            assertEquals(0f, slide.cover, 0f)
-        }
+    @Test fun missingRowScalesAndFadesInPlace() {
+        val end = BackMotion.fallbackPose(1f, 400f, 800f, 28f)
+        assertEquals(200f, end.x + end.width / 2f, .001f)
+        assertEquals(400f, end.y + end.height / 2f, .001f)
+        assertTrue(end.scale < 1f)
+        assertEquals(0f, end.alpha, 0f)
     }
 
-    @Test fun onlyRowsAtLeastHalfVisibleCanReceiveThePage() {
+    @Test fun lateTargetBlendsFromCurrentPoseAndEndsAtExactRow() {
+        val target = BackMotion.Target<BackMotion.Row>()
+        fun frame(p: Float, next: BackMotion.Row?) = target.pose(p, next) {
+            if (it == null) BackMotion.fallbackPose(p, 400f, 800f, 28f)
+            else BackMotion.containerPose(p, 400f, 800f, it, 28f, false)
+        }
+        val before = frame(.35f, null)
+        assertEquals(before, frame(.35f, row))
+        assertEquals(before, frame(.35f, null))
+        assertTrue(frame(.36f, row).height < before.height)
+        val moving = frame(.37f, row.copy(y = 501f))
+        assertTrue(moving.height > pose(.37f).height)
+        frame(.38f, row)
+        assertEquals(pose(.7f), frame(.7f, null))
+        assertEquals(pose(.7f), frame(.7f, row.copy(y = 0f)))
+        assertEquals(pose(1f).copy(y = 0f), frame(1f, null))
+    }
+
+    @Test fun clampsOffscreenRowsToNearestEdge() {
+        assertEquals(row.copy(x = 0f, y = 720f), row.copy(x = -300f, y = 900f).clamped(400f, 800f))
+        assertEquals(row.copy(x = 40f, y = 0f), row.copy(x = 399f, y = -80f).clamped(400f, 800f))
+    }
+
+    @Test fun partialRowsCanReceiveThePage() {
         assertTrue(row.isVisible(360f, 40f))
         assertTrue(row.isVisible(180f, 80f))
-        assertTrue(!row.isVisible(360f, 39f))
-        assertTrue(!row.isVisible(180f, 79f))
+        assertTrue(row.isVisible(360f, 1f))
+        assertTrue(row.isVisible(1f, 79f))
         assertTrue(!row.isVisible(-1f, -1f))
         assertTrue(!row.copy(width = 0f).isVisible(0f, 80f))
     }
