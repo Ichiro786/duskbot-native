@@ -88,11 +88,11 @@ class ChatPartsUiTest {
         rule.onNodeWithText("The fixture has a stray quote.").assertIsDisplayed()
         rule.onNodeWithTag("chat.thinking").performClick()
         rule.waitUntil(5_000) {
-            rule.onAllNodes(hasTestTag("chat.thinking.text")).fetchSemanticsNodes().any {
+            rule.onAllNodes(hasTestTag("chat.thinking.text"), useUnmergedTree = true).fetchSemanticsNodes().any {
                 it.boundsInRoot.height > 0f
             }
         }
-        rule.onNodeWithTag("chat.thinking.text").assertIsDisplayed()
+        rule.onNodeWithTag("chat.thinking.text", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("2m 10s · 12 tool calls · 1 file").performClick()
         rule.onNodeWithText("~ src/a.kt").assertIsDisplayed()
         saveShot("71-thinking-digest")
