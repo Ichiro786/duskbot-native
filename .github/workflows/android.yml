@@ -174,7 +174,7 @@ jobs:
           disable-animations: false
           script: |
             adb shell settings put secure show_ime_with_hard_keyboard 1
-            ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest,bot.dusk.nativeapp.AccessibilityTest,bot.dusk.nativeapp.CallServiceTest,bot.dusk.nativeapp.AttachmentUiTest,bot.dusk.nativeapp.ChatPartsUiTest,bot.dusk.nativeapp.GenUiUiTest,bot.dusk.nativeapp.PairUiTest
+            ./gradlew :app:connectedDebugAndroidTest -PtestMotion -Pandroid.testInstrumentationRunnerArguments.offlineFixture=true -Pandroid.testInstrumentationRunnerArguments.class=bot.dusk.nativeapp.ChatBackTest,bot.dusk.nativeapp.ComposerKeyboardTest,bot.dusk.nativeapp.AccessibilityTest,bot.dusk.nativeapp.CallServiceTest,bot.dusk.nativeapp.AttachmentUiTest,bot.dusk.nativeapp.ChatPartsUiTest,bot.dusk.nativeapp.GenUiUiTest,bot.dusk.nativeapp.PairUiTest,bot.dusk.nativeapp.ContainerBackTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

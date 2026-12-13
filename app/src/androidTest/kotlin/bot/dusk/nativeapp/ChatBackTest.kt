@@ -78,9 +78,18 @@ class ChatBackTest {
                     // Home style decides row vs tile; either anchor must open and shrink back.
                     val deadline = System.currentTimeMillis() + 15_000
                     var found: String? = null
+                    var searches = 0
                     while (found == null && System.currentTimeMillis() < deadline) {
                         found = listOf("row.$wanted", "tile.$wanted").firstOrNull { device.hasObject(By.res(it)) }
-                        if (found == null) { runCatching { UiScrollable(UiSelector().scrollable(true)).scrollTextIntoView(wanted) }; Thread.sleep(300) }
+                        if (found == null) {
+                            runCatching { UiScrollable(UiSelector().scrollable(true)).scrollTextIntoView(wanted) }
+                            // Offline/recovery cards can push chats below the fold; UiScrollable
+                            // does not always drive the nested home list on the emulator.
+                            val w = device.displayWidth; val h = device.displayHeight
+                            if (searches++ % 4 == 3) device.swipe(w / 2, h / 3, w / 2, h * 3 / 4, 24)
+                            else device.swipe(w / 2, h * 3 / 4, w / 2, h / 3, 24)
+                            Thread.sleep(300)
+                        }
                     }
                     val tag = found ?: wanted
                     if (found != null) await(tag)
