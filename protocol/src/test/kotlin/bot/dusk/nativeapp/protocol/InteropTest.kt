@@ -303,4 +303,43 @@ class InteropTest {
         assertNotNull(routes.relay)
         connected.client.transport.close()
     }
+
+    /**
+     * A view the phone leaves (back, background, a reconnect) must stop counting against the browser's views: the
+     * workspace allows two per browser, and a third answers "Too many browser views are open". Five views in a row,
+     * each left as the phone leaves it, must each get ready, on every route the phone can take.
+     */
+    @Test fun leftViewsFreeTheirPlaceDirect() = leftViews { f -> WorkspaceClient(DirectTransport(f.str("harness")!!, null, "direct")) }
+
+    @Test fun leftViewsFreeTheirPlaceThroughTheCompanion() = leftViews { f -> Connector(companion(f).place, companion(f).token, null).connect().client }
+
+    @Test fun leftViewsFreeTheirPlaceOverTheRelay() = leftViews { f ->
+        val code = f.obj("relay")?.str("code")
+        assumeTrue("no typed code", code != null)
+        val payload = Pairing.resolveTypedCode(code!!, f.str("relayBase")!!)
+        val keys = Codec.createRelaySecrets()
+        val paired = Pairing.redeem(payload.copy(via = payload.via.filterIsInstance<Route.Relay>()), UUID.randomUUID().toString(), device, keys)
+        val connected = Connector(paired.place.copy(via = emptyList(), origin = null), paired.token, keys).connect()
+        assertEquals("relay", connected.route)
+        connected.client
+    }
+
+    private fun leftViews(connect: suspend (JsonObject) -> WorkspaceClient) = runBlocking {
+        val f = fixture
+        assumeTrue("no fixture", f != null)
+        assumeTrue("the fixture has no browser", f!!.bool("browser") == true)
+        val client = connect(f)
+        val botId = f.str("botId")!!
+        repeat(5) { round ->
+            val ready = kotlinx.coroutines.CompletableDeferred<LiveEvent>()
+            val stream = launch(kotlinx.coroutines.Dispatchers.IO) {
+                client.browserLive(botId, 412, 700, null, null).collect { if (it is LiveEvent.Ready || it is LiveEvent.Failed) ready.complete(it) }
+            }
+            val event = withTimeout(90_000) { ready.await() }
+            assertTrue(event is LiveEvent.Ready, "view ${round + 1} got ready; it heard ${(event as? LiveEvent.Failed)?.message}")
+            stream.cancel()
+            stream.join()
+        }
+        client.transport.close()
+    }
 }

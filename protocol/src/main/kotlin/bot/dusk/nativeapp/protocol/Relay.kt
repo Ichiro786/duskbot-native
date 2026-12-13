@@ -292,7 +292,10 @@ class RelayChannel(
             val status = frame.json?.get("status")?.jsonPrimitive?.intOrNull ?: 502
             val answerHeaders = (frame.json?.get("headers") as? JsonObject)?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull.orEmpty() } ?: emptyMap()
             if (method == "HEAD" || status in setOf(204, 205, 304)) { out.end() }
-            return Reply(status, answerHeaders, out)
+            // A reply left before its end tells the agent, which then drops the request to the workspace.
+            return Reply(status, answerHeaders, out, onAbort = {
+                if (pending.remove(r) != null) scope.launch { runCatching { post(listOf(buildJsonObject { put("t", "cancel"); put("r", r) })) } }
+            })
         } catch (error: Throwable) {
             pending.remove(r)
             scope.launch { runCatching { post(listOf(buildJsonObject { put("t", "cancel"); put("r", r) })) } }

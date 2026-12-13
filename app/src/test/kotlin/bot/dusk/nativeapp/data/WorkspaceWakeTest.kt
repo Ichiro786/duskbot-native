@@ -44,6 +44,8 @@ private class FakeCloud {
     val wakes = AtomicInteger(0)
     val requests = AtomicInteger(0)
     val helloSent = AtomicBoolean(false)
+    val pushDeleted = AtomicBoolean(false)
+    val releaseSend = CountDownLatch(1)
     /** Event frames sent right after hello, in this order. */
     val frames = Collections.synchronizedList(mutableListOf<String>())
     val taken = Collections.synchronizedMap(linkedMapOf<String, String>())
@@ -113,7 +115,11 @@ private class FakeCloud {
                 out.answer(200, "{\"ok\":true}", json)
             }
             !awake.get() -> out.answer(503, "This dusk bot is asleep. It wakes when someone uses it.", "X-Dusk-Cloud-Power" to "asleep", "Retry-After" to "5", "Content-Type" to "text/plain")
-            x.path == "/api/bots" -> out.answer(200, "{\"bots\":[{\"id\":\"b\",\"name\":\"Nova\",\"threadId\":\"t\",\"messages\":[]}],\"groups\":[],\"sections\":[],\"cursor\":\"1\"}", json)
+            x.path == "/api/bots" -> out.answer(200, "{\"bots\":[{\"id\":\"b\",\"name\":\"Nova\",\"threadId\":\"t\",\"messages\":[]}],\"groups\":[],\"sections\":[],\"cursor\":\"1\",\"computerControl\":{\"b\":{\"held\":true}}}", json)
+            x.path == "/api/mobile/push" && x.method == "DELETE" -> {
+                pushDeleted.set(true)
+                out.answer(200, "{}", json)
+            }
             x.path == "/api/mobile/routes" -> out.answer(200, "{\"https\":[],\"companion\":[]}", json)
             x.path == "/api/events" -> {
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".toByteArray())
@@ -127,6 +133,8 @@ private class FakeCloud {
                 val body = WireJson.parseToJsonElement(x.body).jsonObject
                 val sendId = body["sendId"].toString().trim('"')
                 posts += sendId
+                if (sendId == "held") releaseSend.await()
+                if (sendId == "refused") return out.answer(400, "{}", json)
                 taken.putIfAbsent(sendId, body["text"].toString().trim('"'))
                 if (loseFirstAnswer.remove(sendId)) out.answer(500, "lost", "Content-Type" to "text/plain")
                 else out.answer(200, "{\"ok\":true}", json)
@@ -213,7 +221,7 @@ private class FakeInstaBox(private val cloud: FakeCloud, private val bootMs: Lon
     }
 }
 
-private class MemoryStore(var kept: Snapshot? = null, var waiting: List<Outgoing> = emptyList()) : PlaceStore {
+private class MemoryStore(var kept: Snapshot? = null, @Volatile var waiting: List<Outgoing> = emptyList()) : PlaceStore {
     override suspend fun snapshot() = kept
     override suspend fun saveSnapshot(snapshot: Snapshot) { kept = snapshot }
     override suspend fun outbox() = Outbox(waiting)
@@ -266,6 +274,37 @@ class WorkspaceWakeTest {
 
     private suspend fun Workspace.until(what: String, test: (WorkspaceState) -> Boolean) =
         try { withTimeout(15_000) { state.first(test) } } catch (e: Exception) { throw AssertionError("never $what; last ${state.value.link}", e) }
+
+    @Test fun unregistersInactivePlaceWithoutOpeningWorkspace() = runBlocking<Unit> {
+        cloud.awake.set(true)
+        Push.unregister(place(), null)
+        assertTrue(cloud.pushDeleted.get())
+        assertEquals(1, cloud.requests.get())
+        assertFalse(cloud.helloSent.get())
+    }
+
+    @Test fun persistsBehindHungSendAndRestoresARefusal() = runBlocking<Unit> {
+        val store = MemoryStore()
+        cloud.awake.set(true)
+        val ws = workspace(store, foreground = true)
+        ws.start()
+        assertTrue(ws.until("online") { it.link is Link.Online }.control["b"]?.held == true)
+        ws.send("b", null, "t", "first", sendId = "held")
+        withTimeout(5_000) { while ("held" !in cloud.posts) delay(20) }
+        ws.send("b", null, "t", "second", sendId = "refused", followUp = "queue")
+        withTimeout(5_000) { while (store.waiting.size != 2) delay(20) }
+        assertEquals(listOf("held", "refused"), store.waiting.map { it.sendId })
+        cloud.releaseSend.countDown()
+        ws.until("refused") { "refused" in it.failedSends }
+        ws.stop()
+        val restored = workspace(store, foreground = true)
+        restored.start()
+        val state = restored.until("reconnected") { it.link is Link.Online }
+        assertTrue("refused" in state.failedSends)
+        assertEquals("queue", store.waiting.single().followUp)
+        assertEquals(listOf("held", "refused"), cloud.posts.toList())
+        restored.stop()
+    }
 
     @Test fun aSleepingCloudSleepsUntilAMessageWakesItAndTheMessageGoesOnce() = runBlocking<Unit> {
         val store = MemoryStore()

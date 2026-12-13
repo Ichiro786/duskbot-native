@@ -55,6 +55,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.Link
@@ -108,7 +112,7 @@ fun GlassTopBar(title: String, onBack: (() -> Unit)?, modifier: Modifier = Modif
     ) {
         if (onBack != null) GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, Modifier.testTag("back"))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         actions()
@@ -167,13 +171,13 @@ fun ConnectionBanner(link: Link, place: String, onRetry: () -> Unit, onWake: () 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (link) {
-                Link.Removed, Link.Gone -> Icon(Icons.Rounded.LinkOff, null, tint = ink)
+                Link.Removed, Link.Gone, is Link.Offline -> Icon(Icons.Rounded.LinkOff, null, tint = ink)
                 Link.Asleep, is Link.Limited -> Icon(Icons.Rounded.Bedtime, null, tint = ink)
                 else -> CircularProgressIndicator(Modifier.size(24.dp), color = ink, trackColor = ink.copy(alpha = 0.2f), strokeWidth = 3.dp)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(link.words(place).orEmpty(), style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 2, modifier = Modifier.testTag("connection.title"))
+                Text(link.words(place).orEmpty(), style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("connection.title"))
                 val detail = when (link) {
                     is Link.Offline -> ((link.retryAt - now) / 1000).coerceAtLeast(0).let { s -> if (s > 0) "Still linked. Trying again in ${duration(s)}" else "Still linked. Trying again" }
                     Link.Removed -> "Pair again from the computer to keep using it"
@@ -225,7 +229,7 @@ fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = nul
     Row(
         modifier
             .fillMaxWidth()
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .let { if (onClick != null) it.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else it }
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -245,7 +249,7 @@ fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = nul
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(start = 20.dp, top = 20.dp, bottom = 6.dp))
+    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = modifier.semantics { heading() }.padding(start = 20.dp, top = 20.dp, bottom = 6.dp))
 }
 
 val contentPadding = PaddingValues(bottom = 24.dp)

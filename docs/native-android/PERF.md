@@ -74,7 +74,7 @@ The `:benchmark` module (Macrobenchmark 1.4.1) reproduces the report: cold launc
 tap it, wait for the transcript.
 
 1. Install the benchmark build: `./gradlew :app:installBenchmark` (`bot.dusk.nativeapp.benchmark`). Open it and pair
-   it with a test workspace that has at least one bot.
+   it with enough test bots and messages to scroll both Home and the first transcript. Turn off Restore last chat.
 2. Record the phone model, Android version and refresh rate (Settings → Display). Plug in the phone, keep the screen
    on, and close other apps.
 3. Run `./gradlew :benchmark:connectedBenchmarkAndroidTest`. Optional arguments:
@@ -89,9 +89,12 @@ tap it, wait for the transcript.
 | `coldOpenChatNoProfile` | A fresh install, or the current debuggable build: no compiled code. |
 | `coldOpenChatBaselineProfile` | An installed release after its background compilation. |
 | `warmOpenChat` | Reopening from recents. |
+| `scrollHomeAndChat` | Frame timing across Home scrolling, chat open, transcript scrolling and return. |
+
+The `ChatBaselineProfile` generator exercises both scroll paths. Check the trace for actual movement before replacing the hand-written profile with measured rules.
 
 To compare before and after on the same phone, copy the `benchmark` build type, `app/src/benchmark` and the `:benchmark`
-module onto a checkout from before this change, and run the same three tests there. The older code has no trace
+module onto a checkout from before this change, and run the same tests there. The older code has no trace
 sections, so compare the startup and frame metrics. The home calls `ReportDrawnWhen` once
 the workspace has loaded, so the full-display time means the content is on screen.
 

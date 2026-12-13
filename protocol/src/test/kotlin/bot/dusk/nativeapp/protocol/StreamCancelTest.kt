@@ -21,14 +21,18 @@ import kotlin.test.assertTrue
  */
 class StreamCancelTest {
     /** Answers one request with [head] and the start of an event stream, then says nothing until the phone hangs up. */
-    private fun silentServer(head: String, closed: CountDownLatch): Pair<ServerSocket, String> {
+    private fun silentServer(head: String, closed: CountDownLatch, chunked: Boolean = false): Pair<ServerSocket, String> {
         val server = ServerSocket(0, 0, InetAddress.getLoopbackAddress())
         thread(isDaemon = true) {
             server.accept().use { socket ->
                 val input = socket.getInputStream().bufferedReader()
                 while (input.readLine().orEmpty().isNotEmpty()) Unit
                 socket.getOutputStream().apply {
-                    write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n$head".toByteArray())
+                    // the workspace (Node) streams its events chunked: OkHttp can't drain such a body, and closing it
+                    // alone left the socket open
+                    val body = if (chunked) "%x\r\n%s\r\n".format(head.toByteArray().size, head) else head
+                    val framing = if (chunked) "Transfer-Encoding: chunked\r\n" else ""
+                    write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n$framing\r\n$body".toByteArray())
                     flush()
                 }
                 // read() returns -1 once the phone closes its end
@@ -39,9 +43,13 @@ class StreamCancelTest {
         return server to "http://127.0.0.1:${server.localPort}"
     }
 
-    @Test fun leavingASilentLiveViewClosesItsConnection() = runBlocking {
+    @Test fun leavingASilentLiveViewClosesItsConnection() = leaveLiveView(chunked = false)
+
+    @Test fun leavingAChunkedLiveViewClosesItsConnection() = leaveLiveView(chunked = true)
+
+    private fun leaveLiveView(chunked: Boolean) = runBlocking {
         val closed = CountDownLatch(1)
-        val (server, origin) = silentServer("event: waiting\ndata: {}\n\n", closed)
+        val (server, origin) = silentServer("event: waiting\ndata: {}\n\n", closed, chunked)
         server.use {
             val client = WorkspaceClient(DirectTransport(origin, "t", "direct"))
             val first = CompletableDeferred<LiveEvent>()
@@ -57,9 +65,13 @@ class StreamCancelTest {
         }
     }
 
-    @Test fun leavingASilentEventStreamClosesItsConnection() = runBlocking {
+    @Test fun leavingASilentEventStreamClosesItsConnection() = leaveEvents(chunked = false)
+
+    @Test fun leavingAChunkedEventStreamClosesItsConnection() = leaveEvents(chunked = true)
+
+    private fun leaveEvents(chunked: Boolean) = runBlocking {
         val closed = CountDownLatch(1)
-        val (server, origin) = silentServer(": hello\n\n", closed)
+        val (server, origin) = silentServer(": hello\n\n", closed, chunked)
         server.use {
             val client = WorkspaceClient(DirectTransport(origin, "t", "direct"))
             val job = launch(Dispatchers.IO) { client.events(null).collect { } }

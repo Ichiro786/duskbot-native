@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.data
 
+import androidx.compose.ui.graphics.ImageBitmap
 import bot.dusk.nativeapp.protocol.handBackComputer
 
 import bot.dusk.nativeapp.ui.theme.tint
@@ -39,6 +40,7 @@ import bot.dusk.nativeapp.protocol.Responder
 import bot.dusk.nativeapp.protocol.reordered
 import bot.dusk.nativeapp.protocol.moveBotsToSection
 import bot.dusk.nativeapp.protocol.presence
+import bot.dusk.nativeapp.protocol.mobilePresence
 import kotlinx.coroutines.flow.first
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
@@ -103,7 +105,7 @@ data class Upload(
     val path: String? = null,
     val image: Boolean = false,
     val failed: String? = null,
-    val preview: ByteArray? = null,
+    val preview: ImageBitmap? = null,
     val sourceUri: String? = null,
 )
 
@@ -177,6 +179,7 @@ data class Notice(
     val avatarUrl: String? = null,
     val botName: String? = null,
     val roomName: String? = null,
+    val lineId: String? = null,
 )
 
 /**
@@ -205,6 +208,7 @@ class Workspace(
     private val foreground: () -> Boolean = { true },
     private val account: CloudAccount? = null,
     private val instabox: InstaBoxClient = InstaBoxClient(),
+    private val pinIdentity: suspend (String) -> Unit = {},
     private val remember: suspend (SavedPlace) -> Unit,
 ) {
     var saved: SavedPlace = initial
@@ -219,6 +223,7 @@ class Workspace(
     private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
     val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
     private val streamGuard = StreamGuard()
+    private var publishStream: Job? = null
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -233,6 +238,7 @@ class Workspace(
     private val clearing = mutableMapOf<String, Job>()
     private val outbox = Outbox()
     private val sending = Mutex()
+    private val writing = Mutex()
     @Volatile private var queued: List<Outgoing> = emptyList()
     @Volatile private var wantWake = false
     @Volatile private var heard = false
@@ -255,6 +261,14 @@ class Workspace(
             run()
         }
         keeping = scope.launch {
+            launch {
+                state.map { it.link is Link.Online }.distinctUntilChanged().collectLatest { online ->
+                    if (online) while (true) {
+                        if (foreground()) reportPresence(false)
+                        delay(25_000)
+                    }
+                }
+            }
             launch { keepLog() }
             keepConversations()
         }
@@ -330,11 +344,12 @@ class Workspace(
     fun stop() {
         loop?.cancel()
         keeping?.cancel()
+        mobileReport?.cancel()
         client?.transport?.close()
         client = null
     }
 
-    private fun wanted() = wantWake || queued.isNotEmpty()
+    private fun wanted() = wantWake || queued.any { !it.failed }
 
     private fun queue(change: Outbox.() -> Unit) {
         outbox.change()
@@ -345,19 +360,18 @@ class Workspace(
     private suspend fun restore() {
         val store = store ?: return
         val span = AsyncTrace("dusk.restore").apply { begin() }
-        try { restoreFrom(store) } finally { span.end() }
+        try { writing.withLock { restoreFrom(store) } } finally { span.end() }
     }
 
     private suspend fun restoreFrom(store: PlaceStore) {
         runCatching { store.connectionLog() }.getOrNull()?.let { log.restore(ConnectionLog.decode(it)) }
         val kept = runCatching { store.snapshot() }.getOrNull()
         val waiting = runCatching { store.outbox() }.getOrNull()
+        if (waiting != null) queue { waiting.items.forEach { add(it) } }
         _state.update { s ->
             var next = if (kept != null && !s.loaded) s.copy(loaded = true, bots = kept.bots, rooms = kept.rooms, sections = kept.sections) else s
-            waiting?.items?.forEach { item -> next = next.withMessage(item.threadId, local(item)) }
-            next
+            next.withQueued()
         }
-        if (waiting != null) sending.withLock { queue { waiting.items.forEach { add(it) } } }
     }
 
     private suspend fun keepLog() {
@@ -424,7 +438,7 @@ class Workspace(
      * again). A deleted Cloud stops the loop.
      */
     private suspend fun open(extra: List<Route>): Connected? {
-        val connector = Connector(saved.place, saved.token, saved.relay)
+        val connector = Connector(saved.place, saved.token, saved.relay, pinIdentity)
         val first = try { return connector.connect(extra) } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
         val link = saved.instabox
         val instaboxPage = (first.power as? Power.Waking)?.providerPaused == true
@@ -473,7 +487,7 @@ class Workspace(
             throw first
         }
         log.add("Can't reach the workspace (${MachineWake.brief(first)}); InstaBox says the machine is ${machine.word}${if (machine.word == "running" && !machine.ready) ", not ready" else ""}")
-        val held = System.currentTimeMillis() < wakeHeldUntil && queued.isEmpty()
+        val held = System.currentTimeMillis() < wakeHeldUntil && queued.none { !it.failed }
         when (machine.state) {
             MachineState.Running -> throw first
             MachineState.Failed -> throw InstaBoxError(200, "machine_${machine.word}", InstaBoxProblem.NotFound)
@@ -592,13 +606,22 @@ class Workspace(
                 rooms = nextRooms,
                 sections = connected.snapshot.sections,
                 steerQueue = connected.snapshot.queued,
+                control = connected.snapshot.control,
                 working = emptySet(),
             ).withQueued()
         }
     }
 
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
-    private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item -> s.withMessage(item.threadId, local(item)) }
+    private fun WorkspaceState.withQueued(): WorkspaceState = queued.fold(this) { s, item ->
+        val messages = s.bots.firstOrNull { it.threadId == item.threadId }?.messages
+            ?: s.rooms.firstOrNull { it.threadId == item.threadId }?.messages
+        if (messages?.any { it.sendId == item.sendId && !it.id.startsWith(LOCAL) } == true) {
+            return@fold s.copy(failedSends = s.failedSends - item.sendId)
+        }
+        val next = s.withMessage(item.threadId, local(item))
+        if (item.failed) next.copy(failedSends = next.failedSends + item.sendId) else next
+    }
 
     /** Applies a parsed `bot` frame; [parsed] was built against [seen], and is built again if the bot changed since. */
     private fun applyBot(frame: Frame.BotChanged, id: String, seen: Bot?, parsed: Bot) = _state.update { s ->
@@ -609,7 +632,8 @@ class Workspace(
             previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
             else -> next
         }
-        s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+        val updated = s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
+        if (frame.bot["messages"] != null) updated.withQueued() else updated
     }
 
     private fun keepTranscript(bot: Bot, previous: Bot?): Bot {
@@ -681,7 +705,8 @@ class Workspace(
                 _state.update { s ->
                     val previous = s.rooms.firstOrNull { it.id == id }
                     val next = (if (previous === seen) parsed else Room.from(frame.room, previous)) ?: return@update s
-                    s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                    val updated = s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                    if (frame.room["messages"] != null) updated.withQueued() else updated
                 }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
@@ -701,6 +726,7 @@ class Workspace(
                 val roomId = n.str("groupId")
                 val bot = botId?.let { id -> _state.value.bots.firstOrNull { it.id == id } }
                 _notices.tryEmit(Notice(
+                    lineId = n.str("id"),
                     title = n.str("title") ?: saved.shown,
                     body = n.str("body") ?: n.str("text").orEmpty(),
                     botId = botId,
@@ -744,8 +770,12 @@ class Workspace(
             } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
-                val updated = streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working) ?: return
-                _streaming.update { it + (thread to updated) }
+                if (!streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working)) return
+                // Coalesce token bursts. Read the current buffers so a landed reply cannot reappear.
+                if (publishStream?.isActive != true) publishStream = scope.launch {
+                    delay(16)
+                    _streaming.value = streamGuard.liveSnapshot()
+                }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
                 streamGuard.onTurnEnded(thread, frame.turnId)
@@ -818,6 +848,25 @@ class Workspace(
         }.take(6_000)
     }
 
+    private var viewedThread: String? = null
+    private var mobileReport: Job? = null
+
+    private fun reportPresence(away: Boolean) {
+        val linked = client ?: return
+        mobileReport?.cancel()
+        mobileReport = scope.launch { runCatching { linked.mobilePresence(away, viewedThread) } }
+    }
+
+    fun leaveChat(threadId: String) {
+        if (viewedThread == threadId) present()
+    }
+
+    fun away() = reportPresence(true)
+    fun resumePresence() {
+        reportPresence(false)
+        present(viewedThread)
+    }
+
     private val presenceGate = bot.dusk.nativeapp.protocol.PresenceGate()
 
     /**
@@ -825,6 +874,10 @@ class Workspace(
      * an older workspace without the route, or a dropped link, is not worth an error on screen.
      */
     fun present(threadId: String? = null) {
+        if (viewedThread != threadId) {
+            viewedThread = threadId
+            if (foreground()) reportPresence(false)
+        }
         val linked = client ?: return
         if (!presenceGate.due(threadId, System.currentTimeMillis())) return
         scope.launch {
@@ -834,9 +887,16 @@ class Workspace(
         }
     }
 
-    fun act(block: suspend (WorkspaceClient) -> Unit) {
+    fun act(block: suspend (WorkspaceClient) -> Unit) = actThen({}, block)
+
+    fun actThen(done: (Boolean) -> Unit, block: suspend (WorkspaceClient) -> Unit) {
         scope.launch {
-            try { block(need()) } catch (e: Exception) { report(e) }
+            var accepted = false
+            try {
+                block(need())
+                accepted = true
+            } catch (e: Exception) { report(e) }
+            finally { done(accepted) }
         }
     }
 
@@ -867,9 +927,9 @@ class Workspace(
         val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, followUp)
         _state.update { it.withMessage(threadId, local(item)).copy(failedSends = it.failedSends - sendId) }
         scope.launch {
-            sending.withLock {
-                queue { add(item) }
-                runCatching { store?.saveOutbox(outbox) }
+            persist {
+                if (items.any { it.sendId == sendId && it.failed }) remove(sendId)
+                add(item)
             }
             when (_state.value.link) {
                 is Link.Online -> flush()
@@ -879,21 +939,31 @@ class Workspace(
         }
     }
 
+    private suspend fun persist(change: Outbox.() -> Unit) = writing.withLock {
+        queue(change)
+        try { store?.saveOutbox(outbox) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { _errors.tryEmit("Couldn’t save the outgoing queue. Keep the app open until delivery.") }
+    }
+
     private suspend fun flush() {
         val done = sending.withLock {
             val client = client ?: return
-            val drained = outbox.flush(
+            // Snapshot only persisted sends. Never hold the disk lock while waiting for the network.
+            val batch = writing.withLock { Outbox(queued.filterNot { it.failed }) }
+            batch.flush(
                 send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId, followUp = it.followUp) },
                 report = { result ->
+                    persist {
+                        remove(result.item.sendId)
+                        if (result is Flushed.Refused) add(result.item.copy(failed = true))
+                    }
                     if (result is Flushed.Refused) {
                         _state.update { it.copy(failedSends = it.failedSends + result.item.sendId) }
                         report(result.reason)
                     }
                 },
             )
-            queued = outbox.items
-            runCatching { store?.saveOutbox(outbox) }
-            drained
         }
         if (!done && _state.value.link is Link.Online) scope.launch {
             delay(5_000)
@@ -902,7 +972,7 @@ class Workspace(
     }
 
     fun discardFailed(threadId: String, sendId: String) {
-        scope.launch { sending.withLock { queue { remove(sendId) }; runCatching { store?.saveOutbox(outbox) } } }
+        scope.launch { persist { remove(sendId) } }
         _state.update { s ->
             fun drop(list: List<Message>?) = list?.filterNot { it.sendId == sendId && it.id.startsWith(LOCAL) }
             s.copy(
@@ -913,7 +983,7 @@ class Workspace(
         }
     }
 
-    fun answer(botId: String, threadId: String, message: Message, reply: CardReply) = act { it.answerCard(botId, threadId, message, reply) }
+    fun answer(botId: String, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
 
     fun loadThread(botId: String, threadId: String) = act { client ->
         val bot = client.switchTask(botId, threadId) ?: return@act
@@ -921,14 +991,14 @@ class Workspace(
             streamGuard.onThreadLoaded(bot.threadId, msgs, isWorking = bot.busy || bot.threadId in _state.value.working)
             _streaming.value = streamGuard.liveSnapshot()
         }
-        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }) }
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }).withQueued() }
     }
 
     fun loadRoom(roomId: String, threadId: String) = act { client ->
         val page = client.older(threadId, null)
         streamGuard.onThreadLoaded(threadId, page.messages, isWorking = threadId in _state.value.working)
         _streaming.value = streamGuard.liveSnapshot()
-        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }) }
+        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }).withQueued() }
     }
 
     /** Branches into a fresh conversation with [botId]; answers its thread, or null when the workspace refused. */
@@ -1092,21 +1162,54 @@ class Workspace(
         }
     }
 
-    fun pin(botId: String?, roomId: String?, threadId: String, messageId: String?) {
-        fun with(raw: JsonObject) = JsonObject(raw + ("pinnedMessageId" to JsonPrimitive(messageId.orEmpty())))
-        _state.update { s ->
-            s.copy(
-                bots = s.bots.map { if (roomId == null && it.id == botId) it.copy(raw = with(it.raw)) else it },
-                rooms = s.rooms.map { if (it.id == roomId) it.copy(raw = with(it.raw)) else it },
-            )
+    // Serialize optimistic mutations so a second refusal cannot restore another refused edit.
+    private val messageChanges = Mutex()
+
+    fun pin(botId: String?, roomId: String?, threadId: String, messageId: String?) = act { client ->
+        messageChanges.withLock {
+            val field = "pinnedMessageId"
+            val next = JsonPrimitive(messageId.orEmpty())
+            val snapshot = _state.value
+            val previous = if (roomId != null) snapshot.rooms.find { it.id == roomId }?.raw?.get(field)
+                else snapshot.bots.find { it.id == botId && it.threadId == threadId }?.raw?.get(field)
+            fun applyPin(rollback: Boolean) {
+                fun change(raw: JsonObject): JsonObject = when {
+                    !rollback -> JsonObject(raw + (field to next))
+                    raw[field] != next -> raw
+                    previous == null -> JsonObject(raw - field)
+                    else -> JsonObject(raw + (field to previous))
+                }
+                _state.update { s ->
+                    s.copy(
+                        bots = s.bots.map { if (roomId == null && it.id == botId && it.threadId == threadId) it.copy(raw = change(it.raw)) else it },
+                        rooms = s.rooms.map { if (it.id == roomId) it.copy(raw = change(it.raw)) else it },
+                    )
+                }
+            }
+            applyPin(false)
+            try { client.pinMessage(botId, roomId, threadId, messageId) }
+            catch (e: Exception) { applyPin(true); throw e }
         }
-        act { it.pinMessage(botId, roomId, threadId, messageId) }
     }
 
-    /** Removes the message and everything after it at once, as the workspace will; the next snapshot of the bot confirms it. */
-    fun truncate(botId: String, threadId: String, message: Message) {
-        mapThread(threadId) { list -> list.indexOfFirst { it.id == message.id }.let { at -> if (at >= 0) list.subList(0, at) else list } }
-        act { it.truncate(botId, threadId, message.id) }
+    fun truncate(botId: String, threadId: String, message: Message) = act { client ->
+        messageChanges.withLock {
+            val messages = _state.value.bots.find { it.id == botId && it.threadId == threadId }?.messages ?: return@withLock
+            val at = messages.indexOfFirst { it.id == message.id }
+            if (at < 0) return@withLock
+            val removed = messages.drop(at)
+            val anchor = messages.getOrNull(at - 1)?.id
+            mapThread(threadId) { if (it === messages) it.take(at) else it }
+            try { client.truncate(botId, threadId, message.id) }
+            catch (e: Exception) {
+                mapThread(threadId) { current ->
+                    val ids = current.mapTo(hashSetOf()) { it.id }
+                    val insert = current.indexOfLast { it.id == anchor } + 1
+                    current.take(insert) + removed.filterNot { it.id in ids } + current.drop(insert)
+                }
+                throw e
+            }
+        }
     }
 
     /** Asks for the bot's last reply again: the person's last message, resent unchanged as an edit (src/components/ChatView.tsx). */
@@ -1118,7 +1221,7 @@ class Workspace(
         val prior = queued.firstOrNull { it.sendId == sendId }
         val replyToId = prior?.replyToId ?: message.replyToId
         val mentions = prior?.mentions?.takeIf { it.isNotEmpty() } ?: message.mentions
-        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions)
+        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions, followUp = prior?.followUp)
     }
 
     suspend fun deleteBot(botId: String) {
@@ -1168,11 +1271,13 @@ class Workspace(
             ?: throw IllegalStateException("The workspace did not return a sealing key")
         suspend fun sendSealed(sealKey: CardSealKey) {
             val sealed = CardSeal.sealCardSecret(value, sealKey, botId, threadId, messageId, requestKey, remember)
+            client.pinIdentity(checkNotNull(sealKey.identity))
             client.saveSecretCard(botId, messageId, threadId, sealed, remember, username = username, address = address)
         }
         try {
             sendSealed(key)
         } catch (e: HttpError) {
+            if (e.status != 409) throw e
             val fresh = (e.answer as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
             if (fresh != null && fresh.keyId != key.keyId) sendSealed(fresh) else throw e
         }

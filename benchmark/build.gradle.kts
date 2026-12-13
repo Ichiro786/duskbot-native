@@ -16,10 +16,12 @@ android {
     }
 
     buildTypes {
-        create("benchmark") {
-            isDebuggable = true
-            signingConfig = getByName("debug").signingConfig
-            matchingFallbacks += listOf("release")
+        for (variant in listOf("benchmark", "profile")) {
+            create(variant) {
+                isDebuggable = true
+                signingConfig = getByName("debug").signingConfig
+                matchingFallbacks += listOf("release")
+            }
         }
     }
 
@@ -35,7 +37,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 androidComponents {
-    beforeVariants(selector().all()) { it.enable = it.buildType == "benchmark" }
+    beforeVariants(selector().all()) { it.enable = it.buildType in listOf("benchmark", "profile") }
 }
 
 dependencies {

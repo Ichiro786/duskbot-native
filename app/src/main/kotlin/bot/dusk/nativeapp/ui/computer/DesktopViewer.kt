@@ -44,7 +44,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,20 +62,30 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.protocol.ComputerFrameItem
+import bot.dusk.nativeapp.protocol.DirectTransport
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.RfbProtocol
 import bot.dusk.nativeapp.protocol.RfbSession
 import bot.dusk.nativeapp.protocol.RfbStatus
 import bot.dusk.nativeapp.protocol.computerFrames
+import bot.dusk.nativeapp.protocol.desktopScreenshot
+import bot.dusk.nativeapp.protocol.forBot
+import bot.dusk.nativeapp.protocol.joinDesktop
 import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.ui.common.Empty
 import bot.dusk.nativeapp.ui.common.GlassTopBar
 import bot.dusk.nativeapp.ui.common.Loading
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -88,13 +97,22 @@ private fun decodeFrame(base64: String?): ImageBitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }
 
+// Cancel directly on STOP, even when the window no longer delivers composition frames.
+@Composable
+private fun VisibleEffect(vararg keys: Any?, block: suspend CoroutineScope.() -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, *keys) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED, block)
+    }
+}
+
 @Composable
 fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
 
-    var computers by remember { mutableStateOf<List<ComputerFrameItem>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    var computers by remember(ws) { mutableStateOf<List<ComputerFrameItem>>(emptyList()) }
+    var selectedId by remember(ws, botId) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -104,7 +122,6 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     var ctrlHeld by remember { mutableStateOf(false) }
     var altHeld by remember { mutableStateOf(false) }
     var cursorNorm by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
-    var rfbStatus by remember { mutableStateOf<RfbStatus>(RfbStatus.Disconnected) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { zoomChange, panChange, _ ->
@@ -112,10 +129,10 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
         offset = if (scale <= 1f) Offset.Zero else offset + panChange
     }
 
-    LaunchedEffect(reload, ws.client) {
-        val client = ws.client
+    val client = ws.client
+    VisibleEffect(reload, client) {
         if (client == null) {
-            error = "${ws.saved.shown} isn't connected"; loading = false; return@LaunchedEffect
+            error = "${ws.saved.shown} isn't connected"; loading = false; return@VisibleEffect
         }
         val versions = mutableMapOf<String, String>()
         while (true) {
@@ -127,7 +144,6 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                     else computers.firstOrNull { it.id == fresh.id }?.let { prev -> fresh.copy(imageBase64 = prev.imageBase64) } ?: fresh
                 }
                 computers = merged
-                if (selectedId == null && merged.isNotEmpty()) selectedId = merged.first().id
                 error = if (!snap.configured) "No desktop or VM computer is configured on ${ws.saved.shown}." else null
                 loading = false
             } catch (e: CancellationException) {
@@ -144,50 +160,90 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
         }
     }
 
-    val active = computers.firstOrNull { it.id == selectedId } ?: computers.firstOrNull()
-    val rfbTarget = remember(active?.id, active?.kind) {
-        active?.let { if (it.kind == "vps") "vps/${it.id}" else it.id }
-    }
-    val origin = ws.saved.place.origin
-    val rfbSession = remember(origin, rfbTarget, ws.saved.token) {
-        if (!origin.isNullOrBlank() && !rfbTarget.isNullOrBlank()) {
-            RfbSession(
-                wsUrl = RfbProtocol.websockifyUrl(origin, rfbTarget, serverHandshake = rfbTarget.startsWith("vps/")),
-                authToken = ws.saved.token,
-                onStatus = { rfbStatus = it },
-            )
-        } else null
-    }
-    DisposableEffect(rfbSession) {
-        rfbSession?.connect()
-        onDispose { rfbSession?.close() }
+    val selected = computers.firstOrNull { it.id == selectedId } ?: computers.forBot(botId)
+    val active = selected ?: computers.firstOrNull()
+    val direct = client?.transport as? DirectTransport
+    // A fallback preview must not silently connect input to an unrelated bot.
+    val desktopBot = if (botId == null || selected != null) active?.desktopBotId(botId) else null
+    val connectionKeys = arrayOf(client, active?.id, desktopBot, reload)
+    var rfbStatus by remember(*connectionKeys) { mutableStateOf<RfbStatus>(RfbStatus.Disconnected) }
+    var connection by remember(*connectionKeys) { mutableStateOf<RfbSession?>(null) }
+    VisibleEffect(*connectionKeys) {
+        if (client == null || direct == null || desktopBot == null) return@VisibleEffect
+        rfbStatus = RfbStatus.Connecting
+        try {
+            val target = client.joinDesktop(desktopBot)
+            val session = direct.desktopSession(target) { if (isActive) rfbStatus = it }
+            connection = session
+            try {
+                session.connect()
+                awaitCancellation()
+            } finally {
+                connection = null
+                rfbStatus = RfbStatus.Disconnected
+                session.close()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = ((e as? HttpError)?.answer as? JsonObject)?.str("error")
+            rfbStatus = RfbStatus.Failed(reason ?: "Desktop join failed")
+        }
     }
 
-    fun remoteX() = (cursorNorm.x * (active?.width ?: 1280)).toInt()
-    fun remoteY() = (cursorNorm.y * (active?.height ?: 720)).toInt()
-
-    var frameBitmap by remember(active?.id, active?.version) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(active?.imageBase64) {
-        frameBitmap = withContext(Dispatchers.Default) { decodeFrame(active?.imageBase64) }
+    val ready = rfbStatus as? RfbStatus.Ready
+    var frameBitmap by remember(ws, active?.id, desktopBot) { mutableStateOf<ImageBitmap?>(null) }
+    var hasScreen by remember(connection, ready) { mutableStateOf(false) }
+    // Map captures pause under human control and can show a different team member's screen.
+    if (ready != null && client != null && desktopBot != null) {
+        VisibleEffect(connection, ready, client, desktopBot) {
+            if (connection?.isReady != true) return@VisibleEffect
+            var previous: String? = null
+            while (true) {
+                val decoded = try {
+                    val image = client.desktopScreenshot(desktopBot)
+                    withContext(Dispatchers.Default) {
+                        if (previous != null && previous == image) frameBitmap
+                        else decodeFrame(image)?.also { previous = image }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { null }
+                if (decoded != null) frameBitmap = decoded
+                hasScreen = decoded != null
+                delay(2_000)
+            }
+        }
+    } else {
+        LaunchedEffect(ws, active?.id, desktopBot, active?.imageBase64) {
+            val decoded = withContext(Dispatchers.Default) { decodeFrame(active?.imageBase64) }
+            if (decoded != null) frameBitmap = decoded
+        }
     }
+
+    val rfbSession = connection.takeIf { hasScreen }
+    val width = (ready?.width ?: frameBitmap?.width ?: active?.width ?: 1).coerceAtLeast(1)
+    val height = (ready?.height ?: frameBitmap?.height ?: active?.height ?: 1).coerceAtLeast(1)
+    fun remoteX() = (cursorNorm.x * width).toInt().coerceIn(0, width - 1)
+    fun remoteY() = (cursorNorm.y * height).toInt().coerceIn(0, height - 1)
 
     val inputLabel = when (val st = rfbStatus) {
-        RfbStatus.Ready -> "RFB input connected"
+        is RfbStatus.Ready -> if (hasScreen) "RFB input connected" else "View only (waiting for screen)"
         RfbStatus.Connecting -> "Connecting RFB input…"
         is RfbStatus.Failed -> "View only (${st.reason})"
-        RfbStatus.Disconnected -> if (origin.isNullOrBlank()) "View only (direct origin required for WebSocket RFB)" else "View only"
+        RfbStatus.Disconnected -> if (direct == null) "View only (direct connection required)" else "View only"
     }
 
     Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().testTag("desktop.viewer")) {
         GlassTopBar(active?.label ?: "Computer screen", onBack, subtitle = inputLabel) {
-            IconButton(onClick = { showKeyboard = !showKeyboard }) { Icon(Icons.Rounded.Keyboard, "Toggle keyboard") }
-            IconButton(onClick = { showTrackpad = !showTrackpad }) { Icon(Icons.Rounded.Mouse, "Toggle trackpad") }
-            IconButton(onClick = { reload++; rfbSession?.connect() }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+            IconButton(enabled = rfbSession != null, onClick = { showKeyboard = !showKeyboard }) { Icon(Icons.Rounded.Keyboard, "Toggle keyboard") }
+            IconButton(enabled = rfbSession != null, onClick = { showTrackpad = !showTrackpad }) { Icon(Icons.Rounded.Mouse, "Toggle trackpad") }
+            IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Refresh") }
         }
-        if (computers.size > 1) {
+        if (computers.size > 1 || (active != null && selected == null && botId != null)) {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(computers, key = { it.id }) { comp ->
-                    FilterChip(selected = comp.id == active?.id, onClick = { selectedId = comp.id }, label = { Text(comp.label) })
+                    FilterChip(selected = comp.id == active?.id && (selected != null || botId == null), onClick = { selectedId = comp.id }, label = { Text(comp.label) })
                 }
             }
         }
@@ -202,7 +258,7 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                         .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .transformable(transform)
                         // A tap on the screen itself clicks exactly there: undo the zoom and pan, then the letterboxing.
-                        .pointerInput(frameBitmap, scale, offset) {
+                        .pointerInput(rfbSession, width, height) {
                             detectTapGestures(
                                 onTap = { pos -> screenPoint(pos, size.width.toFloat(), size.height.toFloat(), frameBitmap, scale, offset)?.let { cursorNorm = it; rfbSession?.click(remoteX(), remoteY(), right = false) } },
                                 onLongPress = { pos -> screenPoint(pos, size.width.toFloat(), size.height.toFloat(), frameBitmap, scale, offset)?.let { cursorNorm = it; rfbSession?.click(remoteX(), remoteY(), right = true) } },
@@ -226,7 +282,7 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                         Text("Waiting for frame from ${active?.label ?: "computer"}…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (showKeyboard) {
+                if (showKeyboard && rfbSession != null) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(selected = ctrlHeld, onClick = { ctrlHeld = !ctrlHeld }, label = { Text("Ctrl") })
@@ -256,7 +312,7 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                         }
                     }
                 }
-                if (showTrackpad) {
+                if (showTrackpad && rfbSession != null) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                             .clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp),
@@ -265,7 +321,7 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                         Box(
                             Modifier.fillMaxWidth().height(104.dp)
                                 .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
-                                .pointerInput(active?.width, active?.height) {
+                                .pointerInput(rfbSession, width, height) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
                                         if (size.width > 0 && size.height > 0) {
@@ -276,14 +332,9 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
                                         }
                                     }
                                 }
-                                .pointerInput(active?.width, active?.height) {
+                                .pointerInput(rfbSession, width, height) {
                                     detectTapGestures(
-                                        onTap = { pos ->
-                                            if (size.width > 0 && size.height > 0) {
-                                                cursorNorm = Offset((pos.x / size.width).coerceIn(0f, 1f), (pos.y / size.height).coerceIn(0f, 1f))
-                                                rfbSession?.click(remoteX(), remoteY(), right = false)
-                                            }
-                                        },
+                                        onTap = { rfbSession?.click(remoteX(), remoteY(), right = false) },
                                         onLongPress = { rfbSession?.click(remoteX(), remoteY(), right = true) },
                                     )
                                 },

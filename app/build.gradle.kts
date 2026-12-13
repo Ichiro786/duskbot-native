@@ -15,8 +15,8 @@ android {
         targetSdk = 36
         // Workflow numbers restart in the standalone repository. Stay above prior debug APKs.
         versionCode = providers.gradleProperty("duskVersionCode").orNull?.toInt()
-            ?: (1100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
-        versionName = "0.4.3"
+            ?: (10000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Push (FCM) is opt-in: a build given its Firebase app's public identifiers registers for pushes; one without
         // them has no push and keeps the in-app notices. Gradle properties first, then the environment.
@@ -38,6 +38,22 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        /**
+         * The release key comes only from the environment (or Gradle properties) of the machine that builds: CI
+         * decodes it from repository secrets. No key is committed; without one the release APK is left unsigned.
+         */
+        val keystore = (providers.gradleProperty("duskKeystore").orNull ?: System.getenv("DUSK_ANDROID_KEYSTORE"))?.takeIf { it.isNotBlank() }
+        if (keystore != null) create("release") {
+            fun secret(name: String, env: String) = providers.gradleProperty(name).orNull ?: System.getenv(env)
+                ?: error("$env is needed with DUSK_ANDROID_KEYSTORE")
+            storeFile = file(keystore)
+            storePassword = secret("duskKeystorePassword", "DUSK_ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = secret("duskKeyAlias", "DUSK_ANDROID_KEY_ALIAS")
+            keyPassword = secret("duskKeyPassword", "DUSK_ANDROID_KEY_PASSWORD")
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
@@ -49,10 +65,18 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Phones only: x86/x86_64 copies of ML Kit's scanner library were ~12 MB of the APK and serve emulators,
-            // which run debug builds (all ABIs kept there).
-            ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
+            isDebuggable = false
+            // One architecture per release APK (no universal confusion): CI builds arm64-v8a and armeabi-v7a
+            // separately with -PduskReleaseAbi=<abi>. Defaults to arm64-v8a for local/Play builds.
+            val releaseAbi = providers.gradleProperty("duskReleaseAbi").orNull ?: "arm64-v8a"
+            require(releaseAbi in setOf("arm64-v8a", "armeabi-v7a")) { "duskReleaseAbi must be arm64-v8a or armeabi-v7a" }
+            ndk { abiFilters += setOf(releaseAbi) }
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
         }
         /**
          * What the Macrobenchmark (`:benchmark`) measures: release code (R8, not debuggable, baseline profile applied),
@@ -65,9 +89,16 @@ android {
             applicationIdSuffix = ".benchmark"
             versionNameSuffix = "-benchmark"
             matchingFallbacks += listOf("release")
-            ndk { abiFilters += setOf("arm64-v8a") }
+        }
+        create("profile") {
+            initWith(getByName("benchmark"))
+            isShrinkResources = false
+            isMinifyEnabled = false
+            matchingFallbacks += listOf("release")
         }
     }
+
+    sourceSets.getByName("profile").manifest.srcFile("src/benchmark/AndroidManifest.xml")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -102,7 +133,7 @@ android {
         unitTests.isReturnDefaultValues = true
         // -Pchatcost prints ChatOpenCostTest's timings (see that test).
         unitTests.all { if (project.hasProperty("chatcost")) it.systemProperty("chatcost", "1") }
-        animationsDisabled = true
+        animationsDisabled = !providers.gradleProperty("testMotion").isPresent
     }
 }
 

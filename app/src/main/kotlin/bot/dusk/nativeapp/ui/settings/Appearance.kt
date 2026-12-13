@@ -157,6 +157,7 @@ fun AppearanceScreen(model: AppModel, onBack: () -> Unit) {
         SettingRow("Haptics", "A light tap on sends and choices", trailing = { Switch(a.haptics, { v -> scope.launch { s.setHaptics(v) } }) })
         SettingRow("Reduce motion", "Shorter transitions and still indicators", trailing = { Switch(a.reducedMotion, { v -> scope.launch { s.setReducedMotion(v) } }) })
         SettingRow("Clean mode", "Hide tool steps between messages", trailing = { Switch(a.hideTools, { v -> scope.launch { s.setHideTools(v) } }, Modifier.testTag("appearance.cleanMode")) })
+        SettingRow("Hide message footer", "Hide message details and reply actions", trailing = { Switch(a.hideMessageFooter, { v -> scope.launch { s.setHideMessageFooter(v) } }, Modifier.testTag("appearance.hideMessageFooter")) })
         Spacer(Modifier.height(32.dp))
     }
 }

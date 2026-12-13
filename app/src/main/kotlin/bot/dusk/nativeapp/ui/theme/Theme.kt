@@ -57,6 +57,7 @@ data class DuskTokens(
     val haptics: Boolean,
     val reducedMotion: Boolean,
     val hideTools: Boolean = false,
+    val hideMessageFooter: Boolean = false,
 )
 
 val LocalDusk = staticCompositionLocalOf {
@@ -155,14 +156,22 @@ fun DuskTheme(appearance: Appearance, content: @Composable () -> Unit) {
     val (user, onUser, bot) = bubbles
     // Android's "Remove animations" (animator duration scale 0) counts as reduced motion too: the transforms, halos and
     // pulses the app draws itself then cut instead of running at zero length.
-    val systemStill = remember(context) {
-        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }
+    val resolver = context.contentResolver
+    val scale = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+    fun animationsOff() = android.provider.Settings.Global.getFloat(resolver, scale, 1f) == 0f
+    val systemStill = androidx.compose.runtime.produceState(animationsOff(), resolver) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { value = animationsOff() }
+        }
+        resolver.registerContentObserver(android.provider.Settings.Global.getUriFor(scale), false, observer)
+        value = animationsOff()
+        awaitDispose { resolver.unregisterContentObserver(observer) }
+    }.value
     val tokens = DuskTokens(
         theme, appearance.home, appearance.chat, dark, black, user, onUser, bot, scheme.onSurface,
         glassTint, scheme.onSurface.copy(alpha = if (dark) (if (theme == AppTheme.Ink) 0.12f else 0.10f) else (if (theme == AppTheme.Ink) 0.08f else 0.07f)),
         Color.Black.copy(alpha = if (dark) 0.8f else if (theme == AppTheme.Ink) 0.18f else 0.28f),
-        appearance.haptics, appearance.reducedMotion || systemStill, appearance.hideTools,
+        appearance.haptics, appearance.reducedMotion || systemStill, appearance.hideTools, appearance.hideMessageFooter,
     )
 
     val view = LocalView.current

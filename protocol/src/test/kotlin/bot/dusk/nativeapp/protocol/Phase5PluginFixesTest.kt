@@ -27,6 +27,14 @@ class Phase5PluginFixesTest {
         }
     }
 
+    @Test fun waitingRetainsServerForRefresh() = withServer { server, client ->
+        server.enqueue(MockResponse().setBody("""{"status":"waiting","message":"Approve access"}"""))
+        val result = client.continueComposioApp("calendar", "bridge")
+        assertIs<ConnectorConnectOutcome.Waiting>(result)
+        assertEquals("bridge", result.serverName)
+        assertEquals("Approve access", result.message)
+    }
+
     @Test
     fun directAuthorizeSuccess() = withServer { server, client ->
         server.enqueue(MockResponse().setBody("""{"url":"https://backend.composio.dev/auth/gcal"}"""))
@@ -72,8 +80,8 @@ class Phase5PluginFixesTest {
         val out = client.connectComposioApp("googlecalendar", catalogMode = "composio-connect")
         assertIs<ConnectorConnectOutcome.NeedsComposioSignIn>(out)
         assertEquals("composio-connect", out.serverName)
-        assertEquals("https://connect.composio.dev/oauth/f-cc", out.authUrl)
-        assertEquals("f-cc", out.flowId)
+        assertEquals("https://connect.composio.dev/oauth/f-cc", out.flow.url)
+        assertEquals("f-cc", out.flow.flowId)
 
         assertEquals("/api/connectors/composio-connect", server.takeRequest().path)
         val addReq = server.takeRequest()

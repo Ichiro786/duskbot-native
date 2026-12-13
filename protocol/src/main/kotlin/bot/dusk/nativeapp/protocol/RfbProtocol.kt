@@ -65,6 +65,18 @@ object RfbProtocol {
         }
     }
 
+    // With rfb=server the proxy combines the None offer, SecurityResult and ServerInit in message two.
+    internal fun serverInit(opening: ByteArray): RfbStatus.Ready? {
+        if (opening.size < 30) return null
+        val data = ByteBuffer.wrap(opening)
+        if (data.short.toInt() != 0x0101 || data.int != 0) return null
+        val width = data.short.toInt() and 0xffff
+        val height = data.short.toInt() and 0xffff
+        val nameLength = data.getInt(26)
+        if (width == 0 || height == 0 || nameLength !in 0..(opening.size - 30)) return null
+        return RfbStatus.Ready(width, height)
+    }
+
     /** Builds the WebSocket URL for `/api/desktop-viewer/<target>/websockify`. */
     fun websockifyUrl(httpBase: String, target: String, serverHandshake: Boolean = false): String {
         val cleanBase = httpBase.trimEnd('/')
@@ -82,7 +94,7 @@ object RfbProtocol {
 sealed interface RfbStatus {
     data object Disconnected : RfbStatus
     data object Connecting : RfbStatus
-    data object Ready : RfbStatus
+    data class Ready(val width: Int, val height: Int) : RfbStatus
     data class Failed(val reason: String) : RfbStatus
 }
 
@@ -94,8 +106,9 @@ class RfbSession(
     private val wsUrl: String,
     private val authToken: String?,
     private val onStatus: (RfbStatus) -> Unit,
+    client: OkHttpClient,
 ) {
-    private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val http = client.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
     private var socket: WebSocket? = null
     @Volatile private var handshakeStage = 0 // 0=version, 1=security, 2=ready
 
@@ -106,33 +119,36 @@ class RfbSession(
         val reqBuilder = Request.Builder().url(wsUrl)
         if (!authToken.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $authToken")
         socket = http.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                // Wait for server RFB version banner ("RFB 003.008\n")
+            private fun invalidOpening(webSocket: WebSocket) {
+                onStatus(RfbStatus.Failed("Invalid desktop handshake"))
+                webSocket.cancel()
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 when (handshakeStage) {
                     0 -> {
-                        // Reply with RFB 3.8 version banner
-                        webSocket.send("RFB 003.008\n".toByteArray().toByteString())
+                        if (bytes.utf8() != "RFB 003.008\n") return invalidOpening(webSocket)
+                        webSocket.send(bytes)
                         handshakeStage = 1
                     }
                     1 -> {
-                        // Select security type 1 (None) if offered, then ClientInit (shared = 1)
+                        val ready = RfbProtocol.serverInit(bytes.toByteArray()) ?: return invalidOpening(webSocket)
                         webSocket.send(byteArrayOf(1).toByteString())
                         webSocket.send(byteArrayOf(1).toByteString())
                         handshakeStage = 2
-                        onStatus(RfbStatus.Ready)
+                        onStatus(ready)
                     }
-                    else -> Unit // Frame pixels continue streaming via /api/computers/frames
+                    else -> Unit // Screenshots arrive over HTTP.
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                handshakeStage = 0
                 onStatus(RfbStatus.Failed(t.message ?: "Desktop input connection closed"))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                handshakeStage = 0
                 onStatus(RfbStatus.Disconnected)
             }
         })

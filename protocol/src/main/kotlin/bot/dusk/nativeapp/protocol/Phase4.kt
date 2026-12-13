@@ -40,16 +40,18 @@ object SealedFields {
             put("values", buildJsonObject { values.forEach { (k, v) -> put(k, v) } })
         }.toString().toByteArray()
         return try {
+            require(payload.size <= 4096) { "Sealed fields exceed the workspace limit." }
             val x = BigInteger(1, Codec.unbase64(key.x))
             val y = BigInteger(1, Codec.unbase64(key.y))
             val point = curveSpec.curve.createPoint(x, y)
             val pubParams = ECPublicKeyParameters(point, domain)
             val hpke = HPKE(HPKE.mode_base, HPKE.kem_P256_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
-            val out = hpke.seal(pubParams, SEALED_VALUE_INFO.toByteArray(), aad(key.keyId, purpose, target), payload, null, null, null)
+            val sender = hpke.setupBaseS(pubParams, SEALED_VALUE_INFO.toByteArray())
+            val ciphertext = sender.seal(aad(key.keyId, purpose, target), payload)
             SealedCardSecret(
                 keyId = key.keyId,
-                encapsulatedKey = Codec.base64url(out[0]),
-                ciphertext = Codec.base64url(out[1]),
+                encapsulatedKey = Codec.base64url(sender.encapsulation),
+                ciphertext = Codec.base64url(ciphertext),
             )
         } finally {
             payload.fill(0)
@@ -61,22 +63,86 @@ object SealedFields {
 suspend fun WorkspaceClient.sealKey(): CardSealKey? =
     (request("GET", "/api/seal-key") as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
 
-/** Connects a 1Password service account token (`ops_...`) remotely using HPKE sealed-fields (`POST /api/logins/1password`). */
-suspend fun WorkspaceClient.connectOnePassword(token: String): OnePasswordStatus {
-    val clean = token.trim()
-    if (!clean.startsWith("ops_")) throw IllegalArgumentException("1Password service account tokens start with ops_.")
-    val key = sealKey() ?: throw IllegalStateException("The workspace did not return a sealing key.")
-    suspend fun postWith(k: CardSealKey): OnePasswordStatus {
-        val sealed = SealedFields.sealValues(mapOf("token" to clean), k, purpose = "onepassword.connect")
-        val op = (request("POST", "/api/logins/1password", buildJsonObject { put("sealed", sealed.toJson()) }) as? JsonObject)?.obj("onePassword")
-        return OnePasswordStatus(op?.bool("connected") == true, op?.arr("vaults")?.size ?: 0, op?.str("error"))
+private suspend fun WorkspaceClient.postSealed(
+    path: String, purpose: String, values: Map<String, String>, provider: String? = null,
+    fields: Map<String, String> = emptyMap(), timeoutMs: Long = 20_000,
+): JsonObject {
+    val key = sealKey() ?: error("The workspace did not return a sealing key.")
+    suspend fun postWith(k: CardSealKey): JsonObject {
+        val sealed = SealedFields.sealValues(values, k, purpose, listOfNotNull(provider))
+        pinIdentity(checkNotNull(k.identity))
+        return request("POST", path, buildJsonObject {
+            if (provider != null) put("provider", provider)
+            if (fields.isNotEmpty()) put("fields", JsonObject(fields.mapValues { JsonPrimitive(it.value) }))
+            put("sealed", sealed.toJson())
+        }, timeoutMs = timeoutMs) as? JsonObject ?: error("Missing workspace response")
     }
     return try {
         postWith(key)
     } catch (e: HttpError) {
+        if (e.status != 409) throw e
         val fresh = (e.answer as? JsonObject)?.obj("sealKey")?.let(CardSealKey::from)
         if (fresh != null && fresh.keyId != key.keyId) postWith(fresh) else throw e
     }
+}
+
+/** Opt-in only. Never retry using the legacy plaintext schema. */
+suspend fun WorkspaceClient.connectEmail(
+    status: EmailStatus, address: String, password: String, server: Map<String, String> = emptyMap(),
+): EmailConnectResult {
+    require(status.sealedConnect && status.state != "unavailable")
+    require(address.trim().length in 3..320 && password.length in 1..1024)
+    require(server.keys.all { it in setOf("imapHost", "imapPort", "smtpHost", "smtpPort", "username") })
+    val values = mapOf("address" to address.trim(), "password" to password) + server.filterValues { it.isNotBlank() }
+    val answer = postSealed("/api/email/accounts", "email.connect", values, timeoutMs = 90_000)
+    return EmailConnectResult(
+        ok = answer["ok"] == JsonPrimitive(true),
+        error = answer.str("error"),
+        needsServer = answer.bool("needsServer") == true,
+        sending = answer.obj("sending")?.bool("ok"),
+    )
+}
+
+suspend fun WorkspaceClient.connectOnePassword(token: String): OnePasswordStatus {
+    val clean = token.trim()
+    require(clean.startsWith("ops_") && clean.length > 4)
+    val op = postSealed("/api/logins/1password", "onepassword.connect", mapOf("token" to clean)).obj("onePassword")
+    return OnePasswordStatus(op?.bool("connected") == true, op?.arr("vaults")?.size ?: 0, op?.str("error"))
+}
+
+private val publicFields = mapOf("resource" to 64, "region" to 64, "project" to 64, "location" to 64, "baseUrl" to 512, "model" to 200)
+
+data class ProviderField(val id: String, val label: String, val optional: Boolean)
+data class KeyProvider(val id: String, val label: String, val fields: List<ProviderField> = emptyList())
+
+suspend fun WorkspaceClient.keyProviders(): List<KeyProvider> {
+    val providers = (request("GET", "/api/model-providers") as? JsonObject)?.arr("providers") ?: error("Missing provider catalog")
+    return providers.mapNotNull { entry ->
+        val p = entry as? JsonObject ?: return@mapNotNull null
+        if (p.bool("offered") != true || p.bool("keyless") == true) return@mapNotNull null
+        val fields = mutableListOf<ProviderField>()
+        for (raw in p.arr("fields").orEmpty()) {
+            val field = raw as? JsonObject ?: return@mapNotNull null
+            val id = field.str("id") ?: return@mapNotNull null
+            val optional = field.bool("optional") == true
+            if (id in publicFields) fields += ProviderField(id, field.str("label") ?: id, optional)
+            else if (!optional) return@mapNotNull null
+        }
+        KeyProvider(p.str("id") ?: return@mapNotNull null, p.str("label") ?: return@mapNotNull null, fields)
+    }
+}
+
+suspend fun WorkspaceClient.addProviderKey(provider: String, key: String, fields: Map<String, String> = emptyMap()): String {
+    require(provider.isNotBlank() && key.trim().length in 1..4096 && key.trim().none(Char::isWhitespace))
+    val details = fields.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() }
+    require(details.all { (id, value) -> value.length <= (publicFields[id] ?: 0) && !value.contains(key.trim()) })
+    details["baseUrl"]?.let {
+        val url = java.net.URI(it)
+        require(url.host != null && url.userInfo == null && url.query == null && url.fragment == null)
+        require(url.scheme == "https" || (url.scheme == "http" && url.host in setOf("localhost", "127.0.0.1", "[::1]")))
+    }
+    val result = postSealed("/api/model-providers/connect", "model-provider", mapOf("key" to key.trim()), provider, details)
+    return result.str("instanceId")?.takeIf { Provider.valid(it) } ?: error("Missing provider instance")
 }
 
 // --- 2. Live Voice Call State Machine ---

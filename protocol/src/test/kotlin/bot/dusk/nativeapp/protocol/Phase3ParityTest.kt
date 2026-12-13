@@ -15,6 +15,37 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class Phase3ParityTest {
+    @Test fun desktopJoinsAndCapturesTheSelectedBotScreen() = withServer { server, client ->
+        server.enqueue(MockResponse().setBody("""{"computers":[
+            {"id":"b","kind":"bot","botIds":["b"]},
+            {"id":"computer_t","kind":"team","botIds":["a","c"]}
+        ]}"""))
+        val computers = client.computerFrames().computers
+        server.takeRequest()
+        assertEquals(listOf("bot", "team"), computers.map { it.kind })
+        assertEquals(listOf("a", "c"), computers.last().botIds)
+        assertEquals(computers.last(), computers.forBot("c"))
+        assertEquals(computers.first(), computers.forBot("b"))
+        server.enqueue(MockResponse().setBody("{}"))
+        assertEquals("vps/b", client.joinDesktop(computers.first().desktopBotId("b")!!))
+        assertEquals("POST /api/bots/b/computer/join?viewer=proxy HTTP/1.1", server.takeRequest().requestLine)
+        server.enqueue(MockResponse().setBody("{}"))
+        val member = computers.last().desktopBotId("c")!!
+        assertNull(computers.last().desktopBotId("unknown"))
+        assertNull(computers.last().desktopBotId(null))
+        assertEquals("vps/c", client.joinDesktop(member))
+        assertEquals("POST /api/bots/c/computer/join?viewer=proxy HTTP/1.1", server.takeRequest().requestLine)
+        server.enqueue(MockResponse().setBody("""{"png":"AAAA"}"""))
+        assertEquals("AAAA", client.desktopScreenshot(member))
+        assertEquals("POST /api/bots/c/computer/screenshot HTTP/1.1", server.takeRequest().requestLine)
+    }
+
+    @Test fun serverHandshakeReadsBigEndianServerInitAfterSecurityResult() {
+        val opening = byteArrayOf(1, 1, 0, 0, 0, 0, 7, -128, 4, 56) + ByteArray(20)
+        assertEquals(RfbStatus.Ready(1920, 1080), RfbProtocol.serverInit(opening))
+        assertNull(RfbProtocol.serverInit(opening.copyOf(9)))
+        assertNull(RfbProtocol.serverInit(opening.apply { this[5] = 1 }))
+    }
 
     private fun withServer(block: suspend (MockWebServer, WorkspaceClient) -> Unit) = runTest {
         val server = MockWebServer()
@@ -207,8 +238,12 @@ class Phase3ParityTest {
         assertIs<DeepLinkTarget.OpenPlugin>(appLink)
         assertEquals("linear", appLink.appId)
 
-        val slack = DeepLinks.parse("duskbot://slack?code=123")
-        assertIs<DeepLinkTarget.SlackOAuth>(slack)
+        val link = "duskbot://slack/oauth?code=${java.util.UUID.randomUUID()}&state=${"a".repeat(64)}"
+        assertTrue(DeepLinks.parse(link) is DeepLinkTarget.SlackOAuth)
+        assertNull(DeepLinks.parse(link + "&state=other"))
+        assertNull(DeepLinks.parse(link + "#fragment"))
+        assertNull(DeepLinks.parse(link.substringBefore("&")))
+        assertNull(DeepLinks.parse(link.replace("/oauth", "/wrong")))
 
         assertNull(DeepLinks.parse("https://example.com/nope"))
 

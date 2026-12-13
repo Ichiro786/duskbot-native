@@ -1,5 +1,9 @@
 package bot.dusk.nativeapp.ui.settings
 
+import bot.dusk.nativeapp.ui.common.SecretField
+import bot.dusk.nativeapp.ui.common.CredentialDialog
+import bot.dusk.nativeapp.ui.common.CredentialProblem
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -23,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -71,8 +74,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.AnimatedContent
@@ -86,6 +87,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.protocol.ConnectorConnectOutcome
 import bot.dusk.nativeapp.protocol.composioConnectAppStatus
+import bot.dusk.nativeapp.protocol.connectEmail
 import bot.dusk.nativeapp.protocol.connectComposioApp
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.AppModel
@@ -93,6 +95,7 @@ import bot.dusk.nativeapp.protocol.ConnectedAppsAnswer
 import bot.dusk.nativeapp.protocol.ConnectorAccount
 import bot.dusk.nativeapp.protocol.ConnectorCatalogAnswer
 import bot.dusk.nativeapp.protocol.EmailStatus
+import bot.dusk.nativeapp.protocol.EmailConnectResult
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.LoginsOverview
 import bot.dusk.nativeapp.protocol.Marketplace
@@ -104,7 +107,6 @@ import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.XConnectorStatus
 import bot.dusk.nativeapp.protocol.addMcpServer
 import bot.dusk.nativeapp.protocol.authorizeConnector
-import bot.dusk.nativeapp.protocol.connectEmailAccount
 import bot.dusk.nativeapp.protocol.connectOnePassword
 import bot.dusk.nativeapp.protocol.connectedApps
 import bot.dusk.nativeapp.protocol.connectorCatalog
@@ -116,11 +118,11 @@ import bot.dusk.nativeapp.protocol.disconnectOnePassword
 import bot.dusk.nativeapp.protocol.emailStatus
 import bot.dusk.nativeapp.protocol.loginsOverview
 import bot.dusk.nativeapp.protocol.mcpServers
-import bot.dusk.nativeapp.protocol.mcpSignInStatus
+import bot.dusk.nativeapp.protocol.continueComposioApp
+import bot.dusk.nativeapp.protocol.safeAuthorizationUrl
 import bot.dusk.nativeapp.protocol.refreshOnePassword
 import bot.dusk.nativeapp.protocol.setMcpServerEnabled
 import bot.dusk.nativeapp.protocol.signOutMcpServer
-import bot.dusk.nativeapp.protocol.startMcpSignIn
 import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.protocol.testMcpServer
 import bot.dusk.nativeapp.protocol.updateMcpServer
@@ -139,7 +141,6 @@ import bot.dusk.nativeapp.ui.common.rememberHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -155,6 +156,7 @@ data class MarketplaceSnapshot(
     val email: EmailStatus?,
     val x: XConnectorStatus?,
     val logins: LoginsOverview?,
+    val partial: Boolean = false,
 )
 
 /** Pure draft state for creating or editing a custom MCP server. */
@@ -171,7 +173,7 @@ data class McpServerDraft(
     fun validate(): String? {
         val cleanName = name.trim().lowercase()
         if (cleanName.isBlank()) return "Enter a server name"
-        if (!NAME_REGEX.matches(cleanName)) return "Name must start with a letter or number (letters, numbers, -, _)"
+        if (!NAME_REGEX.matches(cleanName)) return "Use up to 32 characters, starting with a letter (letters, numbers, -, _)"
         if (type == "http") {
             val u = url.trim()
             if (!u.startsWith("http://") && !u.startsWith("https://")) return "Enter a valid http:// or https:// URL"
@@ -203,7 +205,7 @@ data class McpServerDraft(
     }
 
     companion object {
-        private val NAME_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+        private val NAME_REGEX = Regex("^[a-z][a-z0-9_-]{0,31}$")
 
         fun fromServer(server: McpServer): McpServerDraft = McpServerDraft(
             name = server.name,
@@ -270,7 +272,8 @@ private suspend fun loadMarketplace(client: WorkspaceClient): MarketplaceSnapsho
     val xRes = xDeferred.await()
     val loginsRes = loginsDeferred.await()
 
-    val allFailed = listOf(catalogRes, connectedRes, directoryRes, serversRes, emailRes, xRes, loginsRes).all { it.isFailure }
+    val results = listOf(catalogRes, connectedRes, directoryRes, serversRes, emailRes, xRes, loginsRes)
+    val allFailed = results.all { it.isFailure }
     if (allFailed) throw (catalogRes.exceptionOrNull() ?: IllegalStateException("Could not load apps and plugins"))
 
     val catalog: ConnectorCatalogAnswer? = catalogRes.getOrNull()
@@ -292,6 +295,7 @@ private suspend fun loadMarketplace(client: WorkspaceClient): MarketplaceSnapsho
     )
     MarketplaceSnapshot(
         entries = entries,
+        partial = results.any { it.isFailure },
         catalogMode = catalog?.mode ?: "unavailable",
         servers = servers,
         email = email,
@@ -322,12 +326,12 @@ fun PluginsScreen(
     openTemplates: () -> Unit,
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     var reload by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<PluginLoad<MarketplaceSnapshot>>(PluginLoad.Loading) }
     val reducedMotion = LocalDusk.current.reducedMotion
-    var query by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("all") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("all") }
 
     LaunchedEffect(reload, ws.client) {
         state = try {
@@ -346,6 +350,7 @@ fun PluginsScreen(
                 Icon(Icons.Rounded.Refresh, "Refresh")
             }
         }
+        WorkspaceBanner(ws)
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -383,6 +388,9 @@ fun PluginsScreen(
                 val workspaceMcpCount = snap.servers.count { it.bot == null }
 
                 LazyColumn(Modifier.weight(1f).testTag("plugins.list")) {
+                    if (snap.partial) item(key = "partial") {
+                        SettingRow("Some app statuses are unavailable", "Tap to try again", Icons.Rounded.Refresh, onClick = { reload++ })
+                    }
                     if (query.isBlank() && category == "all") {
                         item(key = "mcp_entry") {
                             SettingRow(
@@ -482,7 +490,7 @@ fun PluginDetailScreen(
     openMcp: () -> Unit,
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
     val haptic = rememberHaptic()
@@ -493,30 +501,49 @@ fun PluginDetailScreen(
     var busy by remember { mutableStateOf(false) }
     var showAliasDialog by remember { mutableStateOf(false) }
     var disconnectingAccount by remember { mutableStateOf<ConnectorAccount?>(null) }
-    var showEmailDialog by remember { mutableStateOf(false) }
     var confirmDisconnectOp by remember { mutableStateOf(false) }
     var showOpConnectDialog by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var awaitingOAuth by remember { mutableStateOf<Pair<Boolean, String?>?>(null) } // viaComposioConnect to mcpServerName
+    var awaitingOAuth by rememberSaveable(ws.saved.place.id, appId) { mutableStateOf<String?>(null) }
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
+
+    fun refreshConnection() {
+        val name = awaitingOAuth
+        if (name.isNullOrEmpty()) {
+            awaitingOAuth = null
+            statusNotice = null
+            reload++
+            return
+        }
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val client = checkNotNull(ws.client)
+                val result = client.composioConnectAppStatus(appId)
+                when (result.status) {
+                    "connected" -> {
+                        client.setMcpServerEnabled(name, true)
+                        awaitingOAuth = null
+                        statusNotice = null
+                        toast("Connected $appId")
+                    }
+                    "waiting" -> statusNotice = result.message ?: "Waiting for approval. Refresh after signing in."
+                    else -> {
+                        awaitingOAuth = null
+                        statusNotice = result.message ?: "Connection didn’t finish. Try Connect again."
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { statusNotice = (e as? HttpError)?.signInMessage() ?: "Couldn’t check the connection. Try refreshing." }
+            finally { busy = false; reload++ }
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, ws.client) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && awaitingOAuth != null) {
-                val (viaCc, srvName) = awaitingOAuth!!
-                awaitingOAuth = null
-                scope.launch {
-                    if (viaCc) {
-                        val res = runCatching { ws.client?.composioConnectAppStatus(appId) }.getOrNull()
-                        if (res?.status == "connected" && !srvName.isNullOrBlank()) {
-                            runCatching { ws.client?.setMcpServerEnabled(srvName, true) }
-                            toast("Connected $appId")
-                        }
-                    }
-                    reload++
-                }
-            }
+            if (event == Lifecycle.Event.ON_RESUME && awaitingOAuth != null) refreshConnection()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -534,7 +561,7 @@ fun PluginDetailScreen(
     }
 
     fun openExternalUrl(url: String?): Boolean {
-        if (url.isNullOrBlank()) {
+        if (url == null || !safeAuthorizationUrl(url)) {
             toast("The workspace did not return an authorization link.")
             return false
         }
@@ -543,7 +570,44 @@ fun PluginDetailScreen(
             .getOrDefault(false)
     }
 
-    fun startComposioConnect(slug: String, label: String, catalogMode: String?, alias: String? = null, replacingAccountId: String? = null) {
+    fun showOutcome(outcome: ConnectorConnectOutcome, label: String) {
+        when (outcome) {
+            is ConnectorConnectOutcome.OpenAuthUrl -> {
+                if (openExternalUrl(outcome.url)) {
+                    awaitingOAuth = outcome.mcpServerName.orEmpty()
+                    statusNotice = "Finish signing in to $label in your browser, then return here."
+                }
+            }
+            is ConnectorConnectOutcome.Waiting -> {
+                awaitingOAuth = outcome.serverName
+                statusNotice = outcome.message
+            }
+            ConnectorConnectOutcome.AlreadyConnected -> {
+                toast("Connected $label")
+                reload++
+            }
+            is ConnectorConnectOutcome.HostOnly -> {
+                statusNotice = outcome.reason
+            }
+            is ConnectorConnectOutcome.NeedsComposioSignIn -> error("Composio sign-in still required")
+        }
+    }
+
+    val signIn = signInReturnDialog(ws.saved.place.id, ws.signInClient()) { completed ->
+        reload++
+        if (completed.composio) {
+            busy = true
+            scope.launch {
+                try {
+                    showOutcome(checkNotNull(ws.client).continueComposioApp(appId, completed.name), appId)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { statusNotice = (e as? HttpError)?.signInMessage() ?: "Couldn’t start the app connection. Try Connect again." }
+                finally { busy = false }
+            }
+        }
+    }
+
+    fun startComposioConnect(slug: String, label: String, catalogMode: String?, alias: String? = null) {
         if (busy) return
         busy = true
         statusNotice = null
@@ -551,33 +615,14 @@ fun PluginDetailScreen(
         scope.launch {
             try {
                 val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
-                when (val outcome = client.connectComposioApp(slug, alias = alias, replacingAccountId = replacingAccountId, catalogMode = catalogMode)) {
-                    is ConnectorConnectOutcome.OpenAuthUrl -> {
-                        if (openExternalUrl(outcome.url)) {
-                            awaitingOAuth = outcome.viaComposioConnect to outcome.mcpServerName
-                            statusNotice = "Finish signing in to $label in your browser, then return here."
-                        }
-                    }
-                    is ConnectorConnectOutcome.NeedsComposioSignIn -> {
-                        if (!outcome.authUrl.isNullOrBlank() && openExternalUrl(outcome.authUrl)) {
-                            awaitingOAuth = true to outcome.serverName
-                            statusNotice = "Sign in to Composio Connect in your browser first, then return here and tap Connect $label again."
-                        } else {
-                            statusNotice = outcome.message ?: "Sign in to Composio Connect on ${ws.saved.shown} once, then tap Connect $label again."
-                        }
-                    }
-                    ConnectorConnectOutcome.AlreadyConnected -> {
-                        toast("Connected $label")
-                        reload++
-                    }
-                    is ConnectorConnectOutcome.HostOnly -> {
-                        statusNotice = outcome.reason
-                    }
-                }
+                val outcome = client.connectComposioApp(slug, alias = alias, catalogMode = catalogMode)
+                if (outcome is ConnectorConnectOutcome.NeedsComposioSignIn) {
+                    signIn.start(client, outcome.serverName, outcome.flow, composio = true)
+                } else showOutcome(outcome, label)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = pluginError(e, label)
+                val msg = (e as? HttpError)?.signInMessage() ?: "Couldn’t start sign-in for $label. Check the workspace and retry."
                 statusNotice = msg
                 toast(msg)
             } finally {
@@ -589,7 +634,7 @@ fun PluginDetailScreen(
     Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("plugin.detail")) {
         val entry = (state as? PluginLoad.Ready)?.value?.entries?.firstOrNull { it.id == appId }
         GlassTopBar(entry?.label ?: appId, onBack) {
-            IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Refresh") }
+            IconButton(onClick = ::refreshConnection) { Icon(Icons.Rounded.Refresh, "Refresh") }
         }
         when (val s = state) {
             PluginLoad.Loading -> Loading(Modifier.fillMaxWidth().padding(32.dp))
@@ -639,7 +684,7 @@ fun PluginDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                            TextButton(onClick = { statusNotice = null; reload++ }, modifier = Modifier.align(Alignment.End)) {
+                            TextButton(onClick = ::refreshConnection, modifier = Modifier.align(Alignment.End)) {
                                 Text("Refresh status")
                             }
                         }
@@ -664,7 +709,7 @@ fun PluginDetailScreen(
                                             TextButton(
                                                 enabled = !busy,
                                                 onClick = {
-                                                    startComposioConnect(item.id, item.label, snap.catalogMode, alias = acc.alias, replacingAccountId = acc.id)
+                                                    startComposioConnect(item.id, item.label, snap.catalogMode, alias = acc.alias)
                                                 },
                                             ) { Text("Reconnect") }
                                         }
@@ -703,10 +748,9 @@ fun PluginDetailScreen(
                                         scope.launch {
                                             try {
                                                 val client = ws.client ?: throw IllegalStateException("Not connected")
-                                                client.addMcpServer(name = item.id, type = "http", url = item.remoteUrl, enabled = true)
-                                                val signIn = runCatching { client.startMcpSignIn(item.id) }.getOrNull()
-                                                if (!signIn?.url.isNullOrBlank()) openExternalUrl(signIn?.url)
-                                                else toast("Added ${item.label}")
+                                                val name = item.id.removePrefix("remote:")
+                                                client.addMcpServer(name = name, type = "http", url = item.remoteUrl, enabled = true)
+                                                if (item.requiresOAuth) signIn.start(client, name) else toast("Added ${item.label}")
                                                 reload++
                                             } catch (e: CancellationException) { throw e }
                                             catch (e: Exception) { toast(pluginError(e, item.label)) }
@@ -722,7 +766,7 @@ fun PluginDetailScreen(
                                         checked = server.enabled,
                                         onCheckedChange = { next ->
                                             scope.launch {
-                                                try { ws.client?.setMcpServerEnabled(server.name, next); reload++ }
+                                                try { checkNotNull(ws.client).setMcpServerEnabled(server.name, next); reload++ }
                                                 catch (e: CancellationException) { throw e }
                                                 catch (e: Exception) { toast(pluginError(e, item.label)) }
                                             }
@@ -730,18 +774,10 @@ fun PluginDetailScreen(
                                     )
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
+                                    if (item.requiresOAuth) Button(
                                         enabled = !busy,
                                         onClick = {
-                                            busy = true
-                                            scope.launch {
-                                                try {
-                                                    val signIn = ws.client?.startMcpSignIn(server.name)
-                                                    openExternalUrl(signIn?.url)
-                                                } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { toast(pluginError(e, item.label)) }
-                                                finally { busy = false }
-                                            }
+                                            ws.client?.let { signIn.start(it, server.name) } ?: toast("Not connected")
                                         },
                                         modifier = Modifier.weight(1f),
                                     ) { Text(if (server.needsSignIn) "Sign in" else "Reconnect") }
@@ -751,7 +787,7 @@ fun PluginDetailScreen(
                                             busy = true
                                             scope.launch {
                                                 try {
-                                                    ws.client?.deleteMcpServer(server.name)
+                                                    checkNotNull(ws.client).deleteMcpServer(server.name)
                                                     toast("Disconnected ${item.label}")
                                                     reload++
                                                 } catch (e: CancellationException) { throw e }
@@ -769,7 +805,7 @@ fun PluginDetailScreen(
                             val email = snap.email
                             SectionLabel("Mailboxes")
                             if (email == null || email.accounts.isEmpty()) {
-                                Text("No email account connected.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(if (email == null) "Email status unavailable. Refresh to try again." else "No email account connected.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else {
                                 email.accounts.forEach { acc ->
                                     Row(
@@ -785,7 +821,7 @@ fun PluginDetailScreen(
                                             onClick = {
                                                 busy = true
                                                 scope.launch {
-                                                    try { ws.client?.disconnectEmailAccount(acc.address); reload++ }
+                                                    try { checkNotNull(ws.client).disconnectEmailAccount(acc.address); reload++ }
                                                     catch (e: CancellationException) { throw e }
                                                     catch (e: Exception) { toast(pluginError(e, "Email")) }
                                                     finally { busy = false }
@@ -795,9 +831,19 @@ fun PluginDetailScreen(
                                     }
                                 }
                             }
-                            Button(onClick = { showEmailDialog = true }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                                Text("Connect email / Gmail app password")
-                            }
+                            if (email?.sealedConnect == true) {
+                                var setup by remember(ws) { mutableStateOf(false) }
+                                Button(onClick = { setup = true }) { Text("Connect email") }
+                                if (setup) {
+                                    EmailSetup({ setup = false }, { answer ->
+                                        if (answer.sending == false) toast("Email connected for reading. Sending is unavailable.")
+                                        reload++
+                                    }) { address, password, fields ->
+                                        checkNotNull(ws.client).connectEmail(email, address, password, fields)
+                                    }
+                                }
+                            } else Text("Direct setup requires sealed password support. Connect on the computer or use a secure email request card in chat.",
+                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
                         PluginKind.NativeOnePassword -> {
@@ -810,7 +856,7 @@ fun PluginDetailScreen(
                                         onClick = {
                                             busy = true
                                             scope.launch {
-                                                try { ws.client?.refreshOnePassword(); toast("Refreshed 1Password vaults"); reload++ }
+                                                try { checkNotNull(ws.client).refreshOnePassword(); toast("Refreshed 1Password vaults"); reload++ }
                                                 catch (e: CancellationException) { throw e }
                                                 catch (e: Exception) { toast(pluginError(e, "1Password")) }
                                                 finally { busy = false }
@@ -882,7 +928,7 @@ fun PluginDetailScreen(
                 busy = true
                 scope.launch {
                     try {
-                        ws.client?.disconnectConnectorAccount(appId, acc.id)
+                        checkNotNull(ws.client).disconnectConnectorAccount(appId, acc.id)
                         toast("Disconnected")
                         reload++
                     } catch (e: CancellationException) { throw e }
@@ -895,82 +941,13 @@ fun PluginDetailScreen(
         )
     }
 
-    if (showEmailDialog) {
-        var address by remember { mutableStateOf("") }
-        var password by remember { mutableStateOf("") }
-        var imapHost by remember { mutableStateOf("") }
-        var smtpHost by remember { mutableStateOf("") }
-        GlassDialog(
-            title = "Connect email account",
-            onDismiss = { showEmailDialog = false },
-            confirm = DialogAction("Connect", "email.connect.confirm") {
-                if (address.isBlank() || password.isBlank()) return@DialogAction
-                showEmailDialog = false
-                busy = true
-                scope.launch {
-                    try {
-                        ws.client?.connectEmailAccount(
-                            address = address,
-                            password = password,
-                            imapHost = imapHost.takeIf { it.isNotBlank() },
-                            smtpHost = smtpHost.takeIf { it.isNotBlank() },
-                        )
-                        toast("Connected $address")
-                        reload++
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { toast(pluginError(e, "Email")) }
-                    finally { busy = false }
-                }
-            },
-            dismiss = DialogAction("Cancel") { showEmailDialog = false },
-            tag = "email.connect",
-        ) {
-            Text("For Gmail, use a Google App Password. Leave IMAP/SMTP blank to auto-detect.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Email address") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
-            OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("App password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            OutlinedTextField(imapHost, { imapHost = it }, Modifier.fillMaxWidth(), label = { Text("IMAP host (optional)") }, singleLine = true)
-            OutlinedTextField(smtpHost, { smtpHost = it }, Modifier.fillMaxWidth(), label = { Text("SMTP host (optional)") }, singleLine = true)
-        }
-    }
-
-
     if (showOpConnectDialog) {
-        var token by remember { mutableStateOf("") }
-        var opErr by remember { mutableStateOf<String?>(null) }
-        GlassDialog(
-            title = "Connect 1Password",
-            onDismiss = { showOpConnectDialog = false },
-            confirm = DialogAction("Connect", "op.connect.confirm") {
-                val clean = token.trim()
-                if (!clean.startsWith("ops_")) {
-                    opErr = "Service account tokens start with ops_."
-                    return@DialogAction
-                }
-                showOpConnectDialog = false
-                busy = true
-                scope.launch {
-                    try {
-                        ws.client?.connectOnePassword(clean)
-                        toast("Connected 1Password")
-                        reload++
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { toast(pluginError(e, "1Password")) }
-                    finally { busy = false }
-                }
-            },
-            dismiss = DialogAction("Cancel") { showOpConnectDialog = false },
-            tag = "op.connect.dialog",
-        ) {
-            Text("Sealed end-to-end with HPKE P-256 for this server.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it; opErr = null },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Service account token (ops_…)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-            )
-            opErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        CredentialDialog("Connect 1Password", "Service account token", "op.connect",
+            onDismiss = { showOpConnectDialog = false }, action = "Connect",
+            validate = { if (it.trim().startsWith("ops_") && it.trim().length > 4) null else "Enter a token starting with ops_." },
+        ) { token ->
+            check(ws.client?.connectOnePassword(token)?.connected == true)
+            reload++
         }
     }
 
@@ -983,7 +960,7 @@ fun PluginDetailScreen(
                 confirmDisconnectOp = false
                 busy = true
                 scope.launch {
-                    try { ws.client?.disconnectOnePassword(); reload++ }
+                    try { checkNotNull(ws.client).disconnectOnePassword(); reload++ }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { toast(pluginError(e, "1Password")) }
                     finally { busy = false }
@@ -998,8 +975,7 @@ fun PluginDetailScreen(
 @Composable
 fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
-    val ws = workspace ?: return Loading(Modifier.fillMaxSize())
-    val context = LocalContext.current
+    val ws = workspace ?: return MissingWorkspace(onBack)
     val snackbar = LocalSnackbar.current
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
@@ -1008,6 +984,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     var state by remember { mutableStateOf<PluginLoad<List<McpServer>>>(PluginLoad.Loading) }
     var editing by remember { mutableStateOf<Pair<Boolean, McpServerDraft>?>(null) } // isNew to draft
     var deleting by remember { mutableStateOf<McpServer?>(null) }
+    val signIn = signInReturnDialog(ws.saved.place.id, ws.signInClient()) { reload++ }
     var busyServer by remember { mutableStateOf<String?>(null) }
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
 
@@ -1069,7 +1046,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                             haptic(Haptic.TAP)
                                             scope.launch {
                                                 try {
-                                                    val updated = ws.client?.setMcpServerEnabled(srv.name, next)
+                                                    val updated = checkNotNull(ws.client).setMcpServerEnabled(srv.name, next)
                                                     if (updated != null) state = PluginLoad.Ready(updated)
                                                 } catch (e: CancellationException) { throw e }
                                                 catch (e: Exception) { toast(pluginError(e, srv.name)) }
@@ -1090,7 +1067,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                             busyServer = srv.name
                                             scope.launch {
                                                 try {
-                                                    val res = ws.client?.testMcpServer(srv.name)
+                                                    val res = checkNotNull(ws.client).testMcpServer(srv.name)
                                                     val err = res?.str("error")
                                                     snackbar.showSnackbar(err ?: "Connected to ${srv.name}")
                                                 } catch (e: CancellationException) { throw e }
@@ -1103,32 +1080,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                         TextButton(
                                             enabled = !isBusy,
                                             onClick = {
-                                                busyServer = srv.name
-                                                scope.launch {
-                                                    try {
-                                                        val client = ws.client ?: throw IllegalStateException("Not connected")
-                                                        val flow = client.startMcpSignIn(srv.name)
-                                                        val url = flow.url
-                                                        if (!url.isNullOrBlank()) {
-                                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                                            val flowId = flow.flowId
-                                                            if (!flowId.isNullOrBlank()) {
-                                                                repeat(6) {
-                                                                    delay(2_500)
-                                                                    val st = runCatching { client.mcpSignInStatus(srv.name, flowId) }.getOrNull()
-                                                                    if (st?.phase == "connected" || st?.phase == "done") {
-                                                                        reload++
-                                                                        return@launch
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            snackbar.showSnackbar(flow.message ?: "No OAuth link returned")
-                                                        }
-                                                    } catch (e: CancellationException) { throw e }
-                                                    catch (e: Exception) { toast(pluginError(e, srv.name)) }
-                                                    finally { busyServer = null }
-                                                }
+                                                ws.client?.let { signIn.start(it, srv.name) } ?: toast("Not connected")
                                             },
                                         ) { Text(if (srv.needsSignIn) "Sign in" else "Reconnect") }
                                         if (srv.auth == "signed-in" || srv.auth == "connected") {
@@ -1138,7 +1090,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                                                     busyServer = srv.name
                                                     scope.launch {
                                                         try {
-                                                            val updated = ws.client?.signOutMcpServer(srv.name)
+                                                            val updated = checkNotNull(ws.client).signOutMcpServer(srv.name)
                                                             if (updated != null) state = PluginLoad.Ready(updated)
                                                             snackbar.showSnackbar("Signed out of ${srv.name}")
                                                         } catch (e: CancellationException) { throw e }
@@ -1167,19 +1119,21 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
     }
 
     editing?.let { (isNew, initial) ->
+        var saving by remember { mutableStateOf(false) }
         var draft by remember(isNew, initial.name) { mutableStateOf(initial) }
         var err by remember(isNew, initial.name) { mutableStateOf<String?>(null) }
         GlassDialog(
             title = if (isNew) "Add MCP server" else "Edit ${initial.name}",
             onDismiss = { editing = null },
-            confirm = DialogAction(if (isNew) "Add" else "Save", "mcp.editor.save") {
+            dismissible = !saving, scrollBody = true,
+            confirm = DialogAction(if (saving) "Saving…" else if (isNew) "Add" else "Save", "mcp.editor.save", enabled = !saving) {
                 val validation = draft.validate()
                 if (validation != null) {
                     err = validation
                     return@DialogAction
                 }
                 val savedDraft = draft
-                editing = null
+                saving = true
                 scope.launch {
                     try {
                         val client = ws.client ?: throw IllegalStateException("Not connected")
@@ -1198,14 +1152,20 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                             client.updateMcpServer(savedDraft.name, savedDraft.toPatchJson())
                         }
                         state = PluginLoad.Ready(updated)
+                        editing = null
                         snackbar.showSnackbar(if (isNew) "Added ${savedDraft.name}" else "Saved ${savedDraft.name}")
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { toast(pluginError(e, savedDraft.name)) }
+                    catch (e: Exception) { err = "Could not save the server. Check the fields and connection." }
+                    finally { saving = false }
                 }
             },
-            dismiss = DialogAction("Cancel") { editing = null },
+            dismiss = DialogAction("Cancel", enabled = !saving) { editing = null },
             tag = "mcp.editor",
         ) {
+            if (saving) {
+                Loading(Modifier.fillMaxWidth())
+                return@GlassDialog
+            }
             if (isNew) {
                 OutlinedTextField(draft.name, { draft = draft.copy(name = it.take(64)); err = null }, Modifier.fillMaxWidth(), label = { Text("Server name (e.g. linear)") }, singleLine = true)
             }
@@ -1220,11 +1180,11 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
             }
             if (draft.type == "http") {
                 OutlinedTextField(draft.url, { draft = draft.copy(url = it); err = null }, Modifier.fillMaxWidth(), label = { Text("Endpoint URL") }, placeholder = { Text("https://...") }, singleLine = true)
-                OutlinedTextField(draft.headersText, { draft = draft.copy(headersText = it) }, Modifier.fillMaxWidth(), label = { Text("Headers (Key: Value per line, optional)") }, minLines = 2, maxLines = 4)
+                SecretField(draft.headersText, { draft = draft.copy(headersText = it) }, "Headers (Key: Value per line, optional)", multiline = true)
             } else {
                 OutlinedTextField(draft.command, { draft = draft.copy(command = it); err = null }, Modifier.fillMaxWidth(), label = { Text("Command (e.g. npx)") }, singleLine = true)
                 OutlinedTextField(draft.argsText, { draft = draft.copy(argsText = it) }, Modifier.fillMaxWidth(), label = { Text("Arguments (space-separated)") }, singleLine = true)
-                OutlinedTextField(draft.envText, { draft = draft.copy(envText = it) }, Modifier.fillMaxWidth(), label = { Text("Env (KEY=VALUE per line, optional)") }, minLines = 2, maxLines = 4)
+                SecretField(draft.envText, { draft = draft.copy(envText = it) }, "Env (KEY=VALUE per line, optional)", multiline = true)
             }
             err?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
@@ -1239,7 +1199,7 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
                 deleting = null
                 scope.launch {
                     try {
-                        val updated = ws.client?.deleteMcpServer(srv.name)
+                        val updated = checkNotNull(ws.client).deleteMcpServer(srv.name)
                         if (updated != null) state = PluginLoad.Ready(updated)
                         snackbar.showSnackbar("Deleted ${srv.name}")
                     } catch (e: CancellationException) { throw e }
@@ -1249,5 +1209,48 @@ fun McpServersScreen(model: AppModel, onBack: () -> Unit) {
             dismiss = DialogAction("Cancel") { deleting = null },
             tag = "mcp.delete",
         )
+    }
+}
+
+@Composable
+internal fun EmailSetup(
+    dismiss: () -> Unit,
+    connected: (EmailConnectResult) -> Unit,
+    connect: suspend (String, String, Map<String, String>) -> EmailConnectResult,
+) {
+    var address by remember { mutableStateOf("") }
+    var manual by remember { mutableStateOf(false) }
+    val fields = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    CredentialDialog("Connect email", "App password", "email.connect",
+        onDismiss = dismiss, action = "Connect", password = true,
+        before = { enabled ->
+            OutlinedTextField(address, { address = it }, enabled = enabled,
+                label = { Text("Email address") }, singleLine = true)
+            if (manual) {
+                for ((key, label) in listOf("imapHost" to "IMAP host", "imapPort" to "IMAP port",
+                    "smtpHost" to "SMTP host", "smtpPort" to "SMTP port", "username" to "Username")) {
+                    OutlinedTextField(fields[key].orEmpty(), { fields[key] = it }, enabled = enabled,
+                        label = { Text(label) }, singleLine = true)
+                }
+            }
+        },
+        validate = { when {
+            address.trim().length !in 3..320 || !android.util.Patterns.EMAIL_ADDRESS.matcher(address.trim()).matches() -> "Check the email address."
+            it.length !in 1..1024 -> "Enter an app password of up to 1,024 characters."
+            fields.any { (key, value) -> key.endsWith("Port") && value.isNotBlank() &&
+                (value.trim().toIntOrNull() ?: 0) !in 1..65535 } -> "Use ports from 1 to 65535."
+            else -> null
+        } },
+    ) { password ->
+        val answer = try {
+            connect(address, password, fields.mapValues { it.value.trim() })
+        } catch (_: IllegalArgumentException) {
+            throw CredentialProblem("Check the length of the mailbox settings and app password.")
+        }
+        if (!answer.ok) {
+            if (answer.needsServer) manual = true
+            throw CredentialProblem(answer.error ?: "Could not connect this mailbox.")
+        }
+        connected(answer)
     }
 }

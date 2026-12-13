@@ -9,6 +9,7 @@ import bot.dusk.nativeapp.protocol.InstaBoxLink
 import bot.dusk.nativeapp.protocol.PendingSignIn
 import bot.dusk.nativeapp.protocol.Place
 import bot.dusk.nativeapp.protocol.RelaySecrets
+import bot.dusk.nativeapp.protocol.SealTrustError
 import bot.dusk.nativeapp.protocol.WireJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +29,12 @@ import javax.crypto.spec.GCMParameterSpec
  * [instabox]: the owner's InstaBox machine this workspace runs on, and the key that resumes it.
  */
 @Serializable
-data class SavedPlace(val place: Place, val token: String, val relay: RelaySecrets? = null, val name: String? = null, val instabox: InstaBoxLink? = null) {
+data class SavedPlace(
+    val place: Place, val token: String, val relay: RelaySecrets? = null,
+    val name: String? = null, val instabox: InstaBoxLink? = null,
+    val sealIdentity: String? = null,
+) {
+    override fun toString() = "SavedPlace(redacted)"
     val shown: String get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: place.label
 }
 
@@ -40,7 +46,16 @@ data class VaultContents(
     val account: AccountGrant? = null,
     val pendingSignIn: PendingSignIn? = null,
     val voiceCall: VoiceCallConfig? = null,
+    val pushPrivateKey: String? = null,
 )
+
+internal fun VaultContents.pinIdentity(pairing: SavedPlace, identity: String): VaultContents {
+    val current = places.singleOrNull { it.place.id == pairing.place.id && it.token == pairing.token }
+        ?: throw SealTrustError()
+    if (current.sealIdentity == identity) return this
+    if (current.sealIdentity != null) throw SealTrustError()
+    return copy(places = places.map { if (it === current) it.copy(sealIdentity = identity) else it })
+}
 
 /**
  * Live voice calls through the person's own Gemini API key: the key stays in this sealed vault and goes only to
@@ -52,7 +67,6 @@ data class VoiceCallConfig(val geminiKey: String, val model: String, val voice: 
 /** Session tokens and relay private keys, sealed with an AES key that never leaves the Android Keystore. */
 class Vault(context: Context) {
     private val file = File(context.noBackupFilesDir, "vault.bin")
-    private val lock = Mutex()
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -80,27 +94,39 @@ class Vault(context: Context) {
         return cipher.doFinal(raw, 12, raw.size - 12)
     }
 
-    /** Empty when there is no vault yet, or when it cannot be opened now (the app then starts unpaired). */
-    suspend fun read(): VaultContents = lock.withLock { readLocked() ?: VaultContents(install = UUID.randomUUID().toString()) }
-
-    /** Null when a vault exists but cannot be opened, so nothing is ever written over the pairings it holds. */
-    private suspend fun readLocked(): VaultContents? = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext VaultContents(install = UUID.randomUUID().toString())
-        runCatching { WireJson.decodeFromString(VaultContents.serializer(), String(open(file.readBytes()))) }.getOrNull()
+    private suspend fun <T> access(block: () -> T): T = lock.withLock {
+        withContext(Dispatchers.IO) {
+            try { block() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: SealTrustError) { throw e }
+            catch (e: Exception) { throw java.io.IOException("Could not access saved pairings", e) }
+        }
     }
 
-    /** Throws when the vault exists but cannot be opened: a change is never written over pairings it could not read. */
-    suspend fun update(change: (VaultContents) -> VaultContents): VaultContents = lock.withLock {
-        val next = change(readLocked() ?: throw java.io.IOException("the vault cannot be opened"))
-        withContext(Dispatchers.IO) {
-            val temp = File(file.parentFile, "vault.tmp")
-            temp.writeBytes(seal(WireJson.encodeToString(VaultContents.serializer(), next).toByteArray()))
-            if (!temp.renameTo(file)) { file.delete(); temp.renameTo(file) }
-        }
+    private fun readLocked(): VaultContents {
+        if (!file.exists()) return VaultContents(install = UUID.randomUUID().toString())
+        return WireJson.decodeFromString(VaultContents.serializer(), String(open(file.readBytes())))
+    }
+
+    suspend fun read() = access { readLocked() }
+
+    /** Only called from the confirmed recovery dialog. Never replace an unreadable vault on update. */
+    suspend fun reset() = access {
+        java.nio.file.Files.deleteIfExists(file.toPath())
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    }
+
+    suspend fun update(change: (VaultContents) -> VaultContents): VaultContents = access {
+        val next = change(readLocked())
+        val temp = File(file.parentFile, "vault.tmp")
+        temp.writeBytes(seal(WireJson.encodeToString(VaultContents.serializer(), next).toByteArray()))
+        java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         next
     }
 
     companion object {
+        // The background FCM service and the activity access the same file.
+        private val lock = Mutex()
         private const val ALIAS = "dusk.vault.v1"
         fun newRelaySecrets(): RelaySecrets = Codec.createRelaySecrets()
     }

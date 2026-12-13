@@ -1,5 +1,8 @@
 package bot.dusk.nativeapp
 
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +30,24 @@ import org.junit.runner.RunWith
 class AttachmentUiTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun shareStreamsRequireReadableContentAndDeduplicateClipData() {
+        val image = Uri.parse("content://photos/1")
+        val file = Uri.parse("content://docs/2")
+        val denied = Uri.parse("content://docs/3")
+        val single = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, image)
+        assertEquals(listOf(image), single.sharedStreams { true })
+        val multiple = Intent(Intent.ACTION_SEND_MULTIPLE)
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(image, file))
+        multiple.clipData = ClipData.newRawUri("image", image).apply { addItem(ClipData.Item(file)) }
+        assertEquals(listOf(image, file), multiple.sharedStreams { true })
+        multiple.clipData!!.addItem(ClipData.Item(denied))
+        assertEquals(null, multiple.sharedStreams { it != denied })
+        single.putExtra(Intent.EXTRA_STREAM, Uri.parse("file:///private"))
+        assertEquals(null, single.sharedStreams { true })
+        multiple.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList((1..11).map { Uri.parse("content://docs/$it") }))
+        assertEquals(null, multiple.sharedStreams { error("Reject oversized batches before checking grants") })
+    }
 
     @Test
     fun failedUploadShowsWhyOffersRetryAndHoldsSend() = rule.explained("attachments") {

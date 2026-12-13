@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.protocol
 
+import java.io.InputStream
+import java.io.ByteArrayOutputStream
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -144,15 +146,35 @@ data class ExportedPreset(val filename: String, val jsonText: String, val raw: J
 
 /** Parses an uploaded `.json` or `.zip` team backup/package into a JSON object for `/api/teams/import?mode=add`. */
 object TeamImportParser {
+    private const val LIMIT = 8 * 1024 * 1024
+    private const val TOO_LARGE = "Backup exceeds the 8 MB limit (including expanded ZIP contents)."
+
+    private fun read(input: InputStream, limit: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return out.toByteArray()
+            require(out.size() + count <= limit) { TOO_LARGE }
+            out.write(buffer, 0, count)
+        }
+    }
+
+    fun parse(input: InputStream, fileName: String): JsonObject = parseBytes(read(input, LIMIT), fileName)
+
     fun parseBytes(bytes: ByteArray, fileName: String = ""): JsonObject {
+        require(bytes.size <= LIMIT) { TOO_LARGE }
         val isZip = fileName.endsWith(".zip", ignoreCase = true) ||
             (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
         if (isZip) {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var remaining = LIMIT
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    val data = read(zis, remaining)
+                    remaining -= data.size
                     if (!entry.isDirectory && entry.name.endsWith(".json", ignoreCase = true)) {
-                        val content = zis.readBytes().decodeToString()
+                        val content = data.decodeToString()
                         val parsed = runCatching { WireJson.parseToJsonElement(content).jsonObject }.getOrNull()
                         if (parsed != null && (parsed.containsKey("format") || parsed.containsKey("members") || parsed.containsKey("bots") || parsed.containsKey("package"))) {
                             return parsed

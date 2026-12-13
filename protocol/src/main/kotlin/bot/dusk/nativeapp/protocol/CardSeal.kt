@@ -117,11 +117,12 @@ object CardSeal {
             val pubParams = ECPublicKeyParameters(point, domain)
             val hpke = HPKE(HPKE.mode_base, HPKE.kem_P256_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
             val aad = cardSecretAad(key.keyId, botId, threadId, messageId, requestKey, remember)
-            val out = hpke.seal(pubParams, CARD_SECRET_INFO.toByteArray(), aad, plain, null, null, null)
+            val sender = hpke.setupBaseS(pubParams, CARD_SECRET_INFO.toByteArray())
+            val ciphertext = sender.seal(aad, plain)
             SealedCardSecret(
                 keyId = key.keyId,
-                encapsulatedKey = Codec.base64url(out[0]),
-                ciphertext = Codec.base64url(out[1]),
+                encapsulatedKey = Codec.base64url(sender.encapsulation),
+                ciphertext = Codec.base64url(ciphertext),
             )
         } finally {
             plain.fill(0)

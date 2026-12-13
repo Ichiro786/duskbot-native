@@ -5,6 +5,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun streamingReusesClosedBlocksAndHandlesRewrites() {
+        val stream = Markdown.Stream()
+        val reply = "Intro\n\n~~~kt\nfirst\n\nsecond\n~~~\n\n- [x] a\n\n- [ ] b\n\nend"
+        val intro = stream.render("Intro\n\n").first()
+        for (length in 7..reply.length) {
+            val text = reply.take(length)
+            val cut = Markdown.settled(text)
+            val actual = stream.render(text)
+            assertTrue((intro as Gen.Plain).block === (actual.first() as Gen.Plain).block)
+            assertEquals(GenUi.shape(Markdown.blocks(text.take(cut))) +
+                Markdown.blocks(text.drop(cut)).map { Gen.Plain(it) }, actual)
+        }
+        for (text in listOf("Intro\ncontinued", "Aa\n\ntail", "BB\n\ntail", "")) {
+            assertEquals(GenUi.shape(Markdown.blocks(text)), stream.render(text))
+        }
+    }
+
     @Test
     fun blocksCoverHeadingsListsCodeQuotesTablesAndRules() {
         val source = """

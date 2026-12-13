@@ -240,7 +240,7 @@ fun ModelSheet(
                 Text("Model", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (onManageProviders != null) {
                     Row(
-                        Modifier.clip(CircleShape).clickable(role = Role.Button) {
+                        Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) {
                             haptic(Haptic.TAP)
                             sheet.close { onManageProviders() }
                         }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("model.manageProviders"),
@@ -513,7 +513,7 @@ private fun SelectedModelCard(
             }
             if (onToggleStar != null) {
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggleStar),
+                    Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggleStar),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -561,7 +561,7 @@ private fun SelectedModelCard(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.error,
-                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onManageProviders).padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onManageProviders).padding(horizontal = 16.dp, vertical = 18.dp),
                     )
                 }
             }
@@ -684,7 +684,7 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit, dark: Bo
             Icon(
                 Icons.Rounded.Close,
                 "Clear search",
-                Modifier.size(18.dp).clip(CircleShape).clickable(role = Role.Button) { onQueryChange("") },
+                Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { onQueryChange("") }.padding(15.dp),
                 tint = scheme.onSurfaceVariant,
             )
         }
@@ -757,7 +757,7 @@ private fun ModelRow(
         }
         if (onToggleStar != null) {
             Box(
-                Modifier.size(34.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggleStar),
+                Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggleStar),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

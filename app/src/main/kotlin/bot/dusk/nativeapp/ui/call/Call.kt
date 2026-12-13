@@ -1,5 +1,7 @@
 package bot.dusk.nativeapp.ui.call
 
+import bot.dusk.nativeapp.ui.common.CredentialDialog
+import bot.dusk.nativeapp.data.keyError
 import bot.dusk.nativeapp.ui.theme.tint
 import android.Manifest
 import android.content.pm.PackageManager
@@ -18,13 +20,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -40,7 +42,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,9 +61,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.data.CallUi
 import bot.dusk.nativeapp.data.VoiceCall
+import bot.dusk.nativeapp.data.CallService
 import bot.dusk.nativeapp.data.VoiceCallConfig
 import bot.dusk.nativeapp.protocol.GeminiLive
 import bot.dusk.nativeapp.protocol.LiveCallInfo
@@ -90,6 +94,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
+// The navigation entry survives activity recreation and is cleared on a committed pop.
+private class CallSession : androidx.lifecycle.ViewModel() {
+    var call by mutableStateOf<VoiceCall?>(null)
+    var refused by mutableStateOf(false)
+    override fun onCleared() { call?.end() }
+}
+
 /**
  * A live voice call with a bot. With a Gemini key set up on this phone, the call runs here: the bot's mascot is the
  * caller's picture and listens, thinks and speaks with the call. Without one, the screen says how to set calls up and
@@ -103,25 +114,46 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
     val config by model.voiceCall.collectAsStateWithLifecycle()
     val bot = state.bots.firstOrNull { it.id == botId } ?: return Loading(Modifier.fillMaxSize())
     val context = LocalContext.current
-    var call by remember { mutableStateOf<VoiceCall?>(null) }
-    var refused by remember { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) config?.let { c -> call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() } } else refused = true
+    val session = androidx.lifecycle.viewmodel.compose.viewModel<CallSession> { CallSession() }
+    val activity = androidx.activity.compose.LocalActivity.current
+    DisposableEffect(session, activity, ws) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) session.call?.end("Call ended when you left the call screen")
+        }
     }
-    fun startCall() {
+    fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    fun begin() {
         val c = config ?: return
-        refused = false
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { it.start() }
-        } else permission.launch(Manifest.permission.RECORD_AUDIO)
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            session.refused = true
+            return
+        }
+        if (session.call?.ui?.value?.phase?.let { it != CallUi.Phase.Ended } == true) return
+        session.call = VoiceCall(context.applicationContext, ws, bot.id, bot.name, c).also { CallService.begin(context, it) }
     }
-    LaunchedEffect(config != null) { if (config != null && call == null) startCall() }
-    DisposableEffect(Unit) { onDispose { call?.end() } }
-
-    val active = call
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { begin() }
+    fun startCall() {
+        if (config == null) return
+        session.refused = false
+        val missing = buildList {
+            if (!granted(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isEmpty()) begin() else permission.launch(missing.toTypedArray())
+    }
+    LaunchedEffect(config != null) { if (config != null && session.call == null && !session.refused) startCall() }
+    val active = session.call
     val ui by (active?.ui ?: remember { kotlinx.coroutines.flow.MutableStateFlow(CallUi(phase = CallUi.Phase.Ended)) }).collectAsStateWithLifecycle()
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().testTag("live.call"), horizontalAlignment = Alignment.CenterHorizontally) {
+    val view = LocalView.current
+    if (active != null && ui.phase != CallUi.Phase.Ended) DisposableEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().testTag("live.call"), horizontalAlignment = Alignment.CenterHorizontally) {
         GlassTopBar("Voice call", { active?.end(); onBack() }, subtitle = bot.name)
         WorkspaceCall(model, botName = bot.name)
         Spacer(Modifier.weight(1f))
@@ -136,8 +168,10 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         // The caller's picture breathes with the reply's loudness, read each frame in the draw phase only.
         val pulse = remember { mutableFloatStateOf(0f) }
         val still = LocalDusk.current.reducedMotion
-        LaunchedEffect(active, still) {
-            if (active == null || still) return@LaunchedEffect
+        val ended = ui.phase == CallUi.Phase.Ended
+        LaunchedEffect(active, still, ended) {
+            pulse.floatValue = 0f
+            if (active == null || still || ended) return@LaunchedEffect
             while (true) withFrameMillis { pulse.floatValue += (maxOf(active.outLevel, active.micLevel * 0.5f) - pulse.floatValue) * 0.25f }
         }
         BotAvatar(
@@ -149,7 +183,7 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
         Spacer(Modifier.height(6.dp))
         val status = when {
             config == null -> "Voice calls aren't set up on this phone"
-            refused -> "Calls need the microphone"
+            session.refused -> "Calls need the microphone"
             active == null -> "Ready"
             else -> when (ui.phase) {
                 CallUi.Phase.Connecting -> "Connecting…"
@@ -159,22 +193,25 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
                 CallUi.Phase.Ended -> ui.ended ?: "Call ended"
             }
         }
-        AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { text ->
+        val statusText: @Composable (String) -> Unit = { text ->
             Text(
                 text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-                color = if (ui.ended != null || refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 32.dp).testTag("call.status"),
+                color = if (ui.ended != null || session.refused) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 32.dp).semantics { if (ended || session.refused) liveRegion = LiveRegionMode.Polite }.testTag("call.status"),
             )
         }
+        if (still) statusText(status)
+        else AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { statusText(it) }
         if (active != null && ui.phase != CallUi.Phase.Ended) {
-            Spacer(Modifier.height(24.dp))
+            Text("Calls continue in the background. End here or from the call notification if enabled.",
+                style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(12.dp))
             Waveform(active, BotColors.of(bot.tint), Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 48.dp))
             Spacer(Modifier.height(16.dp))
             val line = ui.asking?.let { "“$it”" } ?: ui.said.ifBlank { ui.heard }
             Text(
                 line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp).height(64.dp),
+                modifier = Modifier.padding(horizontal = 32.dp).heightIn(min = 64.dp),
             )
         }
         Spacer(Modifier.weight(1f))
@@ -183,21 +220,26 @@ fun LiveCallScreen(model: AppModel, botId: String, onBack: () -> Unit, openSetup
             active == null || ui.phase == CallUi.Phase.Ended -> Button(
                 onClick = ::startCall, shape = CircleShape, modifier = Modifier.size(72.dp).testTag("call.start"),
             ) { Icon(Icons.Rounded.Hearing, "Call ${bot.name}") }
-            else -> Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalIconToggleButton(ui.muted, { active.setMuted(it) }, Modifier.size(60.dp).testTag("call.mute")) {
-                    Icon(if (ui.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (ui.muted) "Unmute" else "Mute")
-                }
-                Button(
-                    onClick = { active.end(); onBack() },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
-                    shape = CircleShape, modifier = Modifier.size(76.dp).testTag("call.end"),
-                ) { Icon(Icons.Rounded.CallEnd, "End call") }
-                FilledTonalIconToggleButton(ui.speaker, { active.setSpeaker(it) }, Modifier.size(60.dp).testTag("call.speaker")) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, if (ui.speaker) "Speaker on" else "Speaker off")
-                }
-            }
+            else -> CallControls(ui, active::setMuted, active::setSpeaker) { active.end(); onBack() }
         }
         Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+internal fun CallControls(ui: CallUi, mute: (Boolean) -> Unit, speaker: (Boolean) -> Unit, end: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilledTonalIconToggleButton(ui.muted, mute, Modifier.size(60.dp).testTag("call.mute")) {
+            Icon(if (ui.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, "Mute")
+        }
+        Button(
+            onClick = end,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+            shape = CircleShape, modifier = Modifier.size(76.dp).testTag("call.end"),
+        ) { Icon(Icons.Rounded.CallEnd, "End call") }
+        FilledTonalIconToggleButton(ui.speaker, speaker, Modifier.size(60.dp).testTag("call.speaker")) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Speaker")
+        }
     }
 }
 
@@ -279,6 +321,8 @@ private fun WorkspaceCall(model: AppModel, botName: String) {
 @Composable
 fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
     val saved by model.voiceCall.collectAsStateWithLifecycle()
+    var entering by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var key by remember(saved) { mutableStateOf(saved?.geminiKey.orEmpty()) }
     var models by remember { mutableStateOf<List<String>?>(null) }
     var chosen by remember(saved) { mutableStateOf(saved?.model) }
@@ -297,7 +341,7 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
                 else if (chosen !in found) chosen = found.first()
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 models = null
-                problem = e.message ?: "Couldn't check the key"
+                problem = "Could not check this key. Check your connection and try again."
             } finally { checking = false }
         }
     }
@@ -312,14 +356,22 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
-        OutlinedTextField(
-            key, { key = it.trim(); models = null; problem = null },
-            label = { Text("Gemini API key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("voice.key"),
-        )
+        FilledTonalButton(onClick = { entering = true }, enabled = !saving && !checking, modifier = Modifier.padding(horizontal = 20.dp)) {
+            Text(if (key.isEmpty()) "Add Gemini API key" else "Replace Gemini API key")
+        }
+        if (entering) CredentialDialog("Gemini Live", "Gemini API key", "voice.key",
+            onDismiss = { entering = false }, action = "Check", validate = ::keyError,
+            before = { Text("Check the key with Google, then choose a model and save.") },
+        ) { value ->
+            val found = GeminiLive.liveModels(http, value.trim())
+            check(found.isNotEmpty())
+            key = value.trim()
+            models = found
+            if (chosen !in found) chosen = found.first()
+            problem = null
+        }
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(onClick = ::check, enabled = key.isNotBlank() && !checking, modifier = Modifier.testTag("voice.check")) { Text("Check key") }
+            FilledTonalButton(onClick = ::check, enabled = key.isNotBlank() && !checking && !saving, modifier = Modifier.testTag("voice.check")) { Text("Check key") }
             if (checking) LoadingIndicator(Modifier.padding(start = 12.dp).size(28.dp))
         }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 20.dp).testTag("voice.problem")) }
@@ -339,11 +391,28 @@ fun VoiceCallSettingsScreen(model: AppModel, onBack: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                onClick = { chosen?.let { model.saveVoiceCall(VoiceCallConfig(key.trim(), it, voice)); onBack() } },
-                enabled = key.isNotBlank() && chosen != null && models?.contains(chosen) == true,
+                onClick = {
+                    val config = VoiceCallConfig(key.trim(), checkNotNull(chosen), voice)
+                    saving = true
+                    scope.launch {
+                        try {
+                            if (model.saveVoiceCall(config)) { key = ""; onBack() }
+                            else problem = "Could not save this key on the phone."
+                        } finally { saving = false }
+                    }
+                },
+                enabled = !saving && !checking && key.isNotBlank() && chosen != null && models?.contains(chosen) == true,
                 modifier = Modifier.testTag("voice.save"),
-            ) { Text("Save") }
-            if (saved != null) TextButton(onClick = { model.saveVoiceCall(null); key = ""; models = null; chosen = null }, modifier = Modifier.testTag("voice.remove")) {
+            ) { Text(if (saving) "Saving…" else "Save") }
+            if (saved != null) TextButton(enabled = !checking && !saving, onClick = {
+                saving = true
+                scope.launch {
+                    try {
+                        if (model.saveVoiceCall(null)) { key = ""; models = null; chosen = null }
+                        else problem = "Could not remove this key."
+                    } finally { saving = false }
+                }
+            }, modifier = Modifier.testTag("voice.remove")) {
                 Text("Remove key", color = MaterialTheme.colorScheme.error)
             }
         }

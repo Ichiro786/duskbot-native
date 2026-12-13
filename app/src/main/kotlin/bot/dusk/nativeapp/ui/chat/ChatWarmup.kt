@@ -36,7 +36,8 @@ object ChatWarmup {
      * messages loaded, newest [perChat] replies each. Call from a background dispatcher; it yields between chats.
      */
     suspend fun prewarm(state: WorkspaceState, chats: Int = 8, perChat: Int = 12) {
-        val lists = (state.bots.mapNotNull { it.messages } + state.rooms.mapNotNull { it.messages }).filter { it.isNotEmpty() }.take(chats)
+        val lists = (state.bots.asSequence().mapNotNull { it.messages } + state.rooms.asSequence().mapNotNull { it.messages })
+            .filter { it.isNotEmpty() }.take(chats)
         for (messages in lists) {
             timeline(messages)
             messages.asReversed().asSequence().filter { !it.isUser && it.kind == "text" && it.text.isNotBlank() }.take(perChat).forEach { shape(it.text) }

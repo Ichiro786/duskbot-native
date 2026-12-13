@@ -7,6 +7,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ReleasesTest {
+    @Test fun candidateUpgrades043() {
+        assertTrue(Releases.compare("0.5.0", "0.4.3") > 0)
+        val rc = Releases.newest(list(release("v0.5.0", "duskbot-native-0.5.0-release.apk")), "release")
+        assertEquals("0.5.0", rc?.version)
+        assertTrue(rc?.sumsUrl != null)
+    }
+
     private fun release(tag: String, apk: String, draft: Boolean = false, sums: Boolean = true) = """
         {"tag_name":"$tag","draft":$draft,"prerelease":true,"html_url":"https://example.test/$tag","body":"notes $tag",
          "assets":[{"name":"$apk","size":42,"browser_download_url":"https://example.test/$tag/$apk"}
@@ -26,6 +33,21 @@ class ReleasesTest {
         assertEquals("duskbot-native-0.5.0-debug.apk", newest.apkName)
         assertEquals("https://example.test/v0.0.2/SHA256SUMS", newest.sumsUrl)
         assertEquals("0.10.0", Releases.newest(releases, "release")!!.version)
+    }
+
+    @Test fun picksTheDeviceArchitecture() {
+        val both = list(release("v1.0.0", "duskbot-native-1.0.0-release-armeabi-v7a.apk"))
+        // A release carrying both architectures: build a two-asset release by hand.
+        val json = WireJson.parseToJsonElement("""[{"tag_name":"v1.0.0","draft":false,"prerelease":false,
+            "html_url":"https://example.test/v1.0.0","body":"notes","assets":[
+            {"name":"duskbot-native-1.0.0-release-armeabi-v7a.apk","size":1,"browser_download_url":"https://example.test/v7a"},
+            {"name":"duskbot-native-1.0.0-release-arm64-v8a.apk","size":2,"browser_download_url":"https://example.test/v8a"},
+            {"name":"SHA256SUMS","browser_download_url":"https://example.test/SHA256SUMS"}]}]""").jsonArray
+        assertEquals("duskbot-native-1.0.0-release-arm64-v8a.apk",
+            Releases.newest(json, "release", listOf("arm64-v8a", "armeabi-v7a"))!!.apkName)
+        assertEquals("duskbot-native-1.0.0-release-armeabi-v7a.apk",
+            Releases.newest(json, "release", listOf("armeabi-v7a"))!!.apkName)
+        assertEquals("1.0.0", Releases.newest(both, "release", listOf("armeabi-v7a"))!!.version)
     }
 
     @Test fun skipsDraftsAndForeignAssets() {

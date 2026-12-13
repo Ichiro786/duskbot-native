@@ -1,11 +1,18 @@
 package bot.dusk.nativeapp.data
 
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AppearanceTest {
+    @Test fun messageFooterIsShownUnlessHiddenInPreferences() {
+        assertEquals(false, readAppearance(preferencesOf()).hideMessageFooter)
+        val saved = preferencesOf(booleanPreferencesKey("appearance.hideMessageFooter") to true)
+        assertEquals(true, readAppearance(saved).hideMessageFooter)
+    }
+
     @Test
     fun freshInstallIsAmoledPixelOnTrueBlack() {
         val fresh = readAppearance(preferencesOf())

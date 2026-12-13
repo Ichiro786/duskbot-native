@@ -20,6 +20,156 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class Phase2ParityTest {
+    @Test
+    fun sealedEmailRequiresCapabilityAndResealsOnlyOnce() = runTest {
+        fun envelope(id: String) = buildJsonObject {
+            val key = signedTestSealKey(id)
+            put("sealKey", buildJsonObject {
+                put("keyId", id)
+                put("x", key.x)
+                put("y", key.y)
+                put("identity", key.identity)
+                put("signature", key.signature)
+            })
+        }.toString()
+        val answers = ArrayDeque<Pair<Int, String>>()
+        val ids = mutableListOf<String?>()
+        val transport = object : Transport {
+            override val kind = "test"
+            override val label = "test"
+            override fun close() {}
+            override suspend fun call(method: String, path: String, headers: Map<String, String>, body: ByteArray?, stream: Boolean, timeoutMs: Long): Reply {
+                if (method == "GET") {
+                    assertEquals("/api/seal-key", path)
+                    return Reply(200, emptyMap(), envelope("first").byteInputStream())
+                }
+                assertEquals("POST", method)
+                assertEquals("/api/email/accounts", path)
+                assertEquals(90_000L, timeoutMs)
+                val json = WireJson.parseToJsonElement(checkNotNull(body).decodeToString()).jsonObject
+                assertEquals(setOf("sealed"), json.keys)
+                val sealed = json.getValue("sealed").jsonObject
+                assertEquals(setOf("keyId", "encapsulatedKey", "ciphertext"), sealed.keys)
+                ids += sealed.str("keyId")
+                val (status, answer) = answers.removeFirst()
+                return Reply(status, emptyMap(), answer.byteInputStream())
+            }
+        }
+        val client = WorkspaceClient(transport)
+        val status = EmailStatus("signed-out", emptyList(), true)
+        suspend fun connect(state: EmailStatus = status) = client.connectEmail(state, "a@example.org", "test",
+            mapOf("imapHost" to "mail.example.org", "imapPort" to "993", "username" to "a"))
+        assertFailsWith<IllegalArgumentException> { connect(status.copy(sealedConnect = false)) }
+        assertFailsWith<IllegalArgumentException> { connect(status.copy(state = "unavailable")) }
+        assertEquals("""["openmausbot-sealed-value-v1","first","email.connect",[]]""", String(SealedFields.aad("first", "email.connect")))
+        answers.add(409 to envelope("second"))
+        answers.add(200 to """{"ok":false,"error":"Enter server settings","needsServer":true}""")
+        val answer = connect()
+        assertFalse(answer.ok)
+        assertTrue(answer.needsServer)
+        assertEquals("Enter server settings", answer.error)
+        assertEquals(listOf<String?>("first", "second"), ids)
+        for (failure in listOf(409 to "{}", 400 to envelope("ignored"))) {
+            answers.add(failure)
+            assertFailsWith<HttpError> { connect() }
+        }
+        answers.add(409 to envelope("second"))
+        answers.add(409 to envelope("third"))
+        assertFailsWith<HttpError> { connect() }
+        assertEquals(6, ids.size)
+
+        var pin: String? = null
+        val paired = WorkspaceClient(transport) { identity ->
+            if (pin != null && pin != identity) throw SealTrustError()
+            pin = identity
+        }
+        answers.add(409 to envelope("substituted"))
+        assertFailsWith<SealTrustError> { paired.connectEmail(status, "a@example.org", "test") }
+        assertEquals(7, ids.size)
+    }
+
+    @Test
+    fun emailWaitsForDiscoveryAndReportsReadOnlySuccess() = withServer { server, client ->
+        val key = signedTestSealKey()
+        server.enqueue(MockResponse().setBody("""{"sealKey":{"keyId":"${key.keyId}","x":"${key.x}","y":"${key.y}","identity":"${key.identity}","signature":"${key.signature}"}}"""))
+        server.enqueue(MockResponse().setHeadersDelay(46, java.util.concurrent.TimeUnit.SECONDS)
+            .setBody("""{"ok":true,"sending":{"ok":false}}"""))
+        val result = client.connectEmail(EmailStatus("signed-out", emptyList(), true), "a@example.org", "test")
+        assertTrue(result.ok)
+        assertEquals(false, result.sending)
+    }
+    @Test
+    fun providerAndSlackReturnsUseOnlyTheirOwnPayloads() = withServer { server, client ->
+        val auth = "https://example.org/start?redirect_uri=http://localhost:4900/back&state=expected"
+        val flow = SignInFlow("waiting", "flow", auth, null, null)
+        val response = java.util.UUID.randomUUID().toString()
+        val callback = "http://localhost:4900/back?state=expected&code=$response"
+        assertFalse(validProviderReturn(flow, response, allowCode = false))
+        assertFalse(validProviderReturn(flow, callback.replace("4900", "5000"), allowCode = true))
+        for (isCode in listOf(false, true)) {
+            server.enqueue(MockResponse().setBody("{}"))
+            val value = if (isCode) response else callback
+            client.finishSignIn("provider", flow, value, isCode)
+            val req = server.takeRequest()
+            assertEquals("/api/instances/provider/auth/complete", req.path)
+            assertTrue(WireJson.parseToJsonElement(req.body.readUtf8()) == buildJsonObject {
+                put("flowId", "flow")
+                put(if (isCode) "code" else "callbackUrl", value)
+            })
+        }
+        val state = "a".repeat(64)
+        val link = DeepLinks.parse("duskbot://slack/oauth?code=$response&state=$state") as DeepLinkTarget.SlackOAuth
+        server.enqueue(MockResponse().setBody("{}"))
+        client.exchangeSlack(link)
+        val req = server.takeRequest()
+        assertEquals("/api/slack/oauth", req.path)
+        assertTrue(WireJson.parseToJsonElement(req.body.readUtf8()) == buildJsonObject {
+            put("code", response)
+            put("state", state)
+        })
+    }
+
+    @Test
+    fun callbackBoundToAuthorizationAndSingleResult() {
+        for (base in listOf("http://127.0.0.1:47615", "http://localhost:4567", "http://[::1]:4567", "https://example.org", "duskbot://return")) {
+            val auth = "https://example.org/start?redirect_uri=$base/back&state=expected"
+            val valid = "$base/back?state=expected&error=denied"
+            assertTrue(validCallback(auth, valid))
+            for (bad in listOf(valid.replace("expected", "other"), valid.replace("/back", "/wrong"),
+                valid.replace(":47615", ":47616").takeIf { base.endsWith("47615") } ?: "",
+                valid + "&state=expected", valid + "&code=", valid + "#fragment", valid + "&error=again",
+                valid.replace("://", "://user@"), valid + "x".repeat(16384), "$base/back?state=expected")) {
+                assertFalse(validCallback(auth, bad))
+            }
+            assertFalse(validCallback(auth + "&state=expected", valid))
+            assertFalse(validCallback(auth, valid.replace("error=denied", "code=" + "x".repeat(4097))))
+            assertFalse(validCallback(auth, valid.replace("error=denied", "error=")))
+        }
+        val unsafe = "http://localhost.example.org:47615/back"
+        assertFalse(validCallback("https://example.org/?redirect_uri=$unsafe", "$unsafe?error=denied"))
+    }
+
+    @Test
+    fun mcpCallbackAndTerminalPhases() = withServer { server, client ->
+        val auth = "https://example.org/start?redirect_uri=http://127.0.0.1:47615/back&state=expected"
+        val flow = McpSignInState.from(buildJsonObject {
+            put("authorizationUrl", auth)
+            put("flowId", "flow")
+            put("expiresAt", "2030-01-01T00:00:00Z")
+        })
+        assertTrue(flow.canPaste)
+        assertNotNull(flow.expiresAt)
+        assertFalse(flow.terminal)
+        for (phase in listOf("failed", "expired", "cancelled", "succeeded")) assertTrue(flow.copy(phase = phase).terminal)
+        server.enqueue(MockResponse().setBody("""{"auth":{"phase":"succeeded","pasteBack":true}}"""))
+        val callback = "http://127.0.0.1:47615/back?state=expected&code=" + java.util.UUID.randomUUID()
+        assertTrue(client.completeMcpSignIn("vercel", flow, callback).pasteBack)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/mcp/servers/vercel/sign-in/flow", request.path)
+        assertTrue(WireJson.parseToJsonElement(request.body.readUtf8()) == buildJsonObject { put("callbackUrl", callback) })
+    }
+
 
     private fun withServer(block: suspend (MockWebServer, WorkspaceClient) -> Unit) = runTest {
         val server = MockWebServer()
@@ -55,14 +205,10 @@ class Phase2ParityTest {
         assertEquals("https://mcp.linear.app/mcp", dir[0].url)
         assertEquals("/api/connectors/directory", server.takeRequest().path)
 
-        // Reconnect stale account: DELETE old account then POST authorize with alias
-        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        // A cancelled reconnect must leave the previous account intact.
         server.enqueue(MockResponse().setBody("""{"url":"https://auth.example.com/connect"}"""))
-        val url = client.authorizeConnector("gmail", alias = "Work", replacingAccountId = "acc-1")
+        val url = client.authorizeConnector("gmail", alias = "Work")
         assertEquals("https://auth.example.com/connect", url)
-        val delReq = server.takeRequest()
-        assertEquals("DELETE", delReq.method)
-        assertEquals("/api/connectors/gmail/accounts/acc-1", delReq.path)
         val authReq = server.takeRequest()
         assertEquals("POST", authReq.method)
         assertEquals("/api/connectors/gmail/authorize", authReq.path)
@@ -74,17 +220,10 @@ class Phase2ParityTest {
         server.enqueue(MockResponse().setBody("""{"state":"connected","accounts":[{"address":"me@example.com","imapHost":"imap.gmail.com"}]}"""))
         val email = client.emailStatus()
         assertTrue(email.connected)
+        assertFalse(email.sealedConnect)
+        assertTrue(EmailStatus.from(buildJsonObject { put("sealedConnect", true) }).sealedConnect)
         assertEquals("me@example.com", email.accounts.single().address)
         assertEquals("/api/email", server.takeRequest().path)
-
-        server.enqueue(MockResponse().setBody("""{"state":"connected","accounts":[{"address":"me@example.com"}]}"""))
-        client.connectEmailAccount("me@example.com", "app-pass", imapHost = "imap.gmail.com")
-        val addEmail = server.takeRequest()
-        assertEquals("POST", addEmail.method)
-        assertEquals("/api/email/accounts", addEmail.path)
-        val addBody = WireJson.parseToJsonElement(addEmail.body.readUtf8()).jsonObject
-        assertEquals("me@example.com", addBody.str("address"))
-        assertEquals("app-pass", addBody.str("password"))
 
         server.enqueue(MockResponse().setBody("""{"state":"disconnected","accounts":[]}"""))
         val afterDel = client.disconnectEmailAccount("me@example.com")
@@ -151,8 +290,8 @@ class Phase2ParityTest {
         assertEquals("https://linear.app/oauth", started.url)
         assertEquals("/api/mcp/servers/linear/sign-in", server.takeRequest().path)
 
-        server.enqueue(MockResponse().setBody("""{"auth":{"flowId":"f-1","phase":"connected"}}"""))
-        assertEquals("connected", client.mcpSignInStatus("linear", "f-1").phase)
+        server.enqueue(MockResponse().setBody("""{"auth":{"flowId":"f-1","phase":"succeeded"}}"""))
+        assertEquals("succeeded", client.mcpSignInStatus("linear", "f-1").phase)
         assertEquals("/api/mcp/servers/linear/sign-in/f-1", server.takeRequest().path)
 
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
@@ -271,6 +410,7 @@ class Phase2ParityTest {
             catalog = listOf(
                 ConnectorCatalogCard("slack", "Slack", "Team chat", listOf("Communication")),
                 ConnectorCatalogCard("stripe", "Stripe", "Payments", listOf("Finance")),
+                ConnectorCatalogCard("vercel", "Vercel", "Hosting", listOf("Code")),
             ),
             connected = ConnectedAppsAnswer(
                 services = mapOf(
@@ -281,6 +421,8 @@ class Phase2ParityTest {
             ),
             remoteApps = listOf(
                 RemoteMcpApp("linear", "Linear", "Issue tracker", "https://mcp.linear.app/mcp", listOf("Code")),
+                RemoteMcpApp("vercel", "Vercel", "Hosting", "https://mcp.vercel.com", listOf("Code")),
+                RemoteMcpApp("public", "Public", "Data", "https://example.org", listOf("Code"), auth = "none"),
             ),
             servers = listOf(
                 McpServer("whop", "http", "https://mcp.whop.com/mcp", null, emptyList(), true, "signed-in", null, null, null, JsonObject(emptyMap())),
@@ -291,6 +433,9 @@ class Phase2ParityTest {
             logins = LoginsOverview(OnePasswordStatus(false), 0),
         )
 
+        assertTrue(entries.any { it.kind == PluginKind.RemoteMcp && it.remoteUrl == "https://mcp.vercel.com" })
+        assertTrue(entries.any { it.id == "vercel" && it.kind == PluginKind.Composio })
+        assertFalse(entries.single { it.id == "public" }.requiresOAuth)
         // Connected entries sort first, then needsReconnect, then alphabetical
         val connectedFirst = entries.takeWhile { it.connected }
         assertTrue(connectedFirst.any { it.id == "stripe" })
@@ -329,6 +474,16 @@ class Phase2ParityTest {
         }
         val parsedZip = TeamImportParser.parseBytes(zipOut.toByteArray(), "backup.zip")
         assertEquals("Ops Pack", parsedZip.str("name"))
+
+        val oversized = ByteArrayOutputStream()
+        ZipOutputStream(oversized).use { zip ->
+            zip.putNextEntry(ZipEntry("large.json"))
+            repeat(129) { zip.write(ByteArray(65536)) }
+        }
+        val failure = assertFailsWith<IllegalArgumentException> {
+            TeamImportParser.parseBytes(oversized.toByteArray(), "large.zip")
+        }
+        assertTrue(failure.message.orEmpty().contains("8 MB"))
 
         // Invalid ZIP without manifest JSON
         val badZip = ByteArrayOutputStream()

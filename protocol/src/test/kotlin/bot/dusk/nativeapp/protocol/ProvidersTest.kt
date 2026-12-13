@@ -10,6 +10,11 @@ import kotlin.test.assertTrue
 class ProvidersTest {
     private fun provider(json: String) = Provider.from(WireJson.parseToJsonElement(json).jsonObject)
 
+    @Test fun mobileReturns() {
+        assertEquals(SignIn.Browser, provider("""{"instanceId":"p","authentication":{"method":"browser"}}""")!!.signIn)
+        assertEquals(SignIn.PasteCode, provider("""{"instanceId":"p","driverKind":"antigravityAgent","authentication":{"method":"paste-code"}}""")!!.signIn)
+    }
+
     @Test fun aReadyEngineSignedInByPastedCode() {
         val p = provider("""{"instanceId":"claude","driverKind":"claudeAgent","displayName":"Claude","snapshot":{"state":"available","version":"2.1","authenticated":true},
             "models":{"default":"a","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]},"access":"subscription",
@@ -37,6 +42,14 @@ class ProvidersTest {
         val managed = provider("""{"instanceId":"m","managed":{"by":"desktop"},"install":{"server":{}},"authentication":{"method":"device-code","signOut":true}}""")!!
         assertTrue(managed.readOnly && !managed.installable && !managed.canSignOut)
         assertEquals(SignIn.None, managed.signIn)
+    }
+
+    @Test fun oversizedDeviceCodeIsRejectedInsteadOfCopiedPartially() {
+        val code = "a".repeat(33)
+        val flow = SignInFlow.from(WireJson.parseToJsonElement("""{"auth":{"phase":"waiting","flowId":"f","userCode":"$code"}}""").jsonObject)!!
+        assertEquals("failed", flow.phase)
+        assertNull(flow.userCode)
+        assertTrue(!flow.message.isNullOrBlank())
     }
 
     @Test fun aDeviceSignInFlow() {

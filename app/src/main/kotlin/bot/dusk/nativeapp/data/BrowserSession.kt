@@ -54,7 +54,7 @@ sealed interface LiveStatus {
 
 data class LiveView(
     val status: LiveStatus = LiveStatus.Connecting,
-    val frame: ImageBitmap? = null,
+    val hasFrame: Boolean = false,
     val page: Pair<Int, Int> = DESKTOP,
     val controller: Controller = Controller.Unclaimed,
     val dialog: BrowserDialog? = null,
@@ -76,7 +76,7 @@ data class LiveView(
     }
 
     /** Only a live view that shows the page and that this phone drives is in the person's hands. */
-    val usable: Boolean get() = status == LiveStatus.Live && frame != null && controller == Controller.You
+    val usable: Boolean get() = status == LiveStatus.Live && hasFrame && controller == Controller.You
 
     companion object {
         /** The page size the phone app asks for (src/mobile/PhoneBrowserTakeover.tsx DESKTOP_VIEWPORT). */
@@ -92,6 +92,9 @@ data class LiveView(
  * this phone drives it, as the phone app does.
  */
 class BrowserSession(private val scope: CoroutineScope, private val workspace: Workspace, val botId: String, private val threadId: String?, private val initialUrl: String? = null) {
+    // Only the image subscribes to pixels. Controls observe readiness and viewport changes.
+    private val _frame = MutableStateFlow<ImageBitmap?>(null)
+    val frame: StateFlow<ImageBitmap?> = _frame
     private val _view = MutableStateFlow(LiveView())
     val view: StateFlow<LiveView> = _view
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -167,10 +170,10 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
     }
 
     /** Leaves the browser to the bot: hands control back first when this phone held it. */
-    fun stop() {
+    fun stop(releaseScope: CoroutineScope) {
         val id = viewerId
         if (id != null && _view.value.controller == Controller.You) {
-            workspace.client?.let { client -> scope.launch { runCatching { client.browserAction(botId, id, BrowserInput.simple("release")) } } }
+            workspace.client?.let { client -> releaseScope.launch { runCatching { client.browserAction(botId, id, BrowserInput.simple("release")) } } }
         }
         job?.cancel(); job = null
         viewerId = null
@@ -265,13 +268,14 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
         val client = workspace.client ?: return Ended(true, "${workspace.saved.shown} isn't connected")
         withTimeoutOrNull(1_500) { panel.filterNotNull().first() }
         val (width, height) = wanted()
-        _view.update { if (it.frame == null) it.copy(page = width to height) else it }
+        _view.update { if (!it.hasFrame) it.copy(page = width to height) else it }
         var heard = false
         var result = Ended(true, null)
         heardAt = System.currentTimeMillis()
         val openedAt = heardAt
         coroutineScope {
             val stream = launch {
+                var lastJpeg: ByteArray? = null
                 client.browserLive(botId, width, height, resume, threadId).collect { event ->
                     heardAt = System.currentTimeMillis()
                     when (event) {
@@ -287,10 +291,17 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                         LiveEvent.Heartbeat -> heard = true
                         is LiveEvent.Frame -> {
                             val id = viewerId ?: return@collect
-                            val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(event.jpeg, 0, event.jpeg.size)?.asImageBitmap() }
+                            val image = withContext(Dispatchers.Default) {
+                                if (event.jpeg.contentEquals(lastJpeg)) _frame.value
+                                else BitmapFactory.decodeByteArray(event.jpeg, 0, event.jpeg.size)?.asImageBitmap()
+                            }
                             val w = event.deviceWidth ?: 0
                             val h = event.deviceHeight ?: 0
-                            if (image != null) _view.update { it.copy(frame = image, page = if (w > 0 && h > 0) w to h else it.page, status = LiveStatus.Live) }
+                            if (image != null) {
+                                lastJpeg = event.jpeg
+                                _frame.value = image
+                                _view.update { it.copy(hasFrame = true, page = if (w > 0 && h > 0) w to h else it.page, status = LiveStatus.Live) }
+                            }
                             scope.launch { runCatching { client.browserAction(botId, id, ack(event.seq)) } }
                         }
                         is LiveEvent.Tabs -> {
@@ -300,7 +311,7 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                         }
                         is LiveEvent.Url -> _view.update { it.copy(url = event.url) }
                         is LiveEvent.Clipboard -> _clipboard.tryEmit(event.text)
-                        is LiveEvent.Viewport -> _view.update { if (it.frame == null) it.copy(page = event.width to event.height) else it }
+                        is LiveEvent.Viewport -> _view.update { if (!it.hasFrame) it.copy(page = event.width to event.height) else it }
                         is LiveEvent.Control -> {
                             val before = _view.value.controller
                             _view.update { it.copy(controller = event.controller, dialog = event.dialog) }
@@ -362,8 +373,18 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
 
     /** Queues input for the page; only once this phone drives, so a tap never lands while the bot is mid-step. */
     fun input(body: JsonObject): Boolean {
-        if (viewerId == null) return false
-        if (_view.value.controller != Controller.You && body.str("type") !in setOf("dialog", "restart")) {
+        val id = viewerId ?: return false
+        // A click can wait for its own dialog to close.
+        if (body.str("type") == "dialog" || body.str("type") == "restart") {
+            val client = workspace.client ?: return false
+            scope.launch {
+                try {
+                    client.browserAction(botId, id, body)?.str("notice")?.takeIf { it.isNotEmpty() }?.let { _notices.tryEmit(it) }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { _notices.tryEmit(reason(e)) }
+            }
+            return true
+        }
+        if (_view.value.controller != Controller.You) {
             if (BuildConfig.DEBUG) Log.i(LOG_TAG, "held back ${BrowserInput.describe(body)}: ${_view.value.controller}")
             _notices.tryEmit(if (_view.value.controller == Controller.AnotherViewer) "Someone else is using this browser" else "Take control to use the page")
             return false
@@ -378,6 +399,8 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
 
     private suspend fun drain() {
         var typedAt = 0L
+        var heldBy: String? = null
+        var held: JsonObject? = null
         for (signal in wake) {
             while (true) {
                 val id = viewerId ?: break
@@ -391,6 +414,10 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                 }
                 try {
                     val reply = client.browserAction(botId, id, next)
+                    for (event in events) when (event.str("eventType")) {
+                        "mousePressed" -> { heldBy = id; held = event }
+                        "mouseReleased" -> held = null
+                    }
                     if (events.any(BrowserInput::typing)) typedAt = android.os.SystemClock.uptimeMillis()
                     val notice = reply?.str("notice")?.takeIf { it.isNotEmpty() }
                     if (BuildConfig.DEBUG) Log.i(LOG_TAG, "sent ${BrowserInput.describe(next)}${notice?.let { ": $it" }.orEmpty()}")
@@ -398,7 +425,25 @@ class BrowserSession(private val scope: CoroutineScope, private val workspace: W
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     if (BuildConfig.DEBUG) Log.i(LOG_TAG, "refused ${BrowserInput.describe(next)}: ${e.javaClass.simpleName} ${(e as? HttpError)?.status ?: ""}")
                     _notices.tryEmit(reason(e))
-                    synchronized(queue) { queue.clear() }
+                    if (id == viewerId && client === workspace.client) {
+                        synchronized(queue) { queue.clear() }
+                        // The server may have applied only part of a batch, or lost the reply to a release.
+                        val press = events.lastOrNull { it.str("eventType") == "mousePressed" } ?: held?.takeIf { heldBy == id }
+                        if (press != null && wantsControl && _view.value.controller == Controller.You) {
+                            val last = events.lastOrNull { it.str("type") == "input_mouse" } ?: press
+                            val release = buildJsonObject {
+                                press.forEach { (key, value) -> put(key, value) }
+                                put("eventType", "mouseReleased")
+                                put("x", last.getValue("x"))
+                                put("y", last.getValue("y"))
+                            }
+                            withTimeoutOrNull(2_000) {
+                                try { client.browserAction(botId, id, release) }
+                                catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                            }
+                        }
+                    }
+                    held = null
                     break
                 }
             }

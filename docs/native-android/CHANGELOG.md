@@ -1,6 +1,80 @@
 # dusk native for Android: changes
 
-## Unreleased
+![DuskBot Native 1.0.0](assets/duskbot-native-1.0.0-banner.jpg)
+
+## 1.0.0 — Fully native. Beautifully smooth.
+
+DuskBot Native 1.0.0 is the first stable release of a fully native Android client for your DuskBot workspace, built in Kotlin and Jetpack Compose with Material 3 Expressive motion. It is not a WebView or Capacitor shell: chats, rooms, pinned bots, browser and computer control, plugins, calls, settings and pairing are designed for Android from the ground up.
+
+Open a bot and the conversation grows out of its Home row; swipe back and it shrinks home again. Pin your favourite bots into a wide sliding carousel, pair a workspace by QR, link or code, sign in to plugins from your phone, and keep working with drafts, offline recovery, background calls and accessibility support throughout.
+
+### Highlights
+
+- **Beautiful onboarding:** Scan QR, Paste pairing link or Enter code, with destination review, segmented code entry, clipboard detection, collapsible server address, keyboard-safe layout and scanner recovery.
+- **Predictive back that feels right:** agent chats and rooms deterministically shrink into their originating row or pinned card, with slow-hold, cancel and button-back handling and no launcher-exit or ghost overlay.
+- **Pinned bots carousel:** wide sliding cards with next-card peek, spring settle, dynamic scale, corner morph and avatar/text parallax.
+- **Settings and dialogs:** grouped searchable settings, proper credential dialogs, Appearance controls including Hide message footer, themes, AMOLED support and reduced motion.
+- **Plugin sign-in on the phone:** browser OAuth with paste-the-full-localhost-callback support for MCP plugins such as Vercel, plus Composio, provider and Slack return flows with expiry, retry and cancellation.
+- **Browser and computer control:** reliable tap, drag, pinch, dialog and Take control handling, bot-aware desktop selection, retained frames and trackpad support.
+- **Calls:** background microphone foreground service with notification Mute and End, accessibility labels and crash-safe hang-up/redial.
+- **Accessibility and reliability:** TalkBack headings and announcements, 200% text, larger targets, drafts, offline send recovery, vault/settings recovery and streaming performance work.
+- **Sealed email, gated honestly:** the client seals mailbox credentials and refuses plaintext fallback. It becomes live only with a compatible sealed-email server release; older servers keep the request-card route. No server was deployed as part of this Android release.
+- **Push plumbing, gated honestly:** registration, encrypted previews, read-state and cold-start routing are included, but closed-app Firebase push still needs the Android Firebase app registration and build inputs. This release does not claim live FCM push or Play Store publication.
+
+### Install
+
+Download the signed APK for your phone from the GitHub release — `arm64-v8a` for almost every modern Android phone, `armeabi-v7a` only for older 32-bit ARM devices — verify it against `SHA256SUMS`, and install it over the previous signed build. Android 8.0 or later and a compatible DuskBot workspace are required.
+
+### Detailed changes
+
+- First launch offers QR scanning, pasting and manual entry. Pairing links show the destination for review, and replacing a saved connection requires confirmation. Cancelling keeps the current workspace.
+- Pixel Home has wide pinned cards with motion as you scroll. Tonal and Ink keep their compact tiles. All three let you drag freely and settle near a tile after a fling.
+
+- Browser returns and device sign-in pause during a disconnect and resume on the same workspace. Refresh finishes pending Composio approvals.
+- Email setup seals the address, password and optional server settings together. A failed connection keeps the form open. The phone remembers the workspace signing identity for subsequent sealed submissions.
+- Calls handle immediate hang-up and quick redial. Mute and Speaker keep their TalkBack labels as their state changes.
+- Configured builds register saved workspaces for push, open encrypted previews and match read receipts to the displayed line. Foreground workspaces report presence every 25 seconds.
+- Android requests verification for dusk.bot links. Manual builds with signing configured produce a signed Play bundle and its mapping file. Profile capture has a separate unminified variant.
+
+- Plugins and supported providers share browser sign-in with manual return, expiry, retry and cancellation. For Vercel, copy the whole localhost URL even if the browser reports a connection error. Composio finishes workspace sign-in before opening the app connection. Reconnect preserves old accounts until explicitly disconnected.
+- External pairing and Slack returns ask for confirmation. Notification taps identify the workspace and thread-only links wait for conversation data. Advanced shows registration results.
+- Model controls have larger targets. Custom colours support hue and saturation sliders. CI checks a separate Play bundle and the benchmark covers scrolling.
+
+- Back from chat has a Home fallback when history is missing. Interrupted Home and chat transitions release their overlay on resume. The 0.4.3 upgrade check includes the approved shrink into the originating row or pinned tile.
+- Malformed bot and sign-in links are rejected. GitHub install links prefill the import form and still require confirmation.
+- An unreadable vault offers retry and a confirmed reset. Settings recover from file corruption. Recreating the activity reuses its notification collector.
+- New sends can reach encrypted storage while another send waits. Refused messages retain Retry, Discard and follow-up mode. Failed edits keep their text, and card answers and Undo wait for acceptance.
+- Computer control comes from the initial snapshot as well as live updates. Streaming batches rapid text changes.
+- Voice calls stay awake and survive configuration changes. A microphone foreground service keeps calls active in the background. The notification offers Mute and End. Microphone errors stop capture and cancelled requests clear the asking indicator.
+- Provider setup supports Azure, Bedrock, Vertex and custom endpoint fields. Only the API key is sealed.
+- TalkBack gets headings, status announcements and dismissible panes. Chat measures its header including Find. Keyboard users can reach composer actions.
+
+See [verification](VERIFY.md) and [known issues](KNOWN_ISSUES.md) before publishing.
+
+## Earlier changes since the last notes
+
+### Browser views that were left now free their place
+
+- A live view the phone leaves (back, background, a reconnect, the watchdog giving up on a silent view) now closes its
+  connection even when the workspace streams it in chunks, which it does. OkHttp kept a chunked body's socket open
+  after close, and the relay never told its agent the phone was gone, so each left view kept counting against the
+  two the workspace allows per browser. The third open then got "Too many browser views are open. Close another
+  browser panel first.", and a reconnect after a network change retried into the same refusal until it stopped.
+  Cancelling a request now cancels the call directly, and sends the relay a `cancel` frame (`Reply.abort()`).
+- Reproduced against a real workspace (`tools/phone-fixture.ts` with Chrome): before, opening and leaving views was
+  refused at the third view, both direct and through the companion. After, five views in a row each get ready on the
+  direct, companion and relay routes (`InteropTest.leftViewsFreeTheirPlace*`). `StreamCancelTest` adds chunked live
+  view and event stream cases, which failed (90 s and 70 s timeouts) before the fix.
+
+### Release APK from GitHub Actions
+
+- Running **Android build** by hand (`workflow_dispatch`) builds the release variant: R8 full mode, resource shrinking,
+  the baseline profile, not debuggable, and native code for arm64-v8a only. The release build no longer carries
+  armeabi-v7a (13.2 MB → 9.9 MB). The `benchmark` build is no longer what CI uploads.
+- The release APK is signed with the release key when the repository has the secrets `DUSK_ANDROID_KEYSTORE_BASE64`,
+  `DUSK_ANDROID_KEYSTORE_PASSWORD`, `DUSK_ANDROID_KEY_ALIAS` and `DUSK_ANDROID_KEY_PASSWORD`, and uploaded as
+  `duskbot-native-release-arm64-v8a`. Without them it is uploaded unsigned as
+  `duskbot-native-release-arm64-v8a-UNSIGNED` with a warning: no key is committed or generated for a release.
 
 ### Browser connection, reconnects and navigation
 

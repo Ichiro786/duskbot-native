@@ -194,11 +194,18 @@ data class McpSignInState(
     val phase: String,
     val url: String?,
     val message: String?,
+    val pasteBack: Boolean = false,
+    val expiresAt: String? = null,
 ) {
+    val terminal get() = phase in setOf("succeeded", "failed", "expired", "cancelled")
+    val canPaste get() = pasteBack || hasLoopback(url)
+
     companion object {
         fun from(o: JsonObject): McpSignInState {
             val inner = o.obj("auth") ?: o
             return McpSignInState(
+                pasteBack = inner.bool("pasteBack") == true,
+                expiresAt = inner.str("expiresAt"),
                 flowId = inner.str("flowId") ?: inner.str("id"),
                 phase = inner.str("phase") ?: inner.str("status") ?: "pending",
                 url = inner.str("authorizationUrl") ?: inner.str("url"),
@@ -208,9 +215,11 @@ data class McpSignInState(
     }
 }
 
+data class EmailConnectResult(val ok: Boolean, val error: String?, val needsServer: Boolean, val sending: Boolean?)
+
 data class EmailAccount(val address: String, val host: String? = null)
 
-data class EmailStatus(val state: String, val accounts: List<EmailAccount>) {
+data class EmailStatus(val state: String, val accounts: List<EmailAccount>, val sealedConnect: Boolean = false) {
     val connected: Boolean get() = state == "connected" || accounts.isNotEmpty()
 
     companion object {
@@ -222,7 +231,7 @@ data class EmailStatus(val state: String, val accounts: List<EmailAccount>) {
                     else -> null
                 }
             }.orEmpty()
-            return EmailStatus(o.str("state") ?: "disconnected", list)
+            return EmailStatus(o.str("state") ?: "disconnected", list, o["sealedConnect"] == JsonPrimitive(true) && o.str("state") != "unavailable")
         }
     }
 }
@@ -268,6 +277,7 @@ data class MarketplaceEntry(
     val mcpServerName: String? = null,
     val domain: String? = null,
     val logo: String? = null,
+    val requiresOAuth: Boolean = true,
 )
 
 /** Merges catalog, connected status, remote MCP directory, hosted MCP, native connectors, and custom MCP servers. */
@@ -362,9 +372,12 @@ object Marketplace {
         for (app in remoteApps) {
             val match = workspaceServers.firstOrNull { sameEndpoint(it.url, app.url) }
             if (match != null) claimedServers += match.name
-            if (!seenIds.add(app.id)) continue
+            // A Composio slug can also be a vendor MCP endpoint (for example Vercel).
+            val id = if (app.id in seenIds) "remote:${app.id}" else app.id
+            if (!seenIds.add(id)) continue
             entries += MarketplaceEntry(
-                id = app.id, kind = PluginKind.RemoteMcp, label = app.label, description = app.description,
+                id = id, kind = PluginKind.RemoteMcp, label = if (id == app.id) app.label else "${app.label} · MCP",
+                description = app.description, requiresOAuth = app.auth != "none",
                 category = normalizeCategory(app.categories.firstOrNull()),
                 connected = match?.enabled == true && !match.needsSignIn,
                 needsReconnect = match?.enabled == true && match.needsSignIn,
@@ -417,10 +430,7 @@ suspend fun WorkspaceClient.connectorDirectory(): List<RemoteMcpApp> =
     (request("GET", "/api/connectors/directory") as? JsonObject)
         ?.arr("apps")?.mapNotNull { (it as? JsonObject)?.let(RemoteMcpApp::from) }.orEmpty()
 
-suspend fun WorkspaceClient.authorizeConnector(slug: String, alias: String? = null, replacingAccountId: String? = null): String? {
-    if (!replacingAccountId.isNullOrBlank()) {
-        disconnectConnectorAccount(slug, replacingAccountId)
-    }
+suspend fun WorkspaceClient.authorizeConnector(slug: String, alias: String? = null): String? {
     val body = buildJsonObject {
         if (!alias.isNullOrBlank()) put("alias", alias.trim())
     }
@@ -479,6 +489,14 @@ suspend fun WorkspaceClient.startMcpSignIn(name: String): McpSignInState =
 suspend fun WorkspaceClient.mcpSignInStatus(name: String, flowId: String): McpSignInState =
     McpSignInState.from(request("GET", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(flowId)}") as? JsonObject ?: JsonObject(emptyMap()))
 
+suspend fun WorkspaceClient.completeMcpSignIn(name: String, flow: McpSignInState, callbackUrl: String): McpSignInState {
+    val id = requireNotNull(flow.flowId)
+    require(!flow.terminal && validCallback(flow.url, callbackUrl, requireState = true))
+    val result = request("POST", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(id)}",
+        buildJsonObject { put("callbackUrl", callbackUrl) }, timeoutMs = 60_000)
+    return McpSignInState.from(result as JsonObject)
+}
+
 suspend fun WorkspaceClient.cancelMcpSignIn(name: String, flowId: String) {
     request("DELETE", "/api/mcp/servers/${encSeg(name)}/sign-in/${encSeg(flowId)}")
 }
@@ -489,27 +507,6 @@ suspend fun WorkspaceClient.signOutMcpServer(name: String): List<McpServer> =
 
 suspend fun WorkspaceClient.emailStatus(): EmailStatus =
     EmailStatus.from(request("GET", "/api/email") as? JsonObject ?: JsonObject(emptyMap()))
-
-suspend fun WorkspaceClient.connectEmailAccount(
-    address: String,
-    password: String,
-    imapHost: String? = null,
-    imapPort: Int? = null,
-    smtpHost: String? = null,
-    smtpPort: Int? = null,
-    username: String? = null,
-): EmailStatus {
-    val body = buildJsonObject {
-        put("address", address.trim())
-        put("password", password)
-        if (!imapHost.isNullOrBlank()) put("imapHost", imapHost.trim())
-        if (imapPort != null) put("imapPort", imapPort)
-        if (!smtpHost.isNullOrBlank()) put("smtpHost", smtpHost.trim())
-        if (smtpPort != null) put("smtpPort", smtpPort)
-        if (!username.isNullOrBlank()) put("username", username.trim())
-    }
-    return EmailStatus.from(request("POST", "/api/email/accounts", body) as? JsonObject ?: JsonObject(emptyMap()))
-}
 
 suspend fun WorkspaceClient.disconnectEmailAccount(address: String): EmailStatus =
     EmailStatus.from(request("DELETE", "/api/email/accounts/${encSeg(address)}") as? JsonObject ?: JsonObject(emptyMap()))
@@ -589,7 +586,8 @@ data class ComposioConnectAppResult(
 /** Outcome of initiating a Composio app connection from mobile, supporting both direct/managed authorize and Composio Connect. */
 sealed interface ConnectorConnectOutcome {
     data class OpenAuthUrl(val url: String, val viaComposioConnect: Boolean = false, val mcpServerName: String? = null) : ConnectorConnectOutcome
-    data class NeedsComposioSignIn(val serverName: String, val authUrl: String?, val flowId: String?, val message: String? = null) : ConnectorConnectOutcome
+    data class NeedsComposioSignIn(val serverName: String, val flow: McpSignInState) : ConnectorConnectOutcome
+    data class Waiting(val serverName: String, val message: String) : ConnectorConnectOutcome
     data object AlreadyConnected : ConnectorConnectOutcome
     data class HostOnly(val reason: String) : ConnectorConnectOutcome
 }
@@ -619,13 +617,12 @@ suspend fun WorkspaceClient.composioConnectAppStart(slug: String): ComposioConne
 suspend fun WorkspaceClient.connectComposioApp(
     slug: String,
     alias: String? = null,
-    replacingAccountId: String? = null,
     catalogMode: String? = null,
 ): ConnectorConnectOutcome {
     val tryDirect = catalogMode == null || catalogMode == "composio" || catalogMode == "managed" || catalogMode == "project"
     if (tryDirect) {
         try {
-            val url = authorizeConnector(slug, alias, replacingAccountId)
+            val url = authorizeConnector(slug, alias)
             if (!url.isNullOrBlank()) return ConnectorConnectOutcome.OpenAuthUrl(url, viaComposioConnect = false)
         } catch (e: HttpError) {
             if (!isNoAppsServiceError(e)) throw e
@@ -648,19 +645,16 @@ suspend fun WorkspaceClient.connectComposioApp(
     }
     if (!cc.signedIn) {
         val signIn = startMcpSignIn(serverName)
-        if (signIn.phase != "succeeded" && signIn.phase != "connected") {
-            return ConnectorConnectOutcome.NeedsComposioSignIn(
-                serverName = serverName,
-                authUrl = signIn.url,
-                flowId = signIn.flowId,
-                message = signIn.message,
-            )
-        }
+        if (signIn.phase != "succeeded") return ConnectorConnectOutcome.NeedsComposioSignIn(serverName, signIn)
     }
+    return continueComposioApp(slug, serverName, cc.enabled)
+}
+
+suspend fun WorkspaceClient.continueComposioApp(slug: String, serverName: String, enabled: Boolean = false): ConnectorConnectOutcome {
     val appRes = composioConnectAppStart(slug)
     return when (appRes.status) {
         "connected" -> {
-            if (!cc.enabled) runCatching { setMcpServerEnabled(serverName, true) }
+            if (!enabled) setMcpServerEnabled(serverName, true)
             ConnectorConnectOutcome.AlreadyConnected
         }
         "started" -> {
@@ -668,8 +662,8 @@ suspend fun WorkspaceClient.connectComposioApp(
             if (!link.isNullOrBlank()) ConnectorConnectOutcome.OpenAuthUrl(link, viaComposioConnect = true, mcpServerName = serverName)
             else ConnectorConnectOutcome.HostOnly(appRes.message ?: "Composio did not return a sign-in link.")
         }
-        "waiting" -> ConnectorConnectOutcome.HostOnly("Finish signing in to $slug in your browser, then tap Refresh.")
-        else -> throw IllegalStateException(appRes.message ?: "Could not connect $slug via Composio Connect.")
+        "waiting" -> ConnectorConnectOutcome.Waiting(serverName, appRes.message ?: "Finish signing in to $slug in your browser, then tap Refresh.")
+        else -> ConnectorConnectOutcome.HostOnly(appRes.message ?: "Could not connect $slug via Composio Connect.")
     }
 }
 

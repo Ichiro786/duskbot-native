@@ -16,6 +16,9 @@ class Phase2UiParityTest {
 
     @Test
     fun mcpServerDraftValidationAndSerialization() {
+        assertNotNull(McpServerDraft(name = "1invalid", type = "stdio", command = "run").validate())
+        assertNotNull(McpServerDraft(name = "a".repeat(33), type = "stdio", command = "run").validate())
+        assertNull(McpServerDraft(name = "a".repeat(32), type = "stdio", command = "run").validate())
         assertNotNull(McpServerDraft(name = "", type = "http", url = "https://a.com").validate())
         assertNotNull(McpServerDraft(name = "bad name!", type = "http", url = "https://a.com").validate())
         assertNotNull(McpServerDraft(name = "linear", type = "http", url = "ftp://a.com").validate())

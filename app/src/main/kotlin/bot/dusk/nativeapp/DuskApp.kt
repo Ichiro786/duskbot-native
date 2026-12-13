@@ -8,23 +8,22 @@ import android.os.Build
 class DuskApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        bot.dusk.nativeapp.data.Push.start(this)
         bot.dusk.nativeapp.ui.theme.BotTints.load(this)
         bot.dusk.nativeapp.data.NoticeRules.load(this)
         // Disk cache budget: trimmed off the main thread at each start (see CacheTrim).
         Thread({ runCatching { bot.dusk.nativeapp.protocol.CacheTrim.trim(cacheDir) } }, "cache-trim").apply { priority = Thread.MIN_PRIORITY }.start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(
+            manager.createNotificationChannels(listOf(
                 NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Replies, room mentions, approvals, and requests from your bots"
                 },
-            )
-            // Keep legacy channel registered for users who customized it in system settings.
-            manager.createNotificationChannel(
+                // Keep legacy channel registered for users who customized it in system settings.
                 NotificationChannel(CHANNEL_BOTS, "Bot activity", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "A bot finished, asked you something or needs approval"
                 },
-            )
+            ))
         }
     }
 

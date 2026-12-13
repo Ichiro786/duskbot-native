@@ -400,7 +400,7 @@ data class SavedSecretItem(
 
 suspend fun WorkspaceClient.savedLogins(): List<SavedLoginItem> =
     (request("GET", "/api/logins") as? JsonObject)
-        ?.arr("logins")?.mapNotNull { (it as? JsonObject)?.let(SavedLoginItem::from) }.orEmpty()
+        ?.arr("logins")?.mapNotNull { (it as? JsonObject)?.let(SavedLoginItem::from) } ?: error("Invalid vault response")
 
 suspend fun WorkspaceClient.deleteSavedLogin(id: String) {
     request("DELETE", "/api/logins/${p3Enc(id)}")
@@ -408,7 +408,7 @@ suspend fun WorkspaceClient.deleteSavedLogin(id: String) {
 
 suspend fun WorkspaceClient.savedSecrets(): List<SavedSecretItem> =
     (request("GET", "/api/saved-secrets") as? JsonObject)
-        ?.arr("secrets")?.mapNotNull { (it as? JsonObject)?.let(SavedSecretItem::from) }.orEmpty()
+        ?.arr("secrets")?.mapNotNull { (it as? JsonObject)?.let(SavedSecretItem::from) } ?: error("Invalid vault response")
 
 suspend fun WorkspaceClient.deleteSavedSecret(id: String) {
     request("DELETE", "/api/saved-secrets/${p3Enc(id)}")
@@ -446,7 +446,8 @@ data class ChangelogEntry(val version: String, val date: String?, val notes: Lis
 }
 
 suspend fun WorkspaceClient.updateCheck(): UpdateCheckResult =
-    UpdateCheckResult.from(request("GET", "/api/updates/check") as? JsonObject ?: JsonObject(emptyMap()))
+    UpdateCheckResult.from((request("GET", "/api/updates/check") as? JsonObject)
+        ?.takeIf { it.bool("available") != null || it.bool("updateAvailable") != null } ?: error("Invalid update status"))
 
 suspend fun WorkspaceClient.updateChangelog(): List<ChangelogEntry> {
     val o = request("GET", "/api/updates/changelog") as? JsonObject ?: return emptyList()
@@ -466,7 +467,15 @@ data class ComputerFrameItem(
     val version: String?,
     val imageBase64: String?,
     val mime: String,
+    val botIds: List<String> = emptyList(),
 ) {
+    // Team members can have independent screens. Never guess which member to control.
+    fun desktopBotId(requested: String?): String? = when (kind) {
+        "bot", "vps" -> id
+        "team" -> requested?.takeIf { it in botIds }
+        else -> null
+    }
+
     companion object {
         fun from(o: JsonObject): ComputerFrameItem? {
             val id = o.str("id") ?: return null
@@ -475,6 +484,7 @@ data class ComputerFrameItem(
                 id = id,
                 label = o.str("label") ?: o.str("name") ?: id,
                 kind = o.str("kind") ?: "vm",
+                botIds = o.arr("botIds")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { it.isString }?.content }.orEmpty(),
                 status = o.str("status") ?: "ready",
                 width = frame?.int("width") ?: o.int("width") ?: 1280,
                 height = frame?.int("height") ?: o.int("height") ?: 720,
@@ -485,6 +495,18 @@ data class ComputerFrameItem(
         }
     }
 }
+
+fun List<ComputerFrameItem>.forBot(botId: String?): ComputerFrameItem? =
+    firstOrNull { it.id == botId } ?: firstOrNull { botId != null && botId in it.botIds }
+
+suspend fun WorkspaceClient.joinDesktop(botId: String): String {
+    require(botId.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid desktop ID" }
+    request("POST", "/api/bots/$botId/computer/join?viewer=proxy", buildJsonObject {})
+    return "vps/$botId"
+}
+
+suspend fun WorkspaceClient.desktopScreenshot(botId: String): String? =
+    (request("POST", "/api/bots/${p3Enc(botId)}/computer/screenshot", buildJsonObject {}) as? JsonObject)?.str("png")
 
 data class ComputerFramesSnapshot(val configured: Boolean, val available: Boolean, val computers: List<ComputerFrameItem>) {
     companion object {
@@ -509,7 +531,7 @@ sealed interface DeepLinkTarget {
     data class OpenPlugin(val appId: String) : DeepLinkTarget
     data class InstallGithub(val url: String) : DeepLinkTarget
     data object CloudAccount : DeepLinkTarget
-    data class SlackOAuth(val rawUri: String) : DeepLinkTarget
+    class SlackOAuth(internal val code: String, internal val state: String) : DeepLinkTarget
 }
 
 object DeepLinks {
@@ -524,9 +546,16 @@ object DeepLinks {
         val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase().orEmpty()
-        val pathSegs = uri.rawPath.orEmpty().trim('/').split('/').filter { it.isNotBlank() }.map(::dec)
+        val pathSegs = uri.rawPath.orEmpty().removePrefix("/").trimEnd('/').split('/').map(::dec)
+        val web = scheme == "https" && host == "dusk.bot" && pathSegs.firstOrNull() == "m"
+        val kind = if (web) pathSegs.getOrNull(1) else host
+        if (kind in setOf("bot", "thread", "apps")) {
+            val expectedSize = if (web) 3 else 1
+            if (pathSegs.size != expectedSize || !linkId.matches(pathSegs.last())) return null
+            if (listOf("thread", "bot", "room").any { queryParam(uri.rawQuery, it)?.let { id -> !linkId.matches(id) } == true }) return null
+        }
 
-        if (scheme == "https" && host == "dusk.bot" && pathSegs.firstOrNull() == "m") {
+        if (web) {
             val rest = pathSegs.drop(1)
             return when (rest.firstOrNull()) {
                 "bot" -> rest.getOrNull(1)?.let { DeepLinkTarget.OpenBot(it, queryParam(uri.rawQuery, "thread")) }
@@ -543,7 +572,7 @@ object DeepLinks {
             "apps" -> pathSegs.firstOrNull()?.let { DeepLinkTarget.OpenPlugin(it.lowercase()) }
             "install" -> queryParam(uri.rawQuery, "url")?.let { DeepLinkTarget.InstallGithub(it) }
             "cloud" -> DeepLinkTarget.CloudAccount
-            "slack" -> DeepLinkTarget.SlackOAuth(raw.trim())
+            "slack" -> parseSlackReturn(uri)
             else -> null
         }
     }
@@ -567,4 +596,17 @@ object SlashCommands {
         val needle = trimmed.lowercase()
         return ALL.filter { it.name.startsWith(needle) }
     }
+}
+
+private fun parseSlackReturn(uri: URI): DeepLinkTarget.SlackOAuth? = runCatching {
+    require(uri.rawAuthority == "slack" && uri.rawPath == "/oauth" && uri.rawFragment == null)
+    val params = uri.uniqueQuery()
+    val code = params.getValue("code")
+    val state = params.getValue("state")
+    require(params.size == 2 && code.matches(Regex("[A-Za-z0-9._-]{8,256}")) && state.matches(Regex("[0-9a-f]{64}")))
+    DeepLinkTarget.SlackOAuth(code, state)
+}.getOrNull()
+
+suspend fun WorkspaceClient.exchangeSlack(link: DeepLinkTarget.SlackOAuth) {
+    request("POST", "/api/slack/oauth", buildJsonObject { put("code", link.code); put("state", link.state) })
 }

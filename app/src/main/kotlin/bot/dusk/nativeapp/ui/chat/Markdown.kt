@@ -47,6 +47,32 @@ object Markdown {
         return cut
     }
 
+    /** One live row owns this cache. Keep the separator too, so edits that join paragraphs invalidate it. */
+    class Stream {
+        private var prefix = ""
+        private val closed = mutableListOf<Block>()
+        private var head = emptyList<Gen>()
+
+        fun render(text: String): List<Gen> {
+            if (!text.startsWith(prefix)) {
+                prefix = ""
+                closed.clear()
+                head = emptyList()
+            }
+            var tail = text.substring(prefix.length)
+            val cut = settled(tail)
+            if (cut > 0) {
+                closed += blocks(tail.substring(0, cut))
+                // Shape together because adjacent lists can form a single component across blank lines.
+                head = GenUi.shape(closed)
+                val next = tail.indexOf('\n', cut) + 1
+                prefix = text.substring(0, prefix.length + next)
+                tail = tail.substring(next)
+            }
+            return head + blocks(tail).map { Gen.Plain(it) }
+        }
+    }
+
     fun blocks(source: String): List<Block> {
         val out = mutableListOf<Block>()
         val lines = source.replace("\r\n", "\n").split('\n')
