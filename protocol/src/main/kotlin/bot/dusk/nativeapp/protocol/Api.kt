@@ -576,6 +576,13 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
         return withContext(Dispatchers.Default) { OlderPage(o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }.orEmpty(), o.bool("hasMore") == true) }
     }
 
+    suspend fun messageAround(threadId: String, messageId: String): Message? {
+        val o = obj("GET", "/api/threads/${enc(threadId)}/messages?around=${enc(messageId)}&limit=1")
+        return withContext(Dispatchers.Default) {
+            o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }?.firstOrNull { it.id == messageId }
+        }
+    }
+
     /**
      * Sniffs magic bytes and routes direct PNG/JPEG/GIF/WEBP <= 10 MB to `/api/attachments`;
      * HEIC/HEIF, larger images, and non-image documents go to `/api/files` (server/routes/threads.ts, server/attachments.ts).

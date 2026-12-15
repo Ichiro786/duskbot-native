@@ -42,6 +42,7 @@ import bot.dusk.nativeapp.protocol.moveBotsToSection
 import bot.dusk.nativeapp.protocol.presence
 import bot.dusk.nativeapp.protocol.mobilePresence
 import kotlinx.coroutines.flow.first
+import java.util.concurrent.ConcurrentHashMap
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
 import bot.dusk.nativeapp.protocol.arr
@@ -188,6 +189,72 @@ data class Notice(
  * asleep is woken only for the person: when they send, tap to wake, or open the app with [wakeOnOpen]; otherwise it
  * stays asleep and nothing asks it anything until one of those happens.
  */
+data class ReconciledTranscript(val messages: List<Message>?, val hasMore: Boolean)
+
+internal fun mergeTranscriptMessage(current: List<Message>?, message: Message, patch: Boolean): List<Message>? {
+    val list = current ?: return null
+    val at = list.indexOfFirst { it.id == message.id || (message.sendId != null && it.sendId == message.sendId) }
+    return if (at >= 0) list.toMutableList().also { it[at] = message } else if (patch) list else list + message
+}
+
+/**
+ * Reconciles an incoming transcript slice with locally held history so previously loaded older pages,
+ * messages streamed while an async fetch was in flight ([heldAtStartIds]), and unconfirmed local sends
+ * survive snapshots and partial frames without resurrecting remotely deleted tail messages.
+ */
+fun reconcileTranscript(
+    previous: List<Message>?,
+    previousHasMore: Boolean,
+    incoming: List<Message>?,
+    incomingHasMore: Boolean,
+    heldAtStartIds: Set<String>? = null,
+): ReconciledTranscript {
+    if (incoming == null) return ReconciledTranscript(previous, previousHasMore)
+    if (incoming === previous) return ReconciledTranscript(previous, incomingHasMore)
+    if (previous == null) return ReconciledTranscript(incoming, incomingHasMore)
+    val previousIndex = HashMap<String, Int>(previous.size)
+    previous.forEachIndexed { index, message -> previousIndex.putIfAbsent(message.id, index) }
+    val incomingIds = incoming.mapTo(HashSet(incoming.size)) { it.id }
+    val incomingSendIds = incoming.mapNotNullTo(HashSet()) { it.sendId }
+    fun notInIncoming(message: Message) =
+        message.id !in incomingIds && (message.sendId == null || message.sendId !in incomingSendIds)
+
+    val firstSharedIndex = incoming.firstNotNullOfOrNull { previousIndex[it.id] }
+    val keptOlder = if (firstSharedIndex != null) {
+        previous.subList(0, firstSharedIndex).filter { !it.id.startsWith(Workspace.LOCAL) && notInIncoming(it) }
+    } else {
+        emptyList()
+    }
+
+    val lastIncoming = incoming.lastOrNull()
+    val tailAnchor = lastIncoming?.let { previousIndex[it.id] }
+    val streamedTail = if (heldAtStartIds != null) {
+        val candidates = if (tailAnchor != null && tailAnchor < previous.lastIndex) {
+            previous.subList(tailAnchor + 1, previous.size)
+        } else if (firstSharedIndex == null) {
+            previous
+        } else {
+            emptyList()
+        }
+        candidates.filter { !it.id.startsWith(Workspace.LOCAL) && it.id !in heldAtStartIds && notInIncoming(it) }
+    } else {
+        emptyList()
+    }
+
+    val streamedTailIds = streamedTail.mapTo(HashSet(streamedTail.size)) { it.id }
+    val localTail = previous.filter { it.id.startsWith(Workspace.LOCAL) && notInIncoming(it) && it.id !in streamedTailIds }
+
+    val merged = if (firstSharedIndex != null) {
+        keptOlder + incoming + streamedTail + localTail
+    } else {
+        incoming + streamedTail + localTail
+    }
+    return ReconciledTranscript(
+        messages = reuseMessages(previous, merged),
+        hasMore = if (keptOlder.isNotEmpty()) previousHasMore else incomingHasMore,
+    )
+}
+
 /** The signed-in dusk account, when it owns this place's Cloud: it can start the machine from the control plane. */
 interface CloudAccount {
     /** Whether this place is a Cloud the account owns; cheap, from what the account last said. */
@@ -225,6 +292,10 @@ class Workspace(
     private val _liveArtifacts = MutableStateFlow<Map<String, bot.dusk.nativeapp.protocol.ArtifactDraft>>(emptyMap())
     /** Live artifact write progress (`turn.progress.artifact`), keyed by threadId. */
     val liveArtifacts: StateFlow<Map<String, bot.dusk.nativeapp.protocol.ArtifactDraft>> = _liveArtifacts
+    private val _quotedMessages = MutableStateFlow<Map<String, Message>>(emptyMap())
+    /** Older quoted target messages resolved on demand via `/api/threads/:id/messages?around=...&limit=1`, keyed by `threadId\u0000messageId`. */
+    val quotedMessages: StateFlow<Map<String, Message>> = _quotedMessages
+    private val quotedRequested = ConcurrentHashMap.newKeySet<String>()
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
@@ -603,8 +674,9 @@ class Workspace(
         route = connected.route
         poweredOff = false
         val previous = _state.value.bots.associateBy { it.id }
+        val previousRooms = _state.value.rooms.associateBy { it.id }
         val nextBots = connected.snapshot.bots.map { bot -> keepTranscript(bot, previous[bot.id]) }
-        val nextRooms = connected.snapshot.rooms
+        val nextRooms = connected.snapshot.rooms.map { room -> keepRoomTranscript(room, previousRooms[room.id]) }
         resetLiveFromSnapshot(nextBots, nextRooms)
         heard = true
         _state.update {
@@ -638,21 +710,23 @@ class Workspace(
         val next = (if (previous === seen) parsed else Bot.from(frame.bot, previous)) ?: return@update s
         val fixed = when {
             previous != null && previous.threadId != next.threadId && frame.bot["messages"] == null -> next.copy(messages = null, hasMore = false)
-            previous != null && previous.threadId == next.threadId -> next.copy(messages = reuseMessages(previous.messages, next.messages))
+            previous != null && previous.threadId == next.threadId -> keepTranscript(next, previous)
             else -> next
         }
         val updated = s.copy(bots = if (previous == null) s.bots + fixed else s.bots.map { if (it.id == id) fixed else it })
         if (frame.bot["messages"] != null) updated.withQueued() else updated
     }
 
-    private fun keepTranscript(bot: Bot, previous: Bot?): Bot {
+    private fun keepTranscript(bot: Bot, previous: Bot?, heldAtStartIds: Set<String>? = null): Bot {
         if (previous == null || previous.threadId != bot.threadId) return bot
-        val older = previous.messages.orEmpty()
-        val fresh = bot.messages ?: return bot.copy(messages = previous.messages)
-        val firstFresh = fresh.firstOrNull()?.id ?: return bot
-        val kept = older.takeWhile { it.id != firstFresh }.filter { o -> fresh.none { it.id == o.id } && !o.id.startsWith(LOCAL) }
-        val merged = if (fresh.any { f -> older.any { it.id == f.id } }) kept + fresh else fresh
-        return bot.copy(messages = reuseMessages(previous.messages, merged), hasMore = if (kept.isNotEmpty()) previous.hasMore else bot.hasMore)
+        val reconciled = reconcileTranscript(previous.messages, previous.hasMore, bot.messages, bot.hasMore, heldAtStartIds)
+        return bot.copy(messages = reconciled.messages, hasMore = reconciled.hasMore)
+    }
+
+    private fun keepRoomTranscript(room: Room, previous: Room?, heldAtStartIds: Set<String>? = null): Room {
+        if (previous == null || previous.threadId != room.threadId) return room
+        val reconciled = reconcileTranscript(previous.messages, previous.hasMore, room.messages, room.hasMore, heldAtStartIds)
+        return room.copy(messages = reconciled.messages, hasMore = reconciled.hasMore)
     }
 
     private suspend fun listenUntilRestart(client: WorkspaceClient) {
@@ -684,8 +758,9 @@ class Workspace(
                 if (!frame.resumed && _state.value.loaded) {
                     val snapshot = client.snapshot()
                     val previous = _state.value.bots.associateBy { it.id }
+                    val previousRooms = _state.value.rooms.associateBy { it.id }
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
-                    val nextRooms = snapshot.rooms
+                    val nextRooms = snapshot.rooms.map { r -> keepRoomTranscript(r, previousRooms[r.id]) }
                     resetLiveFromSnapshot(nextBots, nextRooms)
                     _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control, working = emptySet()).withQueued() }
                 }
@@ -714,14 +789,23 @@ class Workspace(
                 _state.update { s ->
                     val previous = s.rooms.firstOrNull { it.id == id }
                     val next = (if (previous === seen) parsed else Room.from(frame.room, previous)) ?: return@update s
-                    val updated = s.copy(rooms = if (previous == null) s.rooms + next else s.rooms.map { if (it.id == id) next else it })
+                    val fixed = when {
+                        previous != null && previous.threadId != next.threadId && frame.room["messages"] == null -> next.copy(messages = null, hasMore = false)
+                        previous != null && previous.threadId == next.threadId -> keepRoomTranscript(next, previous)
+                        else -> next
+                    }
+                    val updated = s.copy(rooms = if (previous == null) s.rooms + fixed else s.rooms.map { if (it.id == id) fixed else it })
                     if (frame.room["messages"] != null) updated.withQueued() else updated
                 }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
             is Frame.Sections -> _state.update { it.copy(sections = frame.sections) }
             is Frame.MessageAdded -> {
-                _state.update { s -> s.withMessage(frame.threadId, frame.message) }
+                _state.update { s -> s.withMessage(frame.threadId, frame.message, patch = frame.patch) }
+                if (frame.patch) {
+                    val qKey = "${frame.threadId}\u0000${frame.message.id}"
+                    if (qKey in _quotedMessages.value) _quotedMessages.update { it + (qKey to frame.message) }
+                }
                 if (!frame.patch && frame.message.artifact != null) {
                     _liveArtifacts.update { it - frame.threadId }
                 }
@@ -812,16 +896,11 @@ class Workspace(
         }
     }
 
-    private fun WorkspaceState.withMessage(thread: String, message: Message): WorkspaceState {
-        fun merge(list: List<Message>?): List<Message>? {
-            val current = list ?: return null
-            val at = current.indexOfFirst { it.id == message.id || (message.sendId != null && it.sendId == message.sendId) }
-            return if (at >= 0) current.toMutableList().also { it[at] = message } else current + message
-        }
+    private fun WorkspaceState.withMessage(thread: String, message: Message, patch: Boolean = false): WorkspaceState {
         val failed = message.sendId?.let { failedSends - it } ?: failedSends
         return copy(
-            bots = bots.map { if (it.threadId == thread) it.copy(messages = merge(it.messages)) else it },
-            rooms = rooms.map { if (it.threadId == thread) it.copy(messages = merge(it.messages)) else it },
+            bots = bots.map { if (it.threadId == thread) it.copy(messages = mergeTranscriptMessage(it.messages, message, patch)) else it },
+            rooms = rooms.map { if (it.threadId == thread) it.copy(messages = mergeTranscriptMessage(it.messages, message, patch)) else it },
             failedSends = failed,
         )
     }
@@ -1018,19 +1097,55 @@ class Workspace(
     fun answer(botId: String, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
 
     fun loadThread(botId: String, threadId: String) = act { client ->
+        val heldIds = _state.value.bots.firstOrNull { it.id == botId && it.threadId == threadId }
+            ?.messages?.mapTo(HashSet()) { it.id } ?: emptySet()
         val bot = client.switchTask(botId, threadId) ?: return@act
         bot.messages?.let { msgs ->
             streamGuard.onThreadLoaded(bot.threadId, msgs, isWorking = bot.busy || bot.threadId in _state.value.working)
             _streaming.value = streamGuard.liveSnapshot()
         }
-        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) (if (it.threadId == bot.threadId) bot.copy(messages = reuseMessages(it.messages, bot.messages)) else bot) else it }).withQueued() }
+        _state.update { s -> s.copy(bots = s.bots.map { if (it.id == botId) keepTranscript(bot, it, heldIds) else it }).withQueued() }
     }
 
     fun loadRoom(roomId: String, threadId: String) = act { client ->
+        val heldIds = _state.value.rooms.firstOrNull { it.id == roomId && it.threadId == threadId }
+            ?.messages?.mapTo(HashSet()) { it.id } ?: emptySet()
         val page = client.older(threadId, null)
         streamGuard.onThreadLoaded(threadId, page.messages, isWorking = threadId in _state.value.working)
         _streaming.value = streamGuard.liveSnapshot()
-        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId && it.messages == null) it.copy(messages = page.messages) else it }).withQueued() }
+        _state.update { s ->
+            val updated = s.rooms.map { r ->
+                if (r.id != roomId || r.threadId != threadId) r
+                else {
+                    val reconciled = reconcileTranscript(r.messages, r.hasMore, page.messages, page.hasMore, heldIds)
+                    r.copy(messages = reconciled.messages, hasMore = reconciled.hasMore)
+                }
+            }
+            val exhausted = updated.firstOrNull { it.id == roomId && it.threadId == threadId }?.let { !it.hasMore } == true
+            s.copy(
+                rooms = updated,
+                noOlder = if (exhausted) s.noOlder + threadId else s.noOlder - threadId,
+            ).withQueued()
+        }
+    }
+
+    /** Fetches the target of a reply when it sits before the loaded page, caching misses so scroll stays quiet. */
+    fun requestQuotedMessage(threadId: String, messageId: String) {
+        val linked = client ?: return
+        val key = "$threadId\u0000$messageId"
+        if (key in _quotedMessages.value || !quotedRequested.add(key)) return
+        scope.launch {
+            try {
+                val msg = linked.messageAround(threadId, messageId)
+                if (msg != null) _quotedMessages.update { it + (key to msg) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpError) {
+                if (e.status != 404) quotedRequested.remove(key)
+            } catch (_: Exception) {
+                quotedRequested.remove(key)
+            }
+        }
     }
 
     /** Branches into a fresh conversation with [botId]; answers its thread, or null when the workspace refused. */
@@ -1062,7 +1177,7 @@ class Workspace(
                     fun prepend(current: List<Message>?) = current?.let { c -> page.messages.filter { m -> c.none { it.id == m.id } } + c }
                     st.copy(
                         bots = st.bots.map { if (it.threadId == threadId) it.copy(messages = prepend(it.messages), hasMore = page.hasMore) else it },
-                        rooms = st.rooms.map { if (it.threadId == threadId) it.copy(messages = prepend(it.messages)) else it },
+                        rooms = st.rooms.map { if (it.threadId == threadId) it.copy(messages = prepend(it.messages), hasMore = page.hasMore) else it },
                         noOlder = if (page.hasMore) st.noOlder else st.noOlder + threadId,
                     )
                 }
@@ -1116,10 +1231,17 @@ class Workspace(
         val c = client
         if (c == null || _state.value.link !is Link.Online) { retry(); return false }
         return try {
+            val heldState = _state.value
+            val heldBotIds = heldState.bots.associate { it.id to it.messages?.mapTo(HashSet()) { m -> m.id }.orEmpty() }
+            val heldRoomIds = heldState.rooms.associate { it.id to it.messages?.mapTo(HashSet()) { m -> m.id }.orEmpty() }
             val snapshot = c.snapshot()
-            val previous = _state.value.bots.associateBy { it.id }
-            val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
-            _state.update { it.copy(bots = nextBots, rooms = snapshot.rooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control).withQueued() }
+            _state.update { s ->
+                val previous = s.bots.associateBy { it.id }
+                val previousRooms = s.rooms.associateBy { it.id }
+                val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id], heldBotIds[b.id]) }
+                val nextRooms = snapshot.rooms.map { r -> keepRoomTranscript(r, previousRooms[r.id], heldRoomIds[r.id]) }
+                s.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control).withQueued()
+            }
             true
         } catch (e: Exception) {
             if (e is CancellationException) throw e

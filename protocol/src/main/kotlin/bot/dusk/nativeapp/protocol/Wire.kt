@@ -17,6 +17,7 @@ fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.conten
 fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 
@@ -228,6 +229,7 @@ data class Message(
     /** An app row (kind "app"): bot HTML or an MCP server's UI, drawn in a sandboxed frame; [text] is its fallback. */
     /** A `digest` row's turn summary; the row itself stays hidden and the summary shows under the reply it covers. */
     val digest: TurnDigest? get() = if (kind == "digest") raw.obj("digest")?.let(TurnDigest::from) else null
+    val compaction: CompactionInfo? get() = if (kind == "compaction") raw.obj("compaction")?.let(CompactionInfo::from) else null
     val turnId: String? get() = raw.str("turnId")?.takeIf { it.isNotEmpty() }
     val app: AppPayload? get() = if (kind == "app") raw.obj("app")?.let(AppPayload::from) else null
 
@@ -266,7 +268,7 @@ data class Message(
 
     /** The person's own reactions; a bot's reactor key starts with `bot:` (shared/reactions.ts). */
     val mine: Set<String> get() = reactions.filter { it.by == "user" }.mapTo(HashSet()) { it.emoji }
-    val hidden get() = raw.bool("quietRun") == true || raw.bool("autoSummary") == true || kind == "digest" || raw.obj("routineStart") != null
+    val hidden get() = raw.bool("quietRun") == true || raw.bool("autoSummary") == true || kind == "digest" || raw.obj("routineStart") != null || (kind == "compaction" && compaction?.shown != true)
 
     companion object {
         fun from(o: JsonObject): Message? {
@@ -286,6 +288,25 @@ data class Message(
                 raw = o,
             )
         }
+    }
+}
+
+data class CompactionInfo(
+    val by: String?,
+    val fresh: String?,
+    val awayHours: Double?,
+    val firstKeptId: String?,
+) {
+    val timeBasedFreshStart: Boolean get() = by == "harness" && (awayHours != null || fresh != null)
+    val shown: Boolean get() = by == "person" || timeBasedFreshStart
+
+    companion object {
+        fun from(o: JsonObject) = CompactionInfo(
+            by = o.str("by"),
+            fresh = o.str("fresh")?.takeIf { it.isNotBlank() },
+            awayHours = o.double("awayHours"),
+            firstKeptId = o.str("firstKeptId"),
+        )
     }
 }
 
@@ -404,6 +425,7 @@ data class Room(
     val createdAt: Long,
     val messages: List<Message>?,
     val raw: JsonObject,
+    val hasMore: Boolean = false,
 ) {
     companion object {
         fun from(o: JsonObject, previous: Room? = null): Room? {
@@ -414,6 +436,7 @@ data class Room(
                 o.bool("unread") == true, o.bool("working") == true, o.str("section"), o.long("createdAt") ?: 0,
                 o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) } ?: previous?.messages,
                 o,
+                hasMore = o.bool("hasMore") ?: previous?.hasMore ?: false,
             )
         }
     }

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.WebAsset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import bot.dusk.nativeapp.protocol.MessageRef
 import bot.dusk.nativeapp.protocol.MessageRefs
 import bot.dusk.nativeapp.protocol.RefTextSpan
@@ -497,6 +498,26 @@ fun ToolLine(message: Message) {
         Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.Build, null, Modifier.size(14.dp), tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(8.dp))
         Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun CompactionLine(message: Message) {
+    val label = if (message.compaction?.timeBasedFreshStart == true) {
+        "New conversation started"
+    } else {
+        "Compacted this chat. The whole chat stays here"
+    }
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp).testTag("compaction"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

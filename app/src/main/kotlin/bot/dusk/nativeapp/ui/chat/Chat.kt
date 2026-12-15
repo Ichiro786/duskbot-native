@@ -327,7 +327,13 @@ private fun Conversation(
         else all.filter { !it.isUser && it.kind == "text" && it.turnId in digests }.associate { it.turnId!! to it.id }.entries.associate { (turn, id) -> id to digests.getValue(turn) }
     }
     val reader = rememberReader()
-    val hasMore = if (bot != null) bot.hasMore && threadId !in state.noOlder else threadId !in state.noOlder && !messages.isNullOrEmpty()
+    val roomId = if (bot == null) roomIdOf(state, threadId) else null
+    val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
+    val hasMore = when {
+        bot != null -> bot.hasMore && threadId !in state.noOlder
+        room != null -> room.hasMore && threadId !in state.noOlder
+        else -> false
+    }
     val loadingOlder = threadId in state.olderLoading
     val showLive = hasLiveText || working
     val speakers = remember(state.bots, members) {
@@ -385,10 +391,12 @@ private fun Conversation(
     var held by remember { mutableStateOf<Pair<Message, Rect>?>(null) }
     var selecting by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Message?>(null) }
-    var focus by remember { mutableStateOf(focusMessage?.let { it to 0 }) }
+    var focus by remember(threadId) { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(threadId, focusMessage) {
+        if (focusMessage != null) focus = focusMessage to ((focus?.second ?: 0) + 1)
+    }
     val places = remember(threadId) { HashMap<String, LayoutCoordinates>() }
-    val roomId = if (bot == null) roomIdOf(state, threadId) else null
-    val pinnedId = bot?.pinnedMessageId ?: state.rooms.firstOrNull { it.id == roomId }?.pinnedMessageId
+    val pinnedId = bot?.pinnedMessageId ?: room?.pinnedMessageId
     // LazyColumn reads padding during measurement, so composer resizing needn't recompose the chat.
     var headerHeight by remember { mutableIntStateOf(0) }
     val topPad = if (headerHeight == 0) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
@@ -399,7 +407,6 @@ private fun Conversation(
         }
     }
     val pinned = pinnedId?.let { id -> messages?.firstOrNull { it.id == id } }
-    val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
     var pinsOpen by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var openDoc by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -461,15 +468,24 @@ private fun Conversation(
             .distinctUntilChanged()
             .collect { (last, total) -> if (last != null && total > 0 && last >= total - 4 && canPage) ws.loadOlder(threadId) }
     }
-    LaunchedEffect(focus, entries.size) {
+    LaunchedEffect(focus, entries.size, hasMore, loadingOlder) {
         val target = focus?.first ?: return@LaunchedEffect
         val at = entries.indexOfFirst { entry -> entry.first.id == target || entry is Entry.Steps && entry.steps.any { it.id == target } }
         if (at >= 0) {
             list.scrollToItem(at + if (showLive) 1 else 0)
             highlighted = target
+            focus = null
+        } else if (hasMore && !loadingOlder && entries.isNotEmpty()) {
+            ws.loadOlder(threadId)
+        } else if (!hasMore && entries.isNotEmpty()) {
+            focus = null
+        }
+    }
+    LaunchedEffect(highlighted) {
+        if (highlighted != null) {
             delay(2_500)
             highlighted = null
-        } else if (hasMore && !loadingOlder && entries.isNotEmpty()) ws.loadOlder(threadId)
+        }
     }
     val newest = messages?.lastOrNull()?.id
     LaunchedEffect(newest, showLive) {
@@ -481,6 +497,16 @@ private fun Conversation(
     val scrolledUnder by remember { derivedStateOf { list.canScrollForward } }
     val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
     val messageById = remember(messages) { messages?.associateBy { it.id }.orEmpty() }
+    val quotedCache by ws.quotedMessages.collectAsStateWithLifecycle()
+    val effectiveById = remember(messageById, quotedCache, threadId) {
+        val prefix = "$threadId\u0000"
+        buildMap {
+            for ((k, v) in quotedCache) {
+                if (k.startsWith(prefix)) put(k.removePrefix(prefix), v)
+            }
+            putAll(messageById)
+        }
+    }
 
     val openRef: (MessageRef) -> Unit = { ref ->
         when (ref.kind) {
@@ -540,7 +566,7 @@ private fun Conversation(
                     ?: bot?.let { b -> state.control[b.id]?.takeIf { it.needsYou || it.held }?.let { b.id to it } }
                 val helpAnchor = helpEntry?.second?.help?.messageId?.takeIf { id -> messages?.any { it.id == id } == true } ?: latestReply?.id
                 // contentType lets the list reuse a bubble's layout for the next bubble of its kind while scrolling.
-                items(entries, key = { it.key }, contentType = { e -> when { e is Entry.Steps -> 0; e.first.card != null -> 1; e.first.isUser -> 2; else -> 3 } }) { entry ->
+                items(entries, key = { it.key }, contentType = { e -> when { e is Entry.Steps -> 0; e.first.kind == "compaction" -> 4; e.first.card != null -> 1; e.first.isUser -> 2; else -> 3 } }) { entry ->
                     val message = entry.first
                     val isNew = remember(entry.key) { message.id in arrived && played.add(entry.key) }
                     val takesOver = remember(entry.key) { if (isNew && !message.isUser && entry is Entry.One) handoff[0].also { handoff[0] = 0 } else 0 }
@@ -556,7 +582,12 @@ private fun Conversation(
                             HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                         }
                     }
-                    val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap, messageById) }
+                    val replyId = message.replyToId
+                    val targetMsg = replyId?.let { effectiveById[it] }
+                    if (replyId != null && targetMsg == null && online) {
+                        LaunchedEffect(threadId, replyId, online) { ws.requestQuotedMessage(threadId, replyId) }
+                    }
+                    val quoted = remember(message.id, replyId, targetMsg, bot?.name, memberNameMap) { quotedReply(message, messages, bot?.name, memberNameMap, effectiveById) }
                     when {
                         entry is Entry.Steps -> {
                             val activeArtifactStep = working && liveArtifact != null && entry === entries.firstOrNull() &&
@@ -568,6 +599,7 @@ private fun Conversation(
                                 StepsChip(entry.steps, running = working && entry === entries.firstOrNull())
                             }
                         }
+                        message.kind == "compaction" -> CompactionLine(message)
                         message.card != null -> CardView(message, ws, bot?.id, threadId)
                         message.signIn != null -> SignInCardView(
                             message = message,

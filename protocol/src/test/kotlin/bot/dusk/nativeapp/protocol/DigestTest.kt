@@ -1,6 +1,9 @@
 package bot.dusk.nativeapp.protocol
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -27,6 +30,51 @@ class DigestTest {
         assertEquals("450ms", TurnDigest.duration(450))
         assertEquals("42s", TurnDigest.duration(42_000))
         assertEquals("1h 2m", TurnDigest.duration(3_720_000))
+    }
+
+    @Test fun compactionVisibilityMatchesUpstream() {
+        val silent = Message.from(json("""{"id":"c1","role":"bot","kind":"compaction","at":1,"text":"","compaction":{"by":"harness","firstKeptId":"m1"}}"""))!!
+        val blankFresh = Message.from(json("""{"id":"c1b","role":"bot","kind":"compaction","at":1,"text":"","compaction":{"by":"harness","fresh":"","firstKeptId":"m1"}}"""))!!
+        val person = Message.from(json("""{"id":"c2","role":"bot","kind":"compaction","at":2,"text":"","compaction":{"by":"person"}}"""))!!
+        val away = Message.from(json("""{"id":"c3","role":"bot","kind":"compaction","at":3,"text":"","compaction":{"by":"harness","awayHours":7.5}}"""))!!
+        val fresh = Message.from(json("""{"id":"c4","role":"bot","kind":"compaction","at":4,"text":"","compaction":{"by":"harness","fresh":"idle","firstKeptId":"m2"}}"""))!!
+
+        assertTrue(silent.hidden)
+        assertTrue(blankFresh.hidden)
+        assertNull(blankFresh.compaction?.fresh)
+        kotlin.test.assertFalse(person.hidden)
+        kotlin.test.assertFalse(away.hidden)
+        kotlin.test.assertFalse(fresh.hidden)
+        assertTrue(away.compaction!!.timeBasedFreshStart)
+        assertEquals("m2", fresh.compaction?.firstKeptId)
+    }
+
+    @Test fun messageAroundRequestsAroundQueryAndMatchesExactId() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("").toString().removeSuffix("/")
+            val client = WorkspaceClient(DirectTransport(base, "test-token", "test"))
+            server.enqueue(MockResponse().setBody("""{"messages":[{"id":"m1","role":"user","kind":"text","at":1,"text":"older target"}]}"""))
+            val found = client.messageAround("t/1", "m1")
+            val req = server.takeRequest()
+            assertEquals("/api/threads/t%2F1/messages?around=m1&limit=1", req.path)
+            assertEquals("older target", found?.text)
+
+            server.enqueue(MockResponse().setBody("""{"messages":[{"id":"m2","role":"user","kind":"text","at":2,"text":"neighbor"}]}"""))
+            assertNull(client.messageAround("t/1", "m1"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun roomHasMorePreservedWhenPartialFrameOmitsIt() {
+        val initial = Room.from(json("""{"id":"r1","name":"Crew","threadId":"t1","memberIds":[],"hasMore":true,"messages":[]}"""))!!
+        assertTrue(initial.hasMore)
+        val patched = Room.from(json("""{"id":"r1","name":"Crew Renamed","threadId":"t1","memberIds":[]}"""), initial)!!
+        assertTrue(patched.hasMore)
+        val exhausted = Room.from(json("""{"id":"r1","name":"Crew Renamed","threadId":"t1","memberIds":[],"hasMore":false}"""), initial)!!
+        kotlin.test.assertFalse(exhausted.hasMore)
     }
 
     private fun assertTrue(v: Boolean) = kotlin.test.assertTrue(v)
