@@ -17,6 +17,7 @@ fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.conten
 fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
 
@@ -196,6 +197,8 @@ data class FailedReplyInfo(
     val pickModel: Boolean,
     val resetsAt: Long?,
     val retryAt: Long?,
+    val reason: String? = null,
+    val verifyUrl: String? = null,
 )
 
 /** A transcript row (shared/wire.ts WireMessage). Card, tool and widget data stay as JSON: each kind reads its own. */
@@ -216,13 +219,17 @@ data class Message(
     val isUser get() = role == "user"
     val replyToId: String? get() = raw.str("replyToId")?.takeIf { it.isNotEmpty() }
     val mentions: List<String> get() = raw.arr("mentions")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+    val refs: List<MessageRef> get() = raw.arr("refs")?.mapNotNull { (it as? JsonObject)?.let(MessageRef::from) }.orEmpty()
     val secret: SecretCard? get() = raw.obj("secret")?.let(SecretCard::from)
     val signIn: SignInCard? get() = raw.obj("signIn")?.let(SignInCard::from)
     val connector: ConnectorCard? get() = raw.obj("connector")?.let(ConnectorCard::from)
     val widget: WidgetCard? get() = raw.obj("widget")?.let(WidgetCard::from)
+    val artifact: ChatArtifactCard? get() = raw.obj("artifact")?.let(ChatArtifactCard::from)
+    val document: ChatDocumentCard? get() = raw.obj("document")?.let(ChatDocumentCard::from)
     /** An app row (kind "app"): bot HTML or an MCP server's UI, drawn in a sandboxed frame; [text] is its fallback. */
     /** A `digest` row's turn summary; the row itself stays hidden and the summary shows under the reply it covers. */
     val digest: TurnDigest? get() = if (kind == "digest") raw.obj("digest")?.let(TurnDigest::from) else null
+    val compaction: CompactionInfo? get() = if (kind == "compaction") raw.obj("compaction")?.let(CompactionInfo::from) else null
     val turnId: String? get() = raw.str("turnId")?.takeIf { it.isNotEmpty() }
     val app: AppPayload? get() = if (kind == "app") raw.obj("app")?.let(AppPayload::from) else null
 
@@ -231,10 +238,13 @@ data class Message(
         val isTerminalError = kind == "error" || (t != null && t.bool("ok") == false && t.bool("terminal") == true)
         if (!isTerminalError) return null
         val hold = t?.obj("limitHold")
+        val reason = t?.str("reason")
+        val verifyUrl = t?.str("verifyUrl")
         val summary = t?.str("summary")?.takeIf { it.isNotBlank() }
         val detail = text.takeIf { it.isNotBlank() } ?: summary ?: "The reply couldn't finish."
         val title = when {
             hold != null -> "Usage limit reached"
+            reason == "account_check" -> "Account verification needed"
             t?.bool("signIn") == true -> "Sign in required"
             t?.bool("pickModel") == true -> "Model unavailable"
             else -> summary?.takeIf { it != detail } ?: "Reply failed"
@@ -247,16 +257,18 @@ data class Message(
             pickModel = t?.bool("pickModel") == true,
             resetsAt = hold?.long("resetsAt"),
             retryAt = hold?.long("retryAt"),
+            reason = reason,
+            verifyUrl = verifyUrl,
         )
     }
 
-    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || app != null || failedReply != null
+    val isRichCard: Boolean get() = card != null || secret != null || signIn != null || connector != null || widget != null || app != null || artifact != null || document != null || failedReply != null
 
     val reactions: List<Reaction> get() = raw.arr("reactions")?.mapNotNull { (it as? JsonObject)?.let(Reaction::from) }.orEmpty()
 
     /** The person's own reactions; a bot's reactor key starts with `bot:` (shared/reactions.ts). */
     val mine: Set<String> get() = reactions.filter { it.by == "user" }.mapTo(HashSet()) { it.emoji }
-    val hidden get() = raw.bool("quietRun") == true || raw.bool("autoSummary") == true || kind == "digest" || raw.obj("routineStart") != null
+    val hidden get() = raw.bool("quietRun") == true || raw.bool("autoSummary") == true || kind == "digest" || raw.obj("routineStart") != null || (kind == "compaction" && compaction?.shown != true)
 
     companion object {
         fun from(o: JsonObject): Message? {
@@ -276,6 +288,25 @@ data class Message(
                 raw = o,
             )
         }
+    }
+}
+
+data class CompactionInfo(
+    val by: String?,
+    val fresh: String?,
+    val awayHours: Double?,
+    val firstKeptId: String?,
+) {
+    val timeBasedFreshStart: Boolean get() = by == "harness" && (awayHours != null || fresh != null)
+    val shown: Boolean get() = by == "person" || timeBasedFreshStart
+
+    companion object {
+        fun from(o: JsonObject) = CompactionInfo(
+            by = o.str("by"),
+            fresh = o.str("fresh")?.takeIf { it.isNotBlank() },
+            awayHours = o.double("awayHours"),
+            firstKeptId = o.str("firstKeptId"),
+        )
     }
 }
 
@@ -313,7 +344,7 @@ data class Task(
             return Task(
                 threadId, o.str("title").orEmpty(), created, o.long("updatedAt") ?: o.long("lastThreadOrderAt") ?: created,
                 o.bool("unread") == true, o.bool("busy") == true, o.str("activity"), o.bool("pinned") == true,
-                o.long("archivedAt") != null, o.str("routineRunId") != null || o.bool("botApi") == true,
+                o.long("archivedAt") != null, o.str("routineRunId") != null || o.bool("botApi") == true || o.bool("background") == true,
             )
         }
     }
@@ -394,6 +425,7 @@ data class Room(
     val createdAt: Long,
     val messages: List<Message>?,
     val raw: JsonObject,
+    val hasMore: Boolean = false,
 ) {
     companion object {
         fun from(o: JsonObject, previous: Room? = null): Room? {
@@ -404,6 +436,7 @@ data class Room(
                 o.bool("unread") == true, o.bool("working") == true, o.str("section"), o.long("createdAt") ?: 0,
                 o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) } ?: previous?.messages,
                 o,
+                hasMore = o.bool("hasMore") ?: previous?.hasMore ?: false,
             )
         }
     }
@@ -568,12 +601,19 @@ sealed interface Frame {
         val messageId: String? get() = event.str("messageId")?.takeIf { it.isNotEmpty() }
         val instanceId: String? get() = event.str("instanceId")?.takeIf { it.isNotEmpty() }
         val model: String? get() = event.str("model")?.takeIf { it.isNotEmpty() }
+        val activity: String? get() = event.str("activity")?.takeIf { it.isNotEmpty() }
+        val toolName: String? get() = event.str("tool")?.takeIf { it.isNotEmpty() }
+        val itemId: String? get() = event.str("itemId")?.takeIf { it.isNotEmpty() }
+        val file: String? get() = event.str("file")?.takeIf { it.isNotEmpty() }
+        val label: String? get() = event.str("label")?.takeIf { it.isNotEmpty() }
+        val artifactDraft: ArtifactDraft? get() = event.obj("artifact")?.let(ArtifactDraft::from)
         fun variants(): List<ModelVariant> {
             val arr = event.obj("variants")?.arr("options") ?: event.arr("options") ?: return emptyList()
             return arr.mapNotNull { (it as? JsonObject)?.let(ModelVariant::from) }
         }
     }
     data class Notify(val notification: JsonObject) : Frame
+    data class NotificationsRead(val threadId: String, val ids: List<String>) : Frame
     data class Sections(val sections: List<String>) : Frame
     /** The home is going to sleep; [byOwner] when its owner paused it. */
     data class PowerOff(val byOwner: Boolean) : Frame
@@ -598,6 +638,9 @@ sealed interface Frame {
             }
             "runtime" -> o.obj("event")?.let { e -> Runtime(e.str("threadId").orEmpty(), e.str("type").orEmpty(), e.str("streamKind"), e.str("delta"), e) }
             "notify" -> o.obj("notification")?.let(::Notify)
+            "notifications.read" -> o.str("threadId")?.let { tid ->
+                NotificationsRead(tid, o.arr("ids")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
+            }
             "power" -> if (o.str("state") == "sleeping") PowerOff(o.str("by") == "owner") else Other(kind, o)
             "bot.queued" -> Queued(QueuedItem.parse(o.obj("queues")))
             "computer-control" -> o.str("botId")?.let { ComputerControl(it, ComputerControlState.from(o)) } ?: Other(kind, o)

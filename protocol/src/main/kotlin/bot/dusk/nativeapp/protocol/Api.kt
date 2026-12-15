@@ -246,12 +246,13 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
 
     private fun owner(botId: String?, roomId: String?) = if (roomId != null) "/api/groups/$roomId" else "/api/bots/$botId"
 
-    suspend fun send(botId: String?, roomId: String?, threadId: String, text: String, replyToId: String? = null, mentions: List<String> = emptyList(), sendId: String = UUID.randomUUID().toString(), followUp: String? = null): JsonObject =
+    suspend fun send(botId: String?, roomId: String?, threadId: String, text: String, replyToId: String? = null, mentions: List<String> = emptyList(), refs: List<MessageRef> = emptyList(), sendId: String = UUID.randomUUID().toString(), followUp: String? = null): JsonObject =
         obj("POST", owner(botId, roomId) + "/messages", buildJsonObject {
             put("text", text); put("threadId", threadId); put("sendId", sendId)
             if (followUp != null && botId != null) put("followUp", followUp)
             if (replyToId != null) put("replyToId", replyToId)
             if (mentions.isNotEmpty()) put("mentions", buildJsonArray { mentions.forEach { add(JsonPrimitive(it)) } })
+            if (refs.isNotEmpty()) put("refs", buildJsonArray { refs.take(MESSAGE_REFS_MAX).forEach { add(it.toInputJson()) } })
         })
 
     suspend fun interrupt(botId: String?, roomId: String?, threadId: String) {
@@ -359,8 +360,26 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
 
     suspend fun skillText(botId: String, name: String): String = obj("GET", "/api/bots/$botId/skills/${enc(name)}").str("text").orEmpty()
 
+    /** Workspace capabilities and hosting flags (`GET /api/config`). */
+    suspend fun config(): WorkspaceConfig = WorkspaceConfig.from(obj("GET", "/api/config"))
+
     /** Whether this workspace is a Cloud home, where a bot's computer is its own screen (src/mobile/PhoneBrowserTakeover.tsx). */
-    suspend fun cloudHome(): Boolean = obj("GET", "/api/config").bool("cloudHome") == true
+    suspend fun cloudHome(): Boolean = config().cloudHome
+
+    /** Files in the bot's working folders matching [query] for the `@` reference picker (`GET /api/threads/:id/reference-files`). */
+    suspend fun referenceFiles(threadId: String, query: String = ""): List<ReferenceFile> =
+        obj("GET", "/api/threads/${enc(threadId)}/reference-files?q=${enc(query.trim().take(80))}")
+            .arr("files")
+            ?.mapNotNull { (it as? JsonObject)?.let(ReferenceFile::from) }
+            .orEmpty()
+
+    /** Full document content (`GET /api/bots/:botId/documents/:id`). */
+    suspend fun document(botId: String, id: String): DocumentWithContent? =
+        DocumentWithContent.from(obj("GET", "/api/bots/${enc(botId)}/documents/${enc(id)}"))
+
+    /** Owner/admin read-only artifact library (`GET /api/artifacts`). */
+    suspend fun artifacts(fresh: Boolean = false): ArtifactsListAnswer =
+        ArtifactsListAnswer.from(obj("GET", if (fresh) "/api/artifacts?fresh=1" else "/api/artifacts"))
 
     /** `GET /api/bots/:id/browser/live`: the bot's browser as server-sent events until the stream ends or the caller cancels. */
     fun browserLive(botId: String, width: Int, height: Int, resume: String?, threadId: String?): Flow<LiveEvent> = flow {
@@ -555,6 +574,13 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
     suspend fun older(threadId: String, before: String?, limit: Int = 40): OlderPage {
         val o = obj("GET", "/api/threads/${enc(threadId)}/messages?limit=$limit" + (before?.let { "&before=${enc(it)}" } ?: ""))
         return withContext(Dispatchers.Default) { OlderPage(o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }.orEmpty(), o.bool("hasMore") == true) }
+    }
+
+    suspend fun messageAround(threadId: String, messageId: String): Message? {
+        val o = obj("GET", "/api/threads/${enc(threadId)}/messages?around=${enc(messageId)}&limit=1")
+        return withContext(Dispatchers.Default) {
+            o.arr("messages")?.mapNotNull { (it as? JsonObject)?.let(Message::from) }?.firstOrNull { it.id == messageId }
+        }
     }
 
     /**

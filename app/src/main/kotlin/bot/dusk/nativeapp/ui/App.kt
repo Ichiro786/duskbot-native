@@ -81,7 +81,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import bot.dusk.nativeapp.AppModel
 import bot.dusk.nativeapp.data.Appearance
+import bot.dusk.nativeapp.ui.chat.ArtifactWebScreen
 import bot.dusk.nativeapp.ui.chat.ChatScreen
+import bot.dusk.nativeapp.ui.settings.ArtifactsScreen
 import bot.dusk.nativeapp.ui.home.HomeScreen
 import bot.dusk.nativeapp.PairState
 import bot.dusk.nativeapp.ui.pair.PairReview
@@ -153,10 +155,14 @@ object Routes {
     const val DESKTOP_VIEWER = "desktop?bot={bot}"
     const val BROWSER = "browser/{botId}?thread={thread}&url={url}"
     const val AGENT = "agent/{botId}/{page}"
+    const val ARTIFACTS = "settings/artifacts"
+    const val ARTIFACT = "artifact?url={url}&title={title}"
 
     private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     fun templates(url: String) = "$TEMPLATES?url=${encode(url)}"
+    fun artifact(url: String, title: String? = null) =
+        "artifact?url=${encode(url)}" + (title?.takeIf { it.isNotBlank() }?.let { "&title=${encode(it)}" } ?: "")
     fun chat(botId: String, thread: String? = null, message: String? = null) =
         "chat/${encode(botId)}" + listOfNotNull(thread?.let { "thread=${encode(it)}" }, message?.let { "message=${encode(it)}" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
     fun room(roomId: String, message: String? = null) = "room/${encode(roomId)}" + (message?.let { "?message=${encode(it)}" } ?: "")
@@ -608,6 +614,13 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
                 openCall = { thread -> nav.navigate(Routes.liveCall(botId, thread)) },
                 openProviders = { nav.navigate(Routes.PROVIDERS) },
                 openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
+                openArtifact = { url, title -> nav.navigate(Routes.artifact(url, title)) },
+                openThread = { bId, rId, tId ->
+                    when {
+                        bId != null -> nav.navigate(Routes.chat(bId, tId))
+                        rId != null -> nav.navigate(Routes.room(rId))
+                    }
+                },
             )
             }
         }
@@ -620,6 +633,13 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
                     openMcp = { nav.navigate(Routes.MCP_SERVERS) },
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
                     openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
+                    openArtifact = { url, title -> nav.navigate(Routes.artifact(url, title)) },
+                    openThread = { bId, rId, tId ->
+                        when {
+                            bId != null -> nav.navigate(Routes.chat(bId, tId))
+                            rId != null -> nav.navigate(Routes.room(rId))
+                        }
+                    },
                 )
             }
         }
@@ -754,6 +774,27 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
         screen(Routes.AGENT) { nav, entry ->
             val botId = entry.arguments?.getString("botId") ?: return@screen
             AgentPage(model, botId, entry.arguments?.getString("page").orEmpty(), onBack = { nav.popBackStack() })
+        }
+        screen(Routes.ARTIFACTS) { nav, _ ->
+            ArtifactsScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                openArtifact = { url, title -> nav.navigate(Routes.artifact(url, title)) },
+                openAccount = { nav.navigate(Routes.ACCOUNT) },
+            )
+        }
+        screen(
+            Routes.ARTIFACT,
+            arguments = listOf(
+                navArgument("url") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("title") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { nav, entry ->
+            ArtifactWebScreen(
+                url = entry.arguments?.getString("url"),
+                title = entry.arguments?.getString("title"),
+                onBack = { nav.popBackStack() },
+            )
         }
     }
     }

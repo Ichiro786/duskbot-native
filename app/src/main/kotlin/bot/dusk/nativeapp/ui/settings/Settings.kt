@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Info
@@ -178,6 +179,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             add(Entry("Bots & AI", "Providers", "API keys, accounts and models", Icons.Rounded.Hub, Routes.PROVIDERS))
             add(Entry("Bots & AI", "Bot templates", "Create bots or import a team backup", Icons.Rounded.Groups, Routes.TEMPLATES))
             add(Entry("Bots & AI", "Routines", "Schedules and run history", Icons.Rounded.Schedule, Routes.routines()))
+            add(Entry("Bots & AI", "Artifacts", "Documents and apps made by bots", Icons.Rounded.AutoAwesome, Routes.ARTIFACTS, "library docs apps pages", tag = "settings.artifacts"))
         }
         add(Entry("Bots & AI", "Voice calls", voiceCall?.let { "Gemini Live · ${it.model}" } ?: "Add a Gemini API key", Icons.Rounded.Call, Routes.VOICE_CALLS, tag = "settings.voiceCalls"))
         if (workspace != null) {

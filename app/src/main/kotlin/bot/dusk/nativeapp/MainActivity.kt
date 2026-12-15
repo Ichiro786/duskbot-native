@@ -23,6 +23,7 @@ import bot.dusk.nativeapp.ui.avatar.Avatars
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Null rejects the entire batch. An empty list is a text share. */
@@ -88,27 +89,37 @@ class MainActivity : ComponentActivity() {
 internal fun AppModel.watchNotices(context: android.app.Application) {
     val process = ProcessLifecycleOwner.get()
     viewModelScope.launch {
-        workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
-            if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
-            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
-            val env = workspace.value?.saved?.place?.environmentId ?: return@collect
-            val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId, env))
-            val open = PendingIntent.getActivity(
-                context, notice.hashCode(),
-                Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val avatar = if (notice.botBody != null || notice.botColor != null) {
-                runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
-            } else null
-            val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
-            if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
-            val built = bot.dusk.nativeapp.data.Push.messaging(context, layout, avatar)
-                .apply { extras.putString(bot.dusk.nativeapp.data.Push.LINE_ID, notice.lineId) }
-                .setGroup(env + ":" + NotificationRoute.stackKey(notice.botId, notice.roomId))
-                .setContentIntent(open)
-                .build()
-            bot.dusk.nativeapp.data.Push.notify(context, notice.threadId?.let { "$env:$it" }, notice.hashCode(), built)
+        launch {
+            workspace.flatMapLatest { it?.notices ?: emptyFlow() }.collect { notice ->
+                if (process.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@collect
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return@collect
+                val env = workspace.value?.saved?.place?.environmentId ?: return@collect
+                val target = Uri.parse(NotificationRoute.buildOpenUri(notice.botId, notice.roomId, notice.threadId, env))
+                val open = PendingIntent.getActivity(
+                    context, notice.hashCode(),
+                    Intent(Intent.ACTION_VIEW, target, context, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val avatar = if (notice.botBody != null || notice.botColor != null) {
+                    runCatching { Avatars.renderBitmap(notice.botBody, notice.botColor) }.getOrNull()
+                } else null
+                val layout = bot.dusk.nativeapp.protocol.NoticeText.layout(notice.kind, notice.botName, notice.roomName, notice.title, notice.body)
+                if (!bot.dusk.nativeapp.data.NoticeRules.allows(notice.botId, notice.kind, layout.mentionsYou)) return@collect
+                val built = bot.dusk.nativeapp.data.Push.messaging(context, layout, avatar)
+                    .apply { extras.putString(bot.dusk.nativeapp.data.Push.LINE_ID, notice.lineId) }
+                    .setGroup(env + ":" + NotificationRoute.stackKey(notice.botId, notice.roomId))
+                    .setContentIntent(open)
+                    .build()
+                bot.dusk.nativeapp.data.Push.notify(context, notice.threadId?.let { "$env:$it" }, notice.hashCode(), built)
+            }
+        }
+        launch {
+            workspace.flatMapLatest { ws ->
+                val env = ws?.saved?.place?.environmentId
+                ws?.notificationsRead?.map { (threadId, ids) -> env to (threadId to ids) } ?: emptyFlow()
+            }.collect { (env, payload) ->
+                bot.dusk.nativeapp.data.Push.cancelRead(context, env, payload.first, payload.second)
+            }
         }
     }
 }

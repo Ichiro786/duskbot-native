@@ -138,6 +138,8 @@ fun preview(message: Message): String {
         message.secret != null -> "Requested ${message.secret!!.label.ifBlank { "a credential" }}"
         message.signIn != null -> "Sign in to ${message.signIn!!.site.ifBlank { "a site" }}"
         message.connector != null -> "Connect ${message.connector!!.label}"
+        message.artifact != null -> "${if (message.artifact!!.isUpdated) "Updated" else "Created"} ${message.artifact!!.title}"
+        message.document != null -> "${if (message.document!!.isUpdated) "Updated" else "Created"} ${message.document!!.title}"
         message.app != null -> text.ifEmpty { message.app!!.title }
         message.failedReply != null -> message.failedReply!!.title
         message.kind == "activity" -> message.tool?.str("spoken") ?: message.tool?.str("summary") ?: "Used a tool"
@@ -179,10 +181,26 @@ private const val SESSION_GAP = 3_600_000L
 private fun sameDay(a: Long, b: Long, zone: java.time.ZoneId): Boolean =
     java.time.Instant.ofEpochMilli(a).atZone(zone).toLocalDate() == java.time.Instant.ofEpochMilli(b).atZone(zone).toLocalDate()
 
+/** Moves each time/idle fresh-start compaction marker right before its [firstKeptId] message. */
+fun freshStartsFirst(messages: List<Message>): List<Message> {
+    if (messages.none { it.compaction?.fresh != null && !it.compaction?.firstKeptId.isNullOrEmpty() }) return messages
+    val out = messages.toMutableList()
+    for (record in messages) {
+        val firstKeptId = record.compaction?.takeIf { it.fresh != null }?.firstKeptId ?: continue
+        val from = out.indexOf(record)
+        val to = out.indexOfFirst { it.id == firstKeptId }
+        if (to >= 0 && from > to) {
+            out.removeAt(from)
+            out.add(to, record)
+        }
+    }
+    return out
+}
+
 /** Oldest first: consecutive tool steps fold into one entry, and each session gets its date label once. */
 fun timeline(messages: List<Message>, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<Entry> {
     val groups = mutableListOf<MutableList<Message>>()
-    for (message in messages) {
+    for (message in freshStartsFirst(messages)) {
         if (message.hidden) continue
         val step = message.kind == "activity" && !message.isRichCard
         val last = groups.lastOrNull()
@@ -202,7 +220,7 @@ fun timeline(messages: List<Message>, zone: java.time.ZoneId = java.time.ZoneId.
 /** The newest bot reply that nothing from the person has followed, given entries newest first. */
 fun latestReply(newestFirst: List<Entry>): Message? {
     for (entry in newestFirst) {
-        if (entry is Entry.Steps) continue
+        if (entry is Entry.Steps || entry.first.kind == "compaction") continue
         val message = entry.first
         return message.takeIf { !it.isUser && !it.isRichCard && messageMedia(it).text.isNotBlank() }
     }

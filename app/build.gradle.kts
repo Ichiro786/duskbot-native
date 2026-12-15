@@ -15,8 +15,8 @@ android {
         targetSdk = 36
         // Workflow numbers restart in the standalone repository. Stay above prior debug APKs.
         versionCode = providers.gradleProperty("duskVersionCode").orNull?.toInt()
-            ?: (10000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
-        versionName = "1.0.0"
+            ?: (10100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0))
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Push (FCM) is opt-in: a build given its Firebase app's public identifiers registers for pushes; one without
         // them has no push and keeps the in-app notices. Gradle properties first, then the environment.

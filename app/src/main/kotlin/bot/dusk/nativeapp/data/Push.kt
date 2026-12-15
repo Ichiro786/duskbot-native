@@ -217,6 +217,23 @@ object Push {
         val manager = NotificationManagerCompat.from(context)
         runCatching { if (threadId != null) manager.notify(threadId, ID, notification) else manager.notify(fallbackId, notification) }
     }
+
+    /** Cancels posted notifications for [threadId] when a `notifications.read` frame says it was read elsewhere. */
+    fun cancelRead(context: Context, environmentId: String?, threadId: String, ids: List<String>) {
+        val prefix = environmentId?.let { "$it:" }.orEmpty()
+        val tag = prefix + threadId
+        synchronized(this) {
+            runCatching {
+                val manager = context.getSystemService(android.app.NotificationManager::class.java) ?: return@runCatching
+                val active = manager.activeNotifications.filter { it.id == ID && it.tag == tag }
+                if (active.isEmpty()) return@runCatching
+                val idSet = ids.toSet()
+                if (idSet.isEmpty() || active.any { it.notification.extras.getString(LINE_ID) in idSet }) {
+                    manager.cancel(tag, ID)
+                }
+            }
+        }
+    }
 }
 
 /** Receives the workspace's data-only pushes; only drawn while the app isn't on screen. */
