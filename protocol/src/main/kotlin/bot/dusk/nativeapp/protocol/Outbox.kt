@@ -15,6 +15,8 @@ data class Outgoing(
     val sendId: String,
     val at: Long,
     val mentions: List<String> = emptyList(),
+    /** `@` references carried with the message (`shared/references.ts`). */
+    val refs: List<MessageRef> = emptyList(),
     /** How a message sent while the bot works meets the running turn: steer, queue or restart (shared/follow-up.ts). */
     val followUp: String? = null,
     val failed: Boolean = false,

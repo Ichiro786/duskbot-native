@@ -79,6 +79,7 @@ import bot.dusk.nativeapp.protocol.arr
 import bot.dusk.nativeapp.protocol.bool
 import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.protocol.safeVerifyUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -419,7 +420,7 @@ fun ConnectorCardView(
     }
 }
 
-/** FailedReplyCard: displays structured error cause, optional errorRef, and retry / model-picker actions. */
+/** FailedReplyCard: displays structured error cause, optional errorRef, and retry / model-picker / verify actions. */
 @Composable
 fun FailedReplyCardView(
     info: FailedReplyInfo,
@@ -427,6 +428,7 @@ fun FailedReplyCardView(
     onPickModel: (() -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     CardShell(
         icon = Icons.Rounded.ErrorOutline,
         iconBg = scheme.errorContainer,
@@ -436,7 +438,18 @@ fun FailedReplyCardView(
         tag = "card.failed",
     ) {
         Text(info.detail, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (info.reason == "account_check") {
+                val verifyUrl = safeVerifyUrl(info.verifyUrl)
+                Button(
+                    onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(verifyUrl))) } },
+                    modifier = Modifier.testTag("card.failed.verify"),
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Verify")
+                }
+            }
             if (onRetry != null) {
                 FilledTonalButton(onClick = onRetry, modifier = Modifier.testTag("card.failed.retry")) {
                     Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))

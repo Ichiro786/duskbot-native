@@ -52,6 +52,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.WebAsset
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import bot.dusk.nativeapp.protocol.MessageRef
+import bot.dusk.nativeapp.protocol.MessageRefs
+import bot.dusk.nativeapp.protocol.RefTextSpan
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
@@ -240,7 +251,15 @@ fun inline(text: String, base: Color): AnnotatedString {
 }
 
 @Composable
-fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, cursor: Boolean = false, streaming: Boolean = cursor) {
+fun MarkdownText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    cursor: Boolean = false,
+    streaming: Boolean = cursor,
+    refs: List<MessageRef> = emptyList(),
+    onOpenRef: ((MessageRef) -> Unit)? = null,
+) {
     // While a reply streams, only its settled head is promoted to generative components; the open tail stays plain
     // markdown, so a component whose payload is still partial never flickers between shapes.
     val gens = if (!streaming) {
@@ -253,12 +272,15 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, curs
     val endsInText = (gens.lastOrNull() as? Gen.Plain)?.block is Block.Paragraph
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((index, gen) in gens.withIndex()) key(index, gen::class) { GenView(gen, color) { block -> when (block) {
-            is Block.Paragraph -> if (cursor && index == gens.lastIndex) {
-                Text(
-                    buildAnnotatedString { append(inline(block.text, color)); append(" "); appendInlineContent(CURSOR, "●") },
-                    style = type.bodyLarge, color = color, inlineContent = mapOf(CURSOR to cursorContent(color)),
-                )
-            } else Text(inline(block.text, color), style = type.bodyLarge, color = color)
+            is Block.Paragraph -> RefAwareParagraph(
+                text = block.text,
+                color = color,
+                style = type.bodyLarge,
+                refs = refs,
+                mine = false,
+                cursor = cursor && index == gens.lastIndex,
+                onOpenRef = onOpenRef,
+            )
             is Block.Heading -> Text(inline(block.text, color), color = color, style = when (block.level) { 1 -> type.headlineSmall; 2 -> type.titleLarge; else -> type.titleMedium })
             is Block.Quote -> Row(Modifier.padding(vertical = 2.dp)) {
                 Box(Modifier.width(3.dp).height(20.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)))
@@ -273,7 +295,15 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, curs
                     else -> "•"
                 }
                 Text(bullet, style = type.bodyLarge, color = color.copy(alpha = 0.7f), modifier = Modifier.widthIn(min = 22.dp))
-                Text(inline(block.text, color), style = type.bodyLarge, color = color)
+                RefAwareParagraph(
+                    text = block.text,
+                    color = color,
+                    style = type.bodyLarge,
+                    refs = refs,
+                    mine = false,
+                    cursor = false,
+                    onOpenRef = onOpenRef,
+                )
             }
             is Block.Code -> CodeBlock(block.language, block.code)
             is Block.Table -> TableBlock(block, color)
@@ -281,6 +311,112 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, curs
         } } }
         if (cursor && !endsInText) PulseDot(color)
     }
+}
+
+@Composable
+internal fun refKindIcon(kind: String): ImageVector = when (kind) {
+    "thread" -> Icons.Rounded.Forum
+    "document" -> Icons.Rounded.Description
+    "artifact" -> Icons.Rounded.WebAsset
+    "file" -> Icons.Rounded.InsertDriveFile
+    else -> Icons.Rounded.AlternateEmail
+}
+
+@Composable
+internal fun RefChipPill(
+    ref: MessageRef,
+    mine: Boolean,
+    onClick: ((MessageRef) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (mine) LocalDusk.current.onUserBubble.copy(alpha = 0.14f) else scheme.secondaryContainer
+    val fg = if (mine) LocalDusk.current.onUserBubble else scheme.onSecondaryContainer
+    val border = if (mine) LocalDusk.current.onUserBubble.copy(alpha = 0.25f) else scheme.outlineVariant.copy(alpha = 0.6f)
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, border, CircleShape)
+            .let { if (onClick != null) it.clickable(role = Role.Button, onClickLabel = "Open ${ref.label}") { onClick(ref) } else it }
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .testTag("bubble.refChip"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(refKindIcon(ref.kind), contentDescription = null, modifier = Modifier.size(13.dp), tint = fg)
+        Spacer(Modifier.width(4.dp))
+        Text(
+            ref.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun RefAwareParagraph(
+    text: String,
+    color: Color,
+    style: TextStyle,
+    refs: List<MessageRef>,
+    mine: Boolean,
+    cursor: Boolean,
+    onOpenRef: ((MessageRef) -> Unit)?,
+) {
+    val spans = remember(text, refs) { MessageRefs.splitSpans(text, refs) }
+    val hasRefSpans = spans.any { it is RefTextSpan.Ref }
+    if (!hasRefSpans) {
+        if (cursor) {
+            Text(
+                buildAnnotatedString { append(inline(text, color)); append(" "); appendInlineContent(CURSOR, "●") },
+                style = style,
+                color = color,
+                inlineContent = mapOf(CURSOR to cursorContent(color)),
+            )
+        } else {
+            Text(inline(text, color), style = style, color = color)
+        }
+        return
+    }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val chipStyle = MaterialTheme.typography.labelMedium
+    val inlineMap = remember(spans, color, mine, chipStyle, density) {
+        val map = LinkedHashMap<String, InlineTextContent>()
+        if (cursor) map[CURSOR] = cursorContent(color)
+        spans.forEachIndexed { idx, span ->
+            if (span is RefTextSpan.Ref) {
+                val measured = measurer.measure(span.ref.label, style = chipStyle, maxLines = 1, softWrap = false)
+                val wPx = measured.size.width + with(density) { 38.dp.toPx() }
+                val hPx = maxOf(with(density) { 22.dp.toPx() }, measured.size.height + with(density) { 6.dp.toPx() })
+                val wSp = with(density) { wPx.toSp() }
+                val hSp = with(density) { hPx.toSp() }
+                map["ref:$idx"] = InlineTextContent(
+                    Placeholder(wSp, hSp, PlaceholderVerticalAlign.Center),
+                ) {
+                    Box(Modifier.padding(vertical = 1.dp), contentAlignment = Alignment.Center) {
+                        RefChipPill(span.ref, mine = mine, onClick = onOpenRef)
+                    }
+                }
+            }
+        }
+        map
+    }
+    val annotated = buildAnnotatedString {
+        spans.forEachIndexed { idx, span ->
+            when (span) {
+                is RefTextSpan.Text -> append(inline(span.text, color))
+                is RefTextSpan.Ref -> appendInlineContent("ref:$idx", span.text)
+            }
+        }
+        if (cursor) {
+            append(" ")
+            appendInlineContent(CURSOR, "●")
+        }
+    }
+    Text(annotated, style = style, color = color, inlineContent = inlineMap)
 }
 
 private const val CURSOR = "cursor"
@@ -552,12 +688,14 @@ fun Bubble(
     places: MutableMap<String, LayoutCoordinates>? = null,
     quoted: QuotedReply? = null,
     onJumpToQuote: ((String) -> Unit)? = null,
+    onOpenRef: ((MessageRef) -> Unit)? = null,
 ) {
     val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
     val split = remember(message.id, message.text, message.attachments) { messageMedia(message) }
     val mine = message.isUser
     val pending = message.raw.bool("pending") == true
+    val refs = message.refs
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag(if (mine) "bubble.user" else "bubble.bot"),
         horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
@@ -579,6 +717,18 @@ fun Bubble(
         split.audio.forEach { note -> VoiceNoteRow(workspace, note, Modifier.padding(bottom = 4.dp)) }
         val full = split.text + split.pastes.joinToString("") { "\n\n```\n$it\n```" }
         val text = if (revealFrom != null) rememberReveal(full, revealFrom) else full
+        val unmatchedRefs = remember(message.id, full, refs) {
+            refs.filterNot { MessageRefs.containsTag(full, it.label) }
+        }
+        if (unmatchedRefs.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 4.dp).testTag("bubble.refs"),
+            ) {
+                unmatchedRefs.forEach { ref -> RefChipPill(ref, mine = false, onClick = onOpenRef) }
+            }
+        }
         if (full.isNotBlank()) {
             val sending by animateFloatAsState(if (pending && !failed) 1f else 0f, motion.effects(), label = "sending")
             val showSending by remember { derivedStateOf { sending > 0f } }
@@ -605,6 +755,8 @@ fun Bubble(
                             )
                         },
                     streaming = text.length < full.length,
+                    refs = refs,
+                    onOpenRef = onOpenRef,
                 )
             }
         }
@@ -620,7 +772,15 @@ fun Bubble(
 
 /** A message's bubble in the conversation's style, so the hold menu can lift an exact copy of it. */
 @Composable
-fun BubbleBody(text: String, mine: Boolean, highlighted: Boolean, modifier: Modifier = Modifier, streaming: Boolean = false) {
+fun BubbleBody(
+    text: String,
+    mine: Boolean,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+    streaming: Boolean = false,
+    refs: List<MessageRef> = emptyList(),
+    onOpenRef: ((MessageRef) -> Unit)? = null,
+) {
     val dusk = LocalDusk.current
     val scheme = MaterialTheme.colorScheme
     val flat = dusk.chat == Preset.Tonal && !mine
@@ -639,8 +799,19 @@ fun BubbleBody(text: String, mine: Boolean, highlighted: Boolean, modifier: Modi
             .drawBehind { drawRect(ground) }
             .padding(horizontal = if (flat) 8.dp else 16.dp, vertical = 11.dp),
     ) {
-        if (mine) Text(inline(text, ink), style = MaterialTheme.typography.bodyLarge, color = ink)
-        else MarkdownText(text, ink, streaming = streaming)
+        if (mine) {
+            RefAwareParagraph(
+                text = text,
+                color = ink,
+                style = MaterialTheme.typography.bodyLarge,
+                refs = refs,
+                mine = true,
+                cursor = false,
+                onOpenRef = onOpenRef,
+            )
+        } else {
+            MarkdownText(text, ink, streaming = streaming, refs = refs, onOpenRef = onOpenRef)
+        }
     }
 }
 

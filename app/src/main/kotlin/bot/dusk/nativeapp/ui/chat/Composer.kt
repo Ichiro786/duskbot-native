@@ -66,8 +66,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.WebAsset
+import bot.dusk.nativeapp.protocol.MESSAGE_REFS_MAX
+import bot.dusk.nativeapp.protocol.MessageRef
+import bot.dusk.nativeapp.protocol.MessageRefs
+import bot.dusk.nativeapp.protocol.RefChoice
+import bot.dusk.nativeapp.protocol.RefSection
+import bot.dusk.nativeapp.protocol.ReferenceFile
+import bot.dusk.nativeapp.protocol.Room
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -187,11 +199,13 @@ class ComposerState {
     internal var savingEdit by mutableStateOf(false)
     var editing by mutableStateOf<Message?>(null)
     var picker by mutableStateOf(false)
+    val refs = mutableStateListOf<MessageRef>()
 
     internal var restored by mutableStateOf(false)
     private var beforeEdit by mutableStateOf<TextFieldValue?>(null)
     private var priorReply: Message? = null
     private var priorUploads = emptyList<Upload>()
+    private var priorRefs = emptyList<MessageRef>()
     val draftText get() = beforeEdit?.text ?: text.text
 
     val busyUploading get() = uploads.any { it.path == null && it.failed == null }
@@ -205,13 +219,13 @@ class ComposerState {
         text = TextFieldValue(next, TextRange(next.length))
     }
 
-    /** What follows an @ the cursor is in, while a name is being typed; null when it isn't. */
+    /** What follows an @ the cursor is in, while a name or reference is being typed; null when it isn't. */
     fun mentionQuery(): String? {
         val before = text.text.substring(0, text.selection.end.coerceIn(0, text.text.length))
         val at = before.lastIndexOf('@')
-        if (at < 0 || (at > 0 && !before[at - 1].isWhitespace())) return null
+        if (at < 0 || (at > 0 && !MessageRefs.isMentionBoundary(before, at))) return null
         val query = before.substring(at + 1)
-        return query.takeIf { it.length <= 30 && '\n' !in it && query.count { c -> c == ' ' } <= 2 }
+        return query.takeIf { it.length <= 40 && '\n' !in it && query.count { c -> c == ' ' } <= 3 }
     }
 
     /** Puts [name] in place of the @ being typed, with a space after it. */
@@ -223,15 +237,42 @@ class ComposerState {
         text = TextFieldValue(next, TextRange(at + name.length + 2))
     }
 
+    /** Selects a `@` reference (replacing any active `@query`, or inserting `@label ` at the end). */
+    fun insertRef(ref: MessageRef) {
+        val key = ref.key()
+        val kept = refs.filterNot { it.key() == key }
+        refs.clear()
+        refs.addAll((kept + ref).takeLast(MESSAGE_REFS_MAX))
+        if (mentionQuery() != null) completeMention(ref.label)
+        else insert("@${ref.label} ")
+    }
+
+    /** Removes a picked reference and strips its `@label` token from the draft if present. */
+    fun removeRef(ref: MessageRef) {
+        refs.removeAll { it.key() == ref.key() }
+        val token = "@${ref.label}"
+        val idx = text.text.indexOf(token, ignoreCase = true)
+        if (idx >= 0) {
+            val after = (idx + token.length).let { end -> if (end < text.text.length && text.text[end] == ' ') end + 1 else end }
+            val next = (text.text.substring(0, idx) + text.text.substring(after)).trimStart()
+            text = TextFieldValue(next, TextRange(next.length))
+        }
+    }
+
+    fun activeRefs(targetText: String = text.text): List<MessageRef> =
+        MessageRefs.activeInText(refs.toList(), targetText)
+
     fun startEdit(message: Message) {
         if (editing == null) {
             beforeEdit = text
             priorReply = replyTo
             priorUploads = uploads.toList()
+            priorRefs = refs.toList()
         }
         editing = message
         replyTo = null
         uploads.clear()
+        refs.clear()
         val shown = splitAttachments(message.text).text
         text = TextFieldValue(shown, TextRange(shown.length))
     }
@@ -242,10 +283,13 @@ class ComposerState {
         replyTo = priorReply
         uploads.clear()
         uploads.addAll(priorUploads)
+        refs.clear()
+        refs.addAll(priorRefs)
         editing = null
         beforeEdit = null
         priorReply = null
         priorUploads = emptyList()
+        priorRefs = emptyList()
     }
 
     internal fun hasUpload(id: String) = uploads.any { it.id == id } || priorUploads.any { it.id == id }
@@ -260,6 +304,7 @@ class ComposerState {
         if (editing != null) return cancelEdit()
         text = TextFieldValue("")
         uploads.clear()
+        refs.clear()
         replyTo = null
         editing = null
     }
@@ -844,6 +889,11 @@ fun Composer(
     instances: List<Instance>? = null,
     onModel: (() -> Unit)? = null,
     onCall: (() -> Unit)? = null,
+    messages: List<Message>? = null,
+    bots: List<Bot> = emptyList(),
+    rooms: List<Room> = emptyList(),
+    referencesOffered: Boolean = true,
+    referencesFiles: Boolean = true,
 ) {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -967,23 +1017,57 @@ fun Composer(
             }) { it.edit(botId, threadId, editing.id, full) }
         } else {
             val outgoing = if (roomId != null) everyoneCommand(state.outgoing()) else state.outgoing()
+            val activeRefs = state.activeRefs(outgoing)
             workspace.send(
                 botId, roomId, threadId, outgoing, state.replyTo?.id,
                 mentions = if (roomId != null) mentioned(outgoing, members) else emptyList(),
+                refs = activeRefs,
                 followUp = if (working) followUp else null,
             )
             sent()
         }
     }
 
-    val query = if (roomId != null) state.mentionQuery() else null
-    val matches = query?.let { q -> members.filter { it.name.startsWith(q, ignoreCase = true) || it.name.contains(" $q", ignoreCase = true) } }.orEmpty()
-    val everyone = query != null && members.size > 1 && "everyone".startsWith(query, ignoreCase = true)
+    val query = state.mentionQuery()
+    val matches = if (roomId != null && query != null) members.filter { it.name.startsWith(query, ignoreCase = true) || it.name.contains(" $query", ignoreCase = true) } else emptyList()
+    val everyone = roomId != null && query != null && members.size > 1 && "everyone".startsWith(query, ignoreCase = true)
+    val madeInChat = remember(messages) { MessageRefs.madeInChat(messages) }
+    val activeRefs = state.activeRefs()
+    val knownTagNames = remember(members, state.refs.toList(), madeInChat) {
+        (members.map { it.name } + state.refs.map { it.label } + madeInChat.map { it.value.label }).distinct()
+    }
+    val refSearch = if (referencesOffered && state.editing == null && query != null && !MessageRefs.queryAfterTag(query, knownTagNames)) query else null
+    var remoteFiles by remember(threadId) { mutableStateOf<List<ReferenceFile>>(emptyList()) }
+    LaunchedEffect(threadId, refSearch, referencesFiles, online) {
+        if (refSearch == null || !referencesFiles || !online) {
+            if (refSearch == null) remoteFiles = emptyList()
+            return@LaunchedEffect
+        }
+        delay(150)
+        remoteFiles = runCatching { workspace.client?.referenceFiles(threadId, refSearch) }.getOrNull().orEmpty()
+    }
+    val refChoices = remember(refSearch, madeInChat, bots, rooms, threadId, remoteFiles) {
+        if (refSearch == null) emptyList()
+        else MessageRefs.choices(refSearch, madeInChat, bots, rooms, threadId, remoteFiles)
+    }
+
     Column(modifier) {
         partial?.let { Text(it, Modifier.padding(horizontal = 20.dp), maxLines = 2, style = MaterialTheme.typography.bodyMedium) }
         if (botId != null && roomId == null) QueuedStrip(workspace, botId, threadId, working)
+        AnimatedVisibility(refChoices.isNotEmpty(), enter = fadeIn(motion.effects()) + expandVertically(motion.size), exit = fadeOut(motion.effectsFast()) + shrinkVertically(motion.sizeFast)) {
+            RefPickerPanel(
+                choices = refChoices,
+                onPick = { choice ->
+                    state.insertRef(choice.value)
+                    focus.requestFocus()
+                },
+            )
+        }
         AnimatedVisibility(matches.isNotEmpty() || everyone, enter = fadeIn(motion.effects()) + expandVertically(motion.size), exit = fadeOut(motion.effectsFast()) + shrinkVertically(motion.sizeFast)) {
             MentionChips(matches, everyone, onEveryone = { state.completeMention("everyone"); focus.requestFocus() }) { state.completeMention(it.name); focus.requestFocus() }
+        }
+        AnimatedVisibility(activeRefs.isNotEmpty(), enter = fadeIn(motion.effects()) + expandVertically(motion.size), exit = fadeOut(motion.effectsFast()) + shrinkVertically(motion.sizeFast)) {
+            ActiveRefsRow(refs = activeRefs, onRemove = { state.removeRef(it) })
         }
         ComposerBar(
             state = state,
@@ -1028,6 +1112,119 @@ fun Composer(
             }) else null,
             onCall = onCall,
         )
+    }
+}
+
+@Composable
+private fun ActiveRefsRow(refs: List<MessageRef>, onRemove: (MessageRef) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val haptic = rememberHaptic()
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("composer.refs"),
+    ) {
+        items(refs, key = { it.key() }) { ref ->
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(scheme.secondaryContainer)
+                    .clickable(role = Role.Button, onClickLabel = "Remove ${ref.label}") {
+                        haptic(Haptic.TAP)
+                        onRemove(ref)
+                    }
+                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                    .testTag("composer.ref.${ref.kind}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(refKindIcon(ref.kind), null, Modifier.size(15.dp), tint = scheme.onSecondaryContainer)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    ref.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Rounded.Close, "Remove", Modifier.size(14.dp), tint = scheme.onSecondaryContainer.copy(alpha = 0.75f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RefPickerPanel(choices: List<RefChoice>, onPick: (RefChoice) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val haptic = rememberHaptic()
+    val grouped = remember(choices) { choices.groupBy { it.section } }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .heightIn(max = 220.dp)
+            .glass(RoundedCornerShape(24.dp), surface = Surface.Overlay, style = LocalDusk.current.chat)
+            .padding(vertical = 6.dp)
+            .testTag("ref.picker"),
+    ) {
+        grouped.forEach { (section, sectionChoices) ->
+            item(key = "hdr.${section.name}") {
+                val label = when (section) {
+                    RefSection.MADE -> "In this chat"
+                    RefSection.CHATS -> "Other chats"
+                    RefSection.FILES -> "Files"
+                }
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            items(sectionChoices, key = { "${it.section.name}:${it.value.key()}" }) { choice ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = "Reference ${choice.value.label}") {
+                            haptic(Haptic.TAP)
+                            onPick(choice)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .testTag("ref.choice"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(32.dp).background(scheme.secondaryContainer, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            refKindIcon(choice.value.kind),
+                            contentDescription = null,
+                            tint = scheme.onSecondaryContainer,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            choice.value.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!choice.detail.isNullOrBlank()) {
+                            Text(
+                                choice.detail!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

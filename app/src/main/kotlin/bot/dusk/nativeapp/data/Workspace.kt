@@ -222,10 +222,15 @@ class Workspace(
     val thinking: StateFlow<Map<String, String>> = _thinking
     private val _modelVariants = MutableStateFlow<Map<String, SessionModelVariants>>(emptyMap())
     val modelVariants: StateFlow<Map<String, SessionModelVariants>> = _modelVariants
+    private val _liveArtifacts = MutableStateFlow<Map<String, bot.dusk.nativeapp.protocol.ArtifactDraft>>(emptyMap())
+    /** Live artifact write progress (`turn.progress.artifact`), keyed by threadId. */
+    val liveArtifacts: StateFlow<Map<String, bot.dusk.nativeapp.protocol.ArtifactDraft>> = _liveArtifacts
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
+    private val _notificationsRead = MutableSharedFlow<Pair<String, List<String>>>(extraBufferCapacity = 16)
+    val notificationsRead: SharedFlow<Pair<String, List<String>>> = _notificationsRead
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val errors: SharedFlow<String> = _errors
 
@@ -286,15 +291,18 @@ class Workspace(
 
     fun retry() { retryNow.trySend(Unit) }
 
-    /** Whether this place is a dusk Cloud home: asked once per connection, not on every chat open. */
-    suspend fun cloudHome(): Boolean {
-        val c = client ?: return false
-        cloudHomeOf?.takeIf { it.first === c }?.let { return it.second }
-        val answer = runCatching { c.cloudHome() }.getOrNull() ?: return false
-        cloudHomeOf = c to answer
+    /** Workspace capabilities and hosting flags (`GET /api/config`), cached per connection. */
+    suspend fun config(): bot.dusk.nativeapp.protocol.WorkspaceConfig {
+        val c = client ?: return bot.dusk.nativeapp.protocol.WorkspaceConfig()
+        configOf?.takeIf { it.first === c }?.let { return it.second }
+        val answer = runCatching { c.config() }.getOrNull() ?: return bot.dusk.nativeapp.protocol.WorkspaceConfig()
+        configOf = c to answer
         return answer
     }
-    @Volatile private var cloudHomeOf: Pair<WorkspaceClient, Boolean>? = null
+    @Volatile private var configOf: Pair<WorkspaceClient, bot.dusk.nativeapp.protocol.WorkspaceConfig>? = null
+
+    /** Whether this place is a dusk Cloud home: asked once per connection, not on every chat open. */
+    suspend fun cloudHome(): Boolean = config().cloudHome
 
     /** The workspace's AI instances, shared by chats opened within [maxAgeMs] on the same connection. */
     suspend fun instances(maxAgeMs: Long = 60_000): List<bot.dusk.nativeapp.protocol.Instance>? {
@@ -583,6 +591,7 @@ class Workspace(
         }
         streamGuard.onSnapshot(threads)
         _streaming.value = emptyMap()
+        _liveArtifacts.value = emptyMap()
     }
 
     private fun adopt(connected: Connected) = traced("dusk.adopt") { adoptNow(connected) }
@@ -713,6 +722,9 @@ class Workspace(
             is Frame.Sections -> _state.update { it.copy(sections = frame.sections) }
             is Frame.MessageAdded -> {
                 _state.update { s -> s.withMessage(frame.threadId, frame.message) }
+                if (!frame.patch && frame.message.artifact != null) {
+                    _liveArtifacts.update { it - frame.threadId }
+                }
                 val cleared = streamGuard.onMessageAdded(frame.threadId, frame.message, frame.patch)
                 if (cleared || (!frame.patch && !frame.message.isUser && frame.message.kind != "activity")) {
                     clearing.remove(frame.threadId)?.cancel()
@@ -720,6 +732,7 @@ class Workspace(
                 }
             }
             is Frame.Runtime -> runtime(frame)
+            is Frame.NotificationsRead -> _notificationsRead.tryEmit(frame.threadId to frame.ids)
             is Frame.Notify -> {
                 val n = frame.notification
                 val botId = n.str("botId")
@@ -760,8 +773,15 @@ class Workspace(
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
+                _liveArtifacts.update { it - thread }
                 _thinking.update { it - thread }
                 _state.update { it.copy(working = it.working + thread) }
+            }
+            "turn.progress" -> {
+                val draft = frame.artifactDraft
+                if (draft != null && thread in _state.value.working) {
+                    _liveArtifacts.update { it + (thread to draft) }
+                }
             }
             "content.delta" -> if (frame.streamKind == "reasoning_text") {
                 val delta = frame.delta ?: return
@@ -779,6 +799,7 @@ class Workspace(
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
                 streamGuard.onTurnEnded(thread, frame.turnId)
+                _liveArtifacts.update { it - thread }
                 _state.update { it.copy(working = it.working - thread) }
                 clearing.remove(thread)?.cancel()
                 clearing[thread] = scope.launch {
@@ -907,6 +928,16 @@ class Workspace(
             put("pending", true)
             item.replyToId?.let { put("replyToId", it) }
             if (item.mentions.isNotEmpty()) put("mentions", JsonArray(item.mentions.map(::JsonPrimitive)))
+            if (item.refs.isNotEmpty()) put("refs", JsonArray(item.refs.map { ref ->
+                buildJsonObject {
+                    put("kind", ref.kind)
+                    ref.threadId?.let { put("threadId", it) }
+                    ref.id?.let { put("id", it) }
+                    ref.botId?.let { put("botId", it) }
+                    ref.path?.let { put("path", it) }
+                    put("label", ref.label)
+                }
+            }))
         },
     )
 
@@ -922,9 +953,10 @@ class Workspace(
         replyToId: String? = null,
         sendId: String = UUID.randomUUID().toString(),
         mentions: List<String> = emptyList(),
+        refs: List<bot.dusk.nativeapp.protocol.MessageRef> = emptyList(),
         followUp: String? = null,
     ) {
-        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, followUp)
+        val item = Outgoing(botId, roomId, threadId, text, replyToId, sendId, System.currentTimeMillis(), mentions, refs, followUp)
         _state.update { it.withMessage(threadId, local(item)).copy(failedSends = it.failedSends - sendId) }
         scope.launch {
             persist {
@@ -952,7 +984,7 @@ class Workspace(
             // Snapshot only persisted sends. Never hold the disk lock while waiting for the network.
             val batch = writing.withLock { Outbox(queued.filterNot { it.failed }) }
             batch.flush(
-                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, sendId = it.sendId, followUp = it.followUp) },
+                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp) },
                 report = { result ->
                     persist {
                         remove(result.item.sendId)
@@ -1215,13 +1247,14 @@ class Workspace(
     /** Asks for the bot's last reply again: the person's last message, resent unchanged as an edit (src/components/ChatView.tsx). */
     fun regenerate(botId: String, threadId: String, lastUser: Message) = act { it.edit(botId, threadId, lastUser.id, lastUser.text) }
 
-    /** Re-queues a failed optimistic send while preserving its original `replyToId`, `mentions`, and `sendId`. */
+    /** Re-queues a failed optimistic send while preserving its original `replyToId`, `mentions`, `refs`, and `sendId`. */
     fun retryFailed(botId: String?, roomId: String?, threadId: String, message: Message) {
         val sendId = message.sendId ?: UUID.randomUUID().toString()
         val prior = queued.firstOrNull { it.sendId == sendId }
         val replyToId = prior?.replyToId ?: message.replyToId
         val mentions = prior?.mentions?.takeIf { it.isNotEmpty() } ?: message.mentions
-        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions, followUp = prior?.followUp)
+        val refs = prior?.refs?.takeIf { it.isNotEmpty() } ?: message.refs
+        send(botId, roomId, threadId, message.text, replyToId = replyToId, sendId = sendId, mentions = mentions, refs = refs, followUp = prior?.followUp)
     }
 
     suspend fun deleteBot(botId: String) {

@@ -134,12 +134,18 @@ import bot.dusk.nativeapp.data.Link
 import bot.dusk.nativeapp.data.takesMessages
 import bot.dusk.nativeapp.data.Workspace
 import bot.dusk.nativeapp.data.WorkspaceState
+import bot.dusk.nativeapp.protocol.ArtifactDraft
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.Instance
 import bot.dusk.nativeapp.protocol.Message
 import bot.dusk.nativeapp.protocol.ChatSearch
+import bot.dusk.nativeapp.protocol.MessageRef
 import bot.dusk.nativeapp.protocol.SlashCommands
 import bot.dusk.nativeapp.protocol.Task
+import bot.dusk.nativeapp.protocol.WorkspaceConfig
+import bot.dusk.nativeapp.protocol.documentExportBytes
+import bot.dusk.nativeapp.protocol.documentFileName
+import bot.dusk.nativeapp.protocol.safeArtifactUrl
 import bot.dusk.nativeapp.protocol.str
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
@@ -188,7 +194,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class Pending(val message: Message, val file: FileRef)
+private sealed interface PendingSave {
+    data class Attachment(val message: Message, val file: FileRef) : PendingSave
+    data class Document(val botId: String, val docId: String, val title: String, val kind: String, val content: String? = null) : PendingSave
+}
 
 @Composable
 fun ChatScreen(
@@ -207,6 +216,8 @@ fun ChatScreen(
     openProviders: () -> Unit = {},
     openBotChat: (String) -> Unit = {},
     openComputer: (botId: String, thread: String?, browser: Boolean) -> Unit = { _, _, _ -> },
+    openArtifact: (url: String, title: String) -> Unit = { _, _ -> },
+    openThread: (botId: String?, roomId: String?, threadId: String) -> Unit = { _, _, _ -> },
 ) {
     val workspace by model.workspace.collectAsStateWithLifecycle()
     val ws = workspace ?: return Loading(Modifier.fillMaxSize())
@@ -258,7 +269,7 @@ fun ChatScreen(
         if (unread && online) ws.act { it.markRead(bot?.id, room?.id, threadId) }
     }
 
-    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openMcp, openDesktop, openCall, openProviders, openBotChat, openComputer)
+    Conversation(model, ws, state, bot, room?.name, room?.memberIds.orEmpty(), threadId, messages, composer, focusMessage, onBack, openProfile, openBrowser, openPlugin, openMcp, openDesktop, openCall, openProviders, openBotChat, openComputer, openArtifact, openThread)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -284,6 +295,8 @@ private fun Conversation(
     openProviders: () -> Unit,
     openBotChat: (String) -> Unit,
     openComputer: (botId: String, thread: String?, browser: Boolean) -> Unit,
+    openArtifact: (url: String, title: String) -> Unit,
+    openThread: (botId: String?, roomId: String?, threadId: String) -> Unit,
 ) {
     val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
     val voiceReady = voiceCall != null
@@ -389,6 +402,7 @@ private fun Conversation(
     val room = roomId?.let { id -> state.rooms.firstOrNull { it.id == id } }
     var pinsOpen by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<String?>(null) }
+    var openDoc by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var tasksOpen by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
     var roomOpen by remember { mutableStateOf(false) }
@@ -399,7 +413,10 @@ private fun Conversation(
     var findIndex by remember { mutableIntStateOf(0) }
     val findMatches = remember(messages, findQuery) { ChatSearch.findMatches(messages.orEmpty(), findQuery) }
     val unreadDividerId = remember(messages, bot?.raw) { ChatSearch.unreadDividerId(messages.orEmpty(), bot?.raw?.str("lastReadMessageId")) }
-    val cloudHome by produceState(false, ws.client) { value = ws.cloudHome() }
+    val wsConfig by produceState(WorkspaceConfig(), ws.client) { value = ws.config() }
+    val cloudHome = wsConfig.cloudHome
+    val liveArtifact by remember(ws, threadId) { ws.liveArtifacts.map { it[threadId] }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(remember(ws, threadId) { ws.liveArtifacts.value[threadId] })
     val instances by produceState<List<Instance>?>(null, ws.client, bot?.model?.instanceId) {
         value = if (bot != null) ws.instances() else null
     }
@@ -407,22 +424,33 @@ private fun Conversation(
         { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
     }
     var highlighted by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<Pending?>(null) }
+    var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
-        val target = pending ?: return@rememberLauncherForActivityResult
-        pending = null
+        val target = pendingSave ?: return@rememberLauncherForActivityResult
+        pendingSave = null
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
+            val displayName = when (target) {
+                is PendingSave.Attachment -> target.file.name
+                is PendingSave.Document -> documentFileName(target.title, target.kind)
+            }
             try {
                 val client = ws.client ?: throw IllegalStateException("Not connected")
-                val bytes = client.fileBytes(threadId, target.message.id, target.file.path)
+                val bytes = when (target) {
+                    is PendingSave.Attachment -> client.fileBytes(threadId, target.message.id, target.file.path)
+                    is PendingSave.Document -> {
+                        val content = target.content ?: client.document(target.botId, target.docId)?.content
+                            ?: throw IllegalStateException("Document unavailable")
+                        documentExportBytes(target.kind, content)
+                    }
+                }
                 withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } }
-                snackbar.showSnackbar("Saved ${target.file.name}")
+                snackbar.showSnackbar("Saved $displayName")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                snackbar.showSnackbar("Couldn't save ${target.file.name}")
+                snackbar.showSnackbar("Couldn't save $displayName")
             }
         }
     }
@@ -454,9 +482,39 @@ private fun Conversation(
     val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
     val messageById = remember(messages) { messages?.associateBy { it.id }.orEmpty() }
 
+    val openRef: (MessageRef) -> Unit = { ref ->
+        when (ref.kind) {
+            "thread" -> ref.threadId?.let { targetThread ->
+                val snap = ws.state.value
+                val targetBot = snap.bots.firstOrNull { b -> b.threadId == targetThread || b.tasks.any { it.threadId == targetThread } }
+                val targetRoom = if (targetBot == null) snap.rooms.firstOrNull { it.threadId == targetThread } else null
+                openThread(targetBot?.id, targetRoom?.id, targetThread)
+            }
+            "document" -> ref.id?.let { id ->
+                val targetBot = ref.botId ?: bot?.id
+                if (targetBot != null) openDoc = Triple(targetBot, id, ref.label)
+            }
+            "artifact" -> ref.id?.let { id ->
+                val inChat = messages?.lastOrNull { it.artifact?.id == id }?.artifact
+                val directUrl = safeArtifactUrl(inChat?.url)
+                if (directUrl != null) {
+                    openArtifact(directUrl, inChat?.title ?: ref.label)
+                } else {
+                    scope.launch {
+                        val listed = runCatching { ws.client?.artifacts()?.artifacts?.firstOrNull { it.id == id } }.getOrNull()
+                        val url = safeArtifactUrl(listed?.url)
+                        if (url != null) openArtifact(url, listed?.title ?: ref.label)
+                        else snackbar.showSnackbar("Artifact preview unavailable")
+                    }
+                }
+            }
+            "file" -> scope.launch { snackbar.showSnackbar(ref.path ?: ref.label) }
+        }
+    }
+
     CompositionLocalProvider(LocalHaze provides haze) {
     Box(Modifier.fillMaxSize().chatBounds(chatBoundsKey(bot?.id, roomId), screen = true).background(MaterialTheme.colorScheme.background).imePadding().testTag("chat")) {
-    Box(Modifier.fillMaxSize().behindDetail(viewing != null || selecting != null)) {
+    Box(Modifier.fillMaxSize().behindDetail(viewing != null || selecting != null || openDoc != null)) {
         when {
             messages == null -> Loading(Modifier.fillMaxSize())
             else -> LazyColumn(
@@ -468,6 +526,9 @@ private fun Conversation(
                 if (showLive) item(key = "live/$threadId", contentType = "live") {
                     val live by remember(ws, threadId) { ws.streaming.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.streaming.value[threadId] })
                     LiveBubble(live, bot?.body, bot?.tint, onShown = { handoff[0] = it }, modifier = Modifier.listMotion(this, still))
+                }
+                if (working && liveArtifact != null) item(key = "artifact-live/$threadId", contentType = "artifactLive") {
+                    ArtifactLiveRow(liveArtifact!!, messages, modifier = Modifier.listMotion(this, still))
                 }
                 if (bot != null && working) item(key = "thinking/$threadId", contentType = "thinking") {
                     val thought by remember(ws, threadId) { ws.thinking.map { it[threadId] }.distinctUntilChanged() }.collectAsStateWithLifecycle(remember(ws, threadId) { ws.thinking.value[threadId] })
@@ -497,7 +558,16 @@ private fun Conversation(
                     }
                     val quoted = remember(message.id, message.replyToId, messages?.size) { quotedReply(message, messages, bot?.name, memberNameMap, messageById) }
                     when {
-                        entry is Entry.Steps -> StepsChip(entry.steps, running = working && entry === entries.firstOrNull())
+                        entry is Entry.Steps -> {
+                            val activeArtifactStep = working && liveArtifact != null && entry === entries.firstOrNull() &&
+                                ArtifactDraft.writeAction(entry.steps.lastOrNull()?.tool?.str("name")) != null
+                            if (activeArtifactStep) {
+                                val priorSteps = entry.steps.dropLast(1)
+                                if (priorSteps.isNotEmpty()) StepsChip(priorSteps, running = false)
+                            } else {
+                                StepsChip(entry.steps, running = working && entry === entries.firstOrNull())
+                            }
+                        }
                         message.card != null -> CardView(message, ws, bot?.id, threadId)
                         message.signIn != null -> SignInCardView(
                             message = message,
@@ -511,6 +581,20 @@ private fun Conversation(
                         message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin, openMcp = openMcp)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
                         message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
+                        message.artifact != null -> ArtifactCardView(
+                            card = message.artifact!!,
+                            onOpen = openArtifact,
+                            onMention = if (wsConfig.referencesOffered) ({ ref -> composer.insertRef(ref) }) else null,
+                        )
+                        message.document != null -> DocumentCardView(
+                            card = message.document!!,
+                            onOpen = { doc -> openDoc = Triple(doc.botId, doc.id, doc.title) },
+                            onDownload = { doc ->
+                                pendingSave = PendingSave.Document(doc.botId, doc.id, doc.title, doc.kind)
+                                save.launch(documentFileName(doc.title, doc.kind))
+                            },
+                            onMention = if (wsConfig.referencesOffered) ({ ref -> composer.insertRef(ref) }) else null,
+                        )
                         message.failedReply != null -> FailedReplyCardView(
                             info = message.failedReply!!,
                             onRetry = if (bot != null && !working) ({
@@ -529,7 +613,7 @@ private fun Conversation(
                             failed = message.sendId != null && message.sendId in state.failedSends,
                             onLong = { m, at -> haptic(Haptic.LONG); held = m to at },
                             onOpenImage = { viewing = it },
-                            onDownload = { m, file -> pending = Pending(m, file); save.launch(file.name) },
+                            onDownload = { m, file -> pendingSave = PendingSave.Attachment(m, file); save.launch(file.name) },
                             onRetry = { m -> ws.retryFailed(bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId, m) },
                             onDiscard = { m -> m.sendId?.let { ws.discardFailed(threadId, it) } },
                             highlighted = highlighted == message.id,
@@ -539,6 +623,7 @@ private fun Conversation(
                             places = places,
                             quoted = quoted,
                             onJumpToQuote = { id -> focus = id to (focus?.second ?: 0) + 1 },
+                            onOpenRef = openRef,
                         ) }
                     }
                     if (!hideFooter) digestAt[message.id]?.let { DigestLine(it) }
@@ -672,6 +757,7 @@ private fun Conversation(
                     }
                 },
             )
+            val fullSnapshot = ws.state.value
             Composer(
                 composer, ws, model.settings, model.viewModelScope, placesState?.places?.size == 1,
                 bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
@@ -683,6 +769,11 @@ private fun Conversation(
                 instances = instances,
                 onModel = if (bot != null) ({ modelOpen = true }) else null,
                 onCall = if (bot != null && voiceReady) ({ openCall(threadId) }) else null,
+                messages = messages,
+                bots = fullSnapshot.bots,
+                rooms = fullSnapshot.rooms,
+                referencesOffered = wsConfig.referencesOffered,
+                referencesFiles = wsConfig.referencesFiles,
             )
         }
 
@@ -734,7 +825,7 @@ private fun Conversation(
                 } else if (links.size > 1) add(MenuItem("Copy links", MenuIcons.link, "link.copy") { copy(links.joinToString("\n"), "Links") })
                 if (code.isNotEmpty()) add(MenuItem(if (code.size == 1) "Copy code" else "Copy all code", MenuIcons.code, "code.copy") { copy(code.joinToString("\n\n"), "Code") })
                 split.images.take(2).forEach { image -> add(MenuItem("Open image", Icons.Rounded.Image, "image.open") { viewing = image.path }) }
-                if (!local) split.files.take(3).forEach { file -> add(MenuItem("Save ${file.name}", MenuIcons.save, "file.save") { pending = Pending(message, file); save.launch(file.name) }) }
+                if (!local) split.files.take(3).forEach { file -> add(MenuItem("Save ${file.name}", MenuIcons.save, "file.save") { pendingSave = PendingSave.Attachment(message, file); save.launch(file.name) }) }
             }
             val reading = reader.speaking == message.id
             fun item(act: Act) = MenuItem(if (act == Act.ReadAloud && reading) "Stop reading" else act.label, act.icon(reading), act.name, act == Act.DeleteDown || act == Act.Report) { run(act) }
@@ -746,13 +837,26 @@ private fun Conversation(
                 onReact = { emoji -> ws.react(threadId, message, emoji) },
                 onDismiss = { held = null },
             ) {
-                if (full.isNotBlank()) BubbleBody(full, message.isUser, false)
+                if (full.isNotBlank()) BubbleBody(full, message.isUser, false, refs = message.refs)
                 else FileChip(split.files.firstOrNull()?.name ?: split.images.firstOrNull()?.name ?: "Attachment", null)
             }
         }
     }
 
         viewing?.let { path -> ImageViewer(ws, path) { viewing = null } }
+        openDoc?.let { (docBotId, docId, docTitle) ->
+            DocumentViewerPage(
+                workspace = ws,
+                botId = docBotId,
+                docId = docId,
+                initialTitle = docTitle,
+                onDownload = { doc ->
+                    pendingSave = PendingSave.Document(doc.botId, doc.id, doc.title, doc.kind, doc.content)
+                    save.launch(documentFileName(doc.title, doc.kind))
+                },
+                onBack = { openDoc = null },
+            )
+        }
         selecting?.let { text -> SelectTextPage(text) { selecting = null } }
         if (computerOpen && bot != null) ComputerSheet(bot, cloudHome, onDismiss = { computerOpen = false }, watchBrowser = { openBrowser(threadId, null) }, watchDesktop = openDesktop)
         if (tasksOpen && bot != null) TasksSheet(ws, bot, onDismiss = { tasksOpen = false })
