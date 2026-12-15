@@ -39,9 +39,12 @@ class Updates0246AppTest {
         state.cancelEdit()
         assertEquals(listOf(artRef), state.activeRefs())
 
-        // removeRef strips both ref and token
+        // removeRef strips both ref and token without clobbering surrounding text or longer tags
+        state.text = TextFieldValue("Check @Launch Planning and then @Launch Plan today", TextRange(50))
         state.removeRef(artRef)
         assertTrue(state.refs.isEmpty())
+        assertEquals("Check @Launch Planning and then today", state.text.text)
+        assertEquals(TextRange(32), state.text.selection)
         assertNull(state.mentionQuery())
     }
 

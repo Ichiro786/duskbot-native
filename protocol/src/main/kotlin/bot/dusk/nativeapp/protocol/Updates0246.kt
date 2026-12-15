@@ -183,6 +183,7 @@ data class ArtifactsListAnswer(
 fun safeArtifactUrl(url: String?): String? {
     val clean = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val uri = runCatching { URI(clean) }.getOrNull() ?: return null
+    if (uri.userInfo != null) return null
     val scheme = uri.scheme?.lowercase() ?: return null
     val host = uri.host?.lowercase() ?: return null
     return when {
@@ -307,6 +308,35 @@ object MessageRefs {
         return false
     }
 
+    /** Removes the first boundary-matched `@label` token from [text], returning `(updatedText, cursorIndex)` or null if absent. */
+    fun removeTag(text: String, label: String): Pair<String, Int>? {
+        if (label.isBlank()) return null
+        val lower = text.lowercase()
+        val tag = "@${label.lowercase()}"
+        var at = lower.indexOf(tag)
+        while (at >= 0) {
+            val end = at + tag.length
+            if (isMentionBoundary(text, at) && !isMentionNameContinuation(text, end)) {
+                val removeStart: Int
+                val removeEnd: Int
+                if (end < text.length && text[end] == ' ') {
+                    removeStart = at
+                    removeEnd = end + 1
+                } else if (at > 0 && text[at - 1] == ' ') {
+                    removeStart = at - 1
+                    removeEnd = end
+                } else {
+                    removeStart = at
+                    removeEnd = end
+                }
+                val next = text.substring(0, removeStart) + text.substring(removeEnd)
+                return next to removeStart
+            }
+            at = lower.indexOf(tag, at + 1)
+        }
+        return null
+    }
+
     /** Filters picked refs to those still tagged in [text], preserving up to [MESSAGE_REFS_MAX]. */
     fun activeInText(picked: List<MessageRef>, text: String): List<MessageRef> =
         picked.filter { containsTag(text, it.label) }.takeLast(MESSAGE_REFS_MAX)
@@ -352,9 +382,10 @@ object MessageRefs {
         data class ThreadCandidate(val ref: MessageRef, val detail: String, val updatedAt: Long)
         val candidates = mutableListOf<ThreadCandidate>()
         for (bot in bots) {
+            if (bot.hidden) continue
             for (task in bot.tasks) {
                 val title = task.title.trim()
-                if (task.hidden || task.threadId == currentThreadId || title.isEmpty() || title == "New thread" || DIGITS_ONLY.matches(title)) continue
+                if (task.hidden || task.archived || task.threadId == currentThreadId || title.isEmpty() || title == "New thread" || DIGITS_ONLY.matches(title)) continue
                 if (!matches(title)) continue
                 candidates += ThreadCandidate(MessageRef(kind = "thread", threadId = task.threadId, label = title), bot.name, task.updatedAt)
             }

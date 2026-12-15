@@ -269,18 +269,26 @@ class Updates0246Test {
         assertEquals("Budget", made[0].value.label)
         assertEquals("Launch Plan", made[1].value.label)
 
-        val bot = Bot.from(buildJsonObject {
+        val hiddenBot = Bot.from(buildJsonObject {
+            put("id", "b-hidden"); put("name", "Ghost"); put("hidden", true); put("threadId", "t-ghost")
+            put("tasks", buildJsonArray {
+                add(buildJsonObject { put("threadId", "t-ghost-task"); put("title", "Secret Thread"); put("updatedAt", 999L) })
+            })
+        })!!
+        val botWithFilteredTasks = Bot.from(buildJsonObject {
             put("id", "b1"); put("name", "Dom"); put("threadId", "t-cur")
             put("tasks", buildJsonArray {
                 add(buildJsonObject { put("threadId", "t-cur"); put("title", "Current") })
                 add(buildJsonObject { put("threadId", "t-other"); put("title", "API Migration"); put("updatedAt", 900L) })
                 add(buildJsonObject { put("threadId", "t-new"); put("title", "New thread"); put("updatedAt", 1000L) })
+                add(buildJsonObject { put("threadId", "t-arch"); put("title", "Archived Work"); put("archivedAt", 500L); put("updatedAt", 1100L) })
+                add(buildJsonObject { put("threadId", "t-bg"); put("title", "Bg Job"); put("background", true); put("updatedAt", 1200L) })
             })
         })!!
         val choices = MessageRefs.choices(
             query = "",
             made = made,
-            bots = listOf(bot),
+            bots = listOf(botWithFilteredTasks, hiddenBot),
             rooms = emptyList(),
             currentThreadId = "t-cur",
             files = listOf(ReferenceFile("/w/notes.md", "notes.md", "w")),
@@ -288,6 +296,11 @@ class Updates0246Test {
         assertEquals(4, choices.size)
         assertEquals(listOf(RefSection.MADE, RefSection.MADE, RefSection.CHATS, RefSection.FILES), choices.map { it.section })
         assertEquals("API Migration", choices[2].value.label)
+
+        assertNull(safeArtifactUrl("https://evil@artifacts.dusk.bot/a1"))
+        assertEquals("https://artifacts.dusk.bot/a1", safeArtifactUrl("https://artifacts.dusk.bot/a1"))
+        assertEquals("Check @Launch Planning and today" to 27, MessageRefs.removeTag("Check @Launch Planning and @Launch Plan today", "Launch Plan"))
+        assertNull(MessageRefs.removeTag("Check @Launch Planning", "Launch Plan"))
 
         val spans = MessageRefs.splitSpans("Review @Launch Plan and @notes.md now", listOf(artRef, fileRef))
         assertEquals(5, spans.size)

@@ -323,7 +323,7 @@ data class Task(
             return Task(
                 threadId, o.str("title").orEmpty(), created, o.long("updatedAt") ?: o.long("lastThreadOrderAt") ?: created,
                 o.bool("unread") == true, o.bool("busy") == true, o.str("activity"), o.bool("pinned") == true,
-                o.long("archivedAt") != null, o.str("routineRunId") != null || o.bool("botApi") == true,
+                o.long("archivedAt") != null, o.str("routineRunId") != null || o.bool("botApi") == true || o.bool("background") == true,
             )
         }
     }

@@ -757,7 +757,6 @@ private fun Conversation(
                     }
                 },
             )
-            val fullSnapshot = ws.state.value
             Composer(
                 composer, ws, model.settings, model.viewModelScope, placesState?.places?.size == 1,
                 bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
@@ -770,8 +769,6 @@ private fun Conversation(
                 onModel = if (bot != null) ({ modelOpen = true }) else null,
                 onCall = if (bot != null && voiceReady) ({ openCall(threadId) }) else null,
                 messages = messages,
-                bots = fullSnapshot.bots,
-                rooms = fullSnapshot.rooms,
                 referencesOffered = wsConfig.referencesOffered,
                 referencesFiles = wsConfig.referencesFiles,
             )

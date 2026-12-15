@@ -148,6 +148,7 @@ import bot.dusk.nativeapp.data.Preset
 import bot.dusk.nativeapp.data.Settings
 import bot.dusk.nativeapp.data.Upload
 import bot.dusk.nativeapp.data.Workspace
+import bot.dusk.nativeapp.data.WorkspaceState
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.HttpError
 import bot.dusk.nativeapp.protocol.Instance
@@ -250,12 +251,8 @@ class ComposerState {
     /** Removes a picked reference and strips its `@label` token from the draft if present. */
     fun removeRef(ref: MessageRef) {
         refs.removeAll { it.key() == ref.key() }
-        val token = "@${ref.label}"
-        val idx = text.text.indexOf(token, ignoreCase = true)
-        if (idx >= 0) {
-            val after = (idx + token.length).let { end -> if (end < text.text.length && text.text[end] == ' ') end + 1 else end }
-            val next = (text.text.substring(0, idx) + text.text.substring(after)).trimStart()
-            text = TextFieldValue(next, TextRange(next.length))
+        MessageRefs.removeTag(text.text, ref.label)?.let { (next, cursor) ->
+            text = TextFieldValue(next, TextRange(cursor))
         }
     }
 
@@ -1046,9 +1043,19 @@ fun Composer(
         delay(150)
         remoteFiles = runCatching { workspace.client?.referenceFiles(threadId, refSearch) }.getOrNull().orEmpty()
     }
-    val refChoices = remember(refSearch, madeInChat, bots, rooms, threadId, remoteFiles) {
+    val usePassed = bots.isNotEmpty() || rooms.isNotEmpty() || refSearch == null
+    val refSourcesFlow = remember(workspace, usePassed, bots, rooms) {
+        if (usePassed) kotlinx.coroutines.flow.flowOf(bots to rooms)
+        else workspace.state.map { it.refTargets() }.distinctUntilChanged()
+    }
+    val (refBots, refRooms) = refSourcesFlow.collectAsStateWithLifecycle(
+        remember(workspace, usePassed, bots, rooms) {
+            if (usePassed) bots to rooms else workspace.state.value.refTargets()
+        }
+    ).value
+    val refChoices = remember(refSearch, madeInChat, refBots, refRooms, threadId, remoteFiles) {
         if (refSearch == null) emptyList()
-        else MessageRefs.choices(refSearch, madeInChat, bots, rooms, threadId, remoteFiles)
+        else MessageRefs.choices(refSearch, madeInChat, refBots, refRooms, threadId, remoteFiles)
     }
 
     Column(modifier) {
@@ -1292,3 +1299,10 @@ private fun QueuedStrip(workspace: Workspace, botId: String, threadId: String, w
         }
     }
 }
+
+private val EMPTY_REF_JSON = kotlinx.serialization.json.JsonObject(emptyMap())
+
+/** Strips transcript messages and raw payloads so unrelated bot chatter does not recompose the `@` picker. */
+private fun WorkspaceState.refTargets(): Pair<List<Bot>, List<Room>> =
+    bots.map { it.copy(messages = null, raw = EMPTY_REF_JSON) } to
+        rooms.map { it.copy(messages = null, raw = EMPTY_REF_JSON) }
