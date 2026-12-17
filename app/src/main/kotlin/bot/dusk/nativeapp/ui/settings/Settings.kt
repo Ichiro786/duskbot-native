@@ -137,7 +137,10 @@ import bot.dusk.nativeapp.ui.common.DialogField
 import bot.dusk.nativeapp.ui.common.SectionLabel
 import bot.dusk.nativeapp.ui.common.SettingRow
 import bot.dusk.nativeapp.ui.common.whenText
-import bot.dusk.nativeapp.ui.theme.Skins
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Share
+import bot.dusk.nativeapp.ui.avatar.BotAvatar
+import bot.dusk.nativeapp.ui.theme.glass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -171,14 +174,25 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     val ws = workspace
-    val bots = ws?.state?.collectAsStateWithLifecycle()?.value?.bots.orEmpty().filterNot { it.hidden }
+    val snapshot = ws?.state?.collectAsStateWithLifecycle()?.value
+    val bots = snapshot?.bots.orEmpty().filterNot { it.hidden }
     val place = ws?.saved?.place?.id
+    val pins = bots.count { it.pinned && it.name.isNotBlank() }
+    val capacity = remember { androidx.core.content.pm.ShortcutManagerCompat.getMaxShortcutCountPerActivity(context) }
+    val limit = bot.dusk.nativeapp.shareLimit(capacity, pins)
+    val defaults = bots.take(limit).map { it.id }.toSet()
     val selected = remember(place) { place?.let { model.settings.shareBots(it) } }
-        ?.collectAsStateWithLifecycle(emptySet())?.value.orEmpty()
-    val limit = remember { androidx.core.content.pm.ShortcutManagerCompat.getMaxShortcutCountPerActivity(context) }
+        ?.collectAsStateWithLifecycle(null)?.value ?: defaults
+    val style = bot.dusk.nativeapp.ui.theme.LocalDusk.current.home
+    val colors = MaterialTheme.colorScheme
+    val surface = when (style) {
+        Preset.Amoled -> colors.surfaceContainerLow
+        Preset.Tonal -> colors.surfaceContainerHigh
+        Preset.Ink -> colors.surfaceContainer
+    }
     val count = bots.count { it.id in selected }
-    var picker by remember(place) { mutableStateOf<String?>(null) }
-    var modelBot by remember(place) { mutableStateOf<String?>(null) }
+    var picker by rememberSaveable(place) { mutableStateOf<String?>(null) }
+    var modelBot by rememberSaveable(place) { mutableStateOf<String?>(null) }
     if (ws != null && place != null) {
         picker?.let { kind ->
             val sharing = kind == "share"
@@ -191,13 +205,16 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
                     val checked = bot.id in selected
                     val allowed = !sharing || checked || count < limit
                     val toggle = {
-                        if (sharing) scope.launch { model.settings.setShareBot(place, bot.id, !checked) }
+                        if (sharing) scope.launch { model.settings.setShareBot(place, bot.id, !checked, defaults) }
                         else { picker = null; modelBot = bot.id }
                         Unit
                     }
                     SettingRow(bot.name, if (sharing) null else bot.model?.model ?: "Default",
-                        onClick = if (allowed) toggle else null) {
-                        if (sharing) Switch(checked, { toggle() }, enabled = allowed)
+                        leading = { BotAvatar(bot.name, bot.body, bot.color, 40.dp) },
+                        modifier = if (sharing) Modifier.toggleable(checked, enabled = allowed,
+                            role = androidx.compose.ui.semantics.Role.Switch) { toggle() } else Modifier,
+                        onClick = if (sharing) null else toggle) {
+                        if (sharing) Switch(checked, null, enabled = allowed)
                     }
                 }
             }
@@ -213,7 +230,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
         add(Entry("Account & places", profile?.name ?: profile?.email ?: "Sign in to dusk", profile?.email ?: "Account and cloud access", Icons.Rounded.AccountCircle, Routes.ACCOUNT, "profile email sign in"))
         add(Entry("Account & places", "Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" } ?: "Pair a workspace", Icons.Rounded.Computer, Routes.PLACES, "instabox wake"))
         if (workspace != null) {
-            add(Entry("Bots & AI", "Direct Share", "$count of $limit shortcuts selected", Icons.Rounded.Groups, "share", "android share sheet agent"))
+            add(Entry("Bots & AI", "Direct Share", "$count of $limit shortcuts selected", Icons.Rounded.Share, "share", "android share sheet agent"))
             add(Entry("Bots & AI", "Model settings", "Fast mode, models and reasoning by bot", Icons.Rounded.Tune, "models", "speed picker"))
             add(Entry("Bots & AI", "Providers", "API keys, accounts and models", Icons.Rounded.Hub, Routes.PROVIDERS))
             add(Entry("Bots & AI", "Bot templates", "Create bots or import a team backup", Icons.Rounded.Groups, Routes.TEMPLATES))
@@ -240,8 +257,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("settings")) {
         GlassTopBar("Settings", onBack)
         workspace?.let { WorkspaceBanner(it) }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("settings.search"),
-            singleLine = true, shape = RoundedCornerShape(24.dp), label = { Text("Search settings") },
+        androidx.compose.material3.TextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).glass(RoundedCornerShape(50), style = style).testTag("settings.search"),
+            singleLine = true, shape = RoundedCornerShape(50), placeholder = { Text("Search settings") },
+            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
             trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
         val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
@@ -257,7 +279,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
                     val shape = RoundedCornerShape(top, top, bottom, bottom)
                     val modifier = Modifier.animateItem(motion.effectsFast(), motion.offset, motion.effectsFast())
                         .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
-                        .background(if (first) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer)
+                        .background(surface)
                     val colors = MaterialTheme.colorScheme
                     val badge = when (section) {
                         "Bots & AI", "Appearance" -> colors.tertiaryContainer to colors.onTertiaryContainer

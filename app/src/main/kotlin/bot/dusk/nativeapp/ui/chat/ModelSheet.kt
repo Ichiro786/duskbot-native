@@ -289,11 +289,12 @@ fun ModelSheet(
                         dark = dark,
                     )
 
-                    val fast = ModelCatalog.isFast(chosen)
+                    val defaultModel = catalog.ready.find { it.id == chosen.instanceId }?.defaultModel
+                    val fast = ModelCatalog.isFast(chosen.copy(model = chosen.model ?: defaultModel))
                     val alternative = catalog.ready.find { it.id == chosen.instanceId }?.let { engine ->
                         previousModel?.takeIf { old ->
                             fast && old.instanceId == engine.id && engine.usableModels.any {
-                                it.id == old.model && it.provider == selectedOption?.provider
+                                it.id == (old.model ?: engine.defaultModel) && it.provider == selectedOption?.provider
                             }
                         } ?: ModelCatalog.toggleFast(engine, chosen, liveSessionVariants)
                     }

@@ -91,6 +91,7 @@ internal data class OpenMenu(val anchor: Rect, val entries: List<MenuEntry>, val
 /** The app's one menu layer: [show] opens a frosted menu by the given anchor, drawn in the window so it blurs what is behind it. */
 @Stable
 class Menus {
+    internal var closingId by mutableStateOf<Long?>(null)
     private var counter = 0L
     internal var open by mutableStateOf<OpenMenu?>(null)
         private set
@@ -129,10 +130,10 @@ fun GlassDropdown(expanded: Boolean, onDismiss: () -> Unit, tag: String = "menu.
 
 @Composable
 fun MenuLayer(menus: Menus) {
+    val scope = rememberCoroutineScope()
     val open = menus.open ?: return
     val still = LocalDusk.current.reducedMotion
     val haptic = rememberHaptic()
-    val scope = rememberCoroutineScope()
     val shown = remember(open.id) { Animatable(if (still) 1f else 0f) }
     var closing by remember(open.id) { mutableStateOf(false) }
     val backdrop = LocalBackdrop.current
@@ -144,10 +145,11 @@ fun MenuLayer(menus: Menus) {
     fun close(then: () -> Unit = {}) {
         if (closing) return
         closing = true
+        menus.closingId = open.id
+        then()
         scope.launch {
             if (!still) shown.animateTo(0f, spring(dampingRatio = 1f, stiffness = 1_400f))
             menus.clear(open.id)
-            then()
         }
     }
     OverlayBack(shown, closing) { close() }

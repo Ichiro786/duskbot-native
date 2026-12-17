@@ -661,6 +661,7 @@ class Workspace(
 
     private fun resetLiveFromSnapshot(bots: List<Bot>, rooms: List<Room>) {
         _turnUpdates.value = buildMap {
+            rooms.filter { it.working }.forEach { put(it.threadId, "Working") }
             bots.filterNot { it.hidden }.forEach { bot ->
                 bot.tasks.filterNot { it.hidden }.forEach {
                     if (it.activity == "waiting-on-you") put(it.threadId, "Needs you")
@@ -794,8 +795,8 @@ class Workspace(
                     when {
                         parsed.hidden || task.hidden -> _turnUpdates.update { it - task.threadId }
                         task.activity == "waiting-on-you" -> progress(task.threadId, "Needs you")
-                        task.busy && previous in listOf(null, "Needs you") -> progress(task.threadId, "Working")
-                        !task.busy && previous == "Needs you" -> progress(task.threadId, "Done")
+                        task.busy && previous in listOf(null, "Needs you", "Done", "Stopped") -> progress(task.threadId, "Working")
+                        !task.busy && previous != null && previous != "Stopped" -> progress(task.threadId, "Done")
                     }
                 }
             }

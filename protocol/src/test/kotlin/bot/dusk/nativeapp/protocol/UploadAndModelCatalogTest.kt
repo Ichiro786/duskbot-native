@@ -12,6 +12,21 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 
 class UploadAndModelCatalogTest {
+    @Test fun desktopQueryHandlesBothHandshakeModes() {
+        assertEquals("ws://host/websockify?botId=a%2Bb&controlLeaseId=x%20y",
+            desktopUrl("ws://host/websockify", "a+b", "x y"))
+        assertEquals("ws://host/websockify?rfb=server&botId=a&controlLeaseId=b%26c",
+            desktopUrl("ws://host/websockify?rfb=server", "a", "b&c"))
+    }
+
+    @Test fun fastModeUsesEngineDefault() {
+        val models = listOf("other", "normal", "mini").map { ModelOption(it, it) }
+        val engine = Instance("test", "Test", "test", true, null, "normal", models, emptyList())
+        val fast = requireNotNull(ModelCatalog.toggleFast(engine, ModelSelection("test", null)))
+        assertEquals("mini", fast.model)
+        assertEquals("normal", ModelCatalog.toggleFast(engine, fast)?.model)
+    }
+
     @Test fun fastModeRespectsProviderAndAvailability() {
         val models = listOf(ModelOption("full", "Full", "p"), ModelOption("flash", "Flash", "other"),
             ModelOption("fast", "Fast", "p", custom = true), ModelOption("lite", "Lite", "p", orgBlocked = true),

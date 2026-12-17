@@ -227,14 +227,17 @@ fun Empty(title: String, body: String, modifier: Modifier = Modifier, action: (@
 @Composable
 fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
     badge: Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>? = null,
+    leading: (@Composable () -> Unit)? = null,
     trailing: @Composable () -> Unit = {}) {
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
-            .let { if (onClick != null) it.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else it }
+            .let { if (onClick != null) it.pressScale(press).clickable(interactionSource = press, indication = androidx.compose.foundation.LocalIndication.current, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else it }
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.let { it(); Spacer(Modifier.width(16.dp)) }
         if (icon != null) {
             Box(Modifier.size(40.dp).background(badge?.first ?: MaterialTheme.colorScheme.secondaryContainer,
                 if (badge == null) CircleShape else RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {

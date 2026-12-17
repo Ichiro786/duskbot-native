@@ -494,7 +494,9 @@ private fun Modifier.composerFocus(): Modifier {
 private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit,
     onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val expanded = state.picker || bot.dusk.nativeapp.ui.common.LocalMenus.current.open?.tag == ComposerTags.PICKER
+    val menus = bot.dusk.nativeapp.ui.common.LocalMenus.current
+    val active = menus.open?.takeIf { it.tag == ComposerTags.PICKER && menus.closingId != it.id }
+    val expanded = state.picker || active != null
     val plusLabel = if (expanded) "Close attachments" else "Add attachment"
     val still = LocalDusk.current.reducedMotion
     val open = animateFloatAsState(if (expanded) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
@@ -511,7 +513,7 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     Box(
         baseMod
             .drawBehind { drawRect(scheme.primary.copy(alpha = open.value)) }
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); state.picker = !state.picker }
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); if (active != null) menus.clear(active.id) else state.picker = !state.picker }
             .semantics { contentDescription = plusLabel }
             .testTag(ComposerTags.PLUS),
         contentAlignment = Alignment.Center,

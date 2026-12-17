@@ -115,11 +115,11 @@ internal fun readAppearance(p: Preferences): Appearance {
 /** Appearance and drafts. Only keys the user sets are written, so a new version's defaults never overwrite a choice. */
 class Settings(private val context: Context) {
     private fun shareKey(place: String) = androidx.datastore.preferences.core.stringSetPreferencesKey("share.$place")
-    fun shareBots(place: String) = context.store.data.map { it[shareKey(place)].orEmpty() }
-    suspend fun setShareBot(place: String, id: String, selected: Boolean) {
+    fun shareBots(place: String) = context.store.data.map { it[shareKey(place)] }
+    suspend fun setShareBot(place: String, id: String, selected: Boolean, defaults: Set<String> = emptySet()) {
         context.store.edit {
             val key = shareKey(place)
-            val ids = it[key].orEmpty()
+            val ids = it[key] ?: defaults
             it[key] = if (selected) ids + id else ids - id
         }
     }

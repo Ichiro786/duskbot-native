@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import bot.dusk.nativeapp.ui.common.pressScale
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,10 +48,11 @@ fun ControlPill(botName: String, control: ComputerControlState, enabled: Boolean
                     helpLine(botName, control.help, control.helpReason), style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
                 )
+                val source = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                 Row(
-                    Modifier.clip(RoundedCornerShape(50))
+                    Modifier.pressScale(source).border(1.dp, scheme.outlineVariant, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
                         .background(if (held) scheme.secondaryContainer else scheme.primary)
-                        .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (held) "Hand back" else "Take control") { if (held) onHandBack() else onTake() }
+                        .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, role = Role.Button, onClickLabel = if (held) "Hand back" else "Take control") { if (held) onHandBack() else onTake() }
                         .padding(horizontal = 18.dp, vertical = 14.dp)
                         .testTag(if (held) "control.handBack" else "control.take"),
                     verticalAlignment = Alignment.CenterVertically,

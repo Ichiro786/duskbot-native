@@ -130,12 +130,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val safe = draft.copy(text = draft.text.take(20_000))
         if (shortcut == null) { _shared.value = safe; return }
         shareJob = viewModelScope.launch {
-            val ws = workspace.first { it != null } ?: return@launch
-            val place = ws.saved.place.id
+            val place = places.first { it != null }?.places?.map { it.place.id }
+                ?.singleOrNull { shortcut.startsWith("share:$it:") }
+            if (place == null) {
+                _problems.tryEmit("That share target is unavailable.")
+                return@launch
+            }
+            switchTo(place)
+            val ws = workspace.value ?: return@launch
             val selected = settings.shareBots(place).first()
             val snapshot = ws.state.first { it.loaded }
             val bot = snapshot.bots.firstOrNull {
-                !it.hidden && it.id in selected && shareId(place, it.id) == shortcut
+                !it.hidden && (selected == null || it.id in selected) && shareId(place, it.id) == shortcut
             }
             if (bot == null || workspace.value !== ws) {
                 _problems.tryEmit("That share target is unavailable. Choose a bot in Settings.")

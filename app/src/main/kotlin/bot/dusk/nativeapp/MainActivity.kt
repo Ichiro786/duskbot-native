@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handle(intent)
     }
 
@@ -91,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: android.os.BadParcelableException) { null }
                 if (incoming == null) {
                     android.widget.Toast.makeText(this, "Share up to 10 readable files at once", android.widget.Toast.LENGTH_LONG).show()
-                } else if (incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && (shortcut != null || !model.handleLink(incoming.text, external = true)))) {
+                } else if (shortcut != null || incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text, external = true))) {
                     model.share(incoming, shortcut)
                 }
             }

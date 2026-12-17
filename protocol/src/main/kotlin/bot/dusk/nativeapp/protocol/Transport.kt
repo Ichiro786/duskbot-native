@@ -130,7 +130,7 @@ class DirectTransport(
     override val label get() = origin
 
     fun desktopSession(target: String, botId: String, lease: String, onStatus: (RfbStatus) -> Unit) =
-        RfbSession(RfbProtocol.websockifyUrl(origin, target, serverHandshake = true) + "&botId=$botId&controlLeaseId=$lease", token, onStatus, client)
+        RfbSession(desktopUrl(RfbProtocol.websockifyUrl(origin, target, serverHandshake = true), botId, lease), token, onStatus, client)
 
     override suspend fun call(method: String, path: String, headers: Map<String, String>, body: ByteArray?, stream: Boolean, timeoutMs: Long): Reply {
         require(path.startsWith("/") && !path.startsWith("//"))
@@ -154,4 +154,10 @@ class DirectTransport(
     }
 
     override fun close() {}
+}
+
+internal fun desktopUrl(base: String, botId: String, lease: String): String {
+    fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    val separator = if ('?' in base) '&' else '?'
+    return "$base${separator}botId=${encode(botId)}&controlLeaseId=${encode(lease)}"
 }

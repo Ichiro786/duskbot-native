@@ -9,6 +9,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
@@ -37,7 +44,9 @@ internal fun SecretField(
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false,
             imeAction = if (multiline) ImeAction.Default else if (next) ImeAction.Next else ImeAction.Done),
-        trailingIcon = { TextButton(onClick = { visible = !visible }, enabled = enabled) { Text(if (visible) "Hide" else "Show") } },
+        trailingIcon = { IconButton(onClick = { visible = !visible }, enabled = enabled) {
+            Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (visible) "Hide" else "Show")
+        } },
     )
 }
 
@@ -77,8 +86,10 @@ internal fun CredentialDialog(
             Text("Nothing was sent. Verify the new SHA-256 fingerprint with the owner of ${request.workspace} through another channel.")
             Text("Previous\n" + fingerprint(request.change.before))
             Text("New\n" + fingerprint(request.change.after))
-            TextButton(onClick = { checked = !checked }, enabled = !busy) {
-                Text(if (checked) "✓ Fingerprint matches" else "I checked the new fingerprint")
+            Surface(selected = checked, onClick = { checked = !checked }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+                color = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Text(if (checked) "✓ Fingerprint matches" else "I checked the new fingerprint", Modifier.padding(16.dp))
             }
         }
         return
