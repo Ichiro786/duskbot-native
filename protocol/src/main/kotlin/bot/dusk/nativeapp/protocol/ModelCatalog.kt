@@ -21,6 +21,27 @@ data class FilteredModelCatalog(
 )
 
 object ModelCatalog {
+    // Match server/turn-route.ts. Never cross providers to satisfy a speed preference.
+    private val fast = Regex("""(^|[-_/. ])(haiku|flash|mini|nano|lite|small|fast|instant|spark|turbo|air)(?=$|[-_/. \d])""", RegexOption.IGNORE_CASE)
+    fun isFast(selection: ModelSelection) = fast.containsMatchIn(selection.model.orEmpty()) ||
+        fast.containsMatchIn(selection.variant.orEmpty())
+
+    fun toggleFast(instance: Instance, current: ModelSelection, session: List<ModelVariant>? = null): ModelSelection? {
+        val model = instance.usableModels.find { it.id == current.model } ?: return null
+        val variants = session?.ifEmpty { null } ?: model.variants
+        val wantFast = !isFast(current)
+        if (!fast.containsMatchIn(model.id)) {
+            variants.firstOrNull { fast.containsMatchIn(it.id) == wantFast }?.let {
+                return current.copy(variant = it.id, effort = null)
+            }
+            if (!wantFast) return current.copy(variant = null)
+        }
+        val next = instance.usableModels.firstOrNull {
+            !it.custom && it.provider == model.provider && fast.containsMatchIn(it.id) == wantFast
+        } ?: return null
+        return selectModel(current.copy(variant = null), instance, next)
+    }
+
     private val EFFORT_LABELS = mapOf(
         "none" to "Off",
         "min" to "Min",

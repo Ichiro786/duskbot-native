@@ -49,11 +49,22 @@ data class VaultContents(
     val pushPrivateKey: String? = null,
 )
 
+internal class IdentityChange(val before: String, val after: String) : SealTrustError()
+
+internal class VerifyIdentity(val workspace: String, val change: IdentityChange, val confirm: suspend () -> Unit) : SealTrustError()
+
+internal fun VaultContents.replaceIdentity(pairing: SavedPlace, change: IdentityChange): VaultContents {
+    val current = places.singleOrNull {
+        it.place.id == pairing.place.id && it.token == pairing.token && it.sealIdentity == change.before
+    } ?: throw SealTrustError()
+    return copy(places = places.map { if (it === current) it.copy(sealIdentity = change.after) else it })
+}
+
 internal fun VaultContents.pinIdentity(pairing: SavedPlace, identity: String): VaultContents {
     val current = places.singleOrNull { it.place.id == pairing.place.id && it.token == pairing.token }
         ?: throw SealTrustError()
     if (current.sealIdentity == identity) return this
-    if (current.sealIdentity != null) throw SealTrustError()
+    if (current.sealIdentity != null) throw IdentityChange(current.sealIdentity, identity)
     return copy(places = places.map { if (it === current) it.copy(sealIdentity = identity) else it })
 }
 

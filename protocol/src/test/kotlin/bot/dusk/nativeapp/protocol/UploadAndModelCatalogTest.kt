@@ -12,6 +12,19 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 
 class UploadAndModelCatalogTest {
+    @Test fun fastModeRespectsProviderAndAvailability() {
+        val models = listOf(ModelOption("full", "Full", "p"), ModelOption("flash", "Flash", "other"),
+            ModelOption("fast", "Fast", "p", custom = true), ModelOption("lite", "Lite", "p", orgBlocked = true),
+            ModelOption("gpt-mini2", "Mini", "p"))
+        val instance = Instance("test", "Test", "test", true, null, null, models, emptyList())
+        val current = ModelSelection("test", "full")
+        val fast = requireNotNull(ModelCatalog.toggleFast(instance, current))
+        assertEquals("gpt-mini2", fast.model)
+        assertEquals(current, ModelCatalog.toggleFast(instance, fast))
+        assertNull(ModelCatalog.toggleFast(instance.copy(models = models.dropLast(1)), current))
+        assertEquals("fast", ModelCatalog.toggleFast(instance, current, listOf(ModelVariant("fast", "Fast")))?.variant)
+    }
+
 
     private fun pngBytes(): ByteArray = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,

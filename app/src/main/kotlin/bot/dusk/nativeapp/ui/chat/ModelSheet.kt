@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.ui.common.SettingRow
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -185,6 +186,7 @@ fun ModelSheet(
     var reload by remember { mutableIntStateOf(0) }
     var load by remember { mutableStateOf<ModelsLoad>(ModelsLoad.Loading) }
     var chosen by remember(bot.model) { mutableStateOf(bot.model ?: ModelSelection()) }
+    var previousModel by remember(bot.id, threadId) { mutableStateOf<ModelSelection?>(null) }
     var updateBotDefault by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
 
@@ -286,6 +288,24 @@ fun ModelSheet(
                         onManageProviders = onManageProviders?.let { cb -> { sheet.close { cb() } } },
                         dark = dark,
                     )
+
+                    val fast = ModelCatalog.isFast(chosen)
+                    val alternative = catalog.ready.find { it.id == chosen.instanceId }?.let { engine ->
+                        previousModel?.takeIf { old ->
+                            fast && old.instanceId == engine.id && engine.usableModels.any {
+                                it.id == old.model && it.provider == selectedOption?.provider
+                            }
+                        } ?: ModelCatalog.toggleFast(engine, chosen, liveSessionVariants)
+                    }
+                    SettingRow("Fast mode",
+                        alternative?.let { "Switch to " + (it.variant ?: it.model.orEmpty()) }
+                            ?: "No alternative from this provider") {
+                        androidx.compose.material3.Switch(checked = fast, enabled = alternative != null,
+                            onCheckedChange = { alternative?.let {
+                                previousModel = if (fast) null else chosen
+                                save(it)
+                            } })
+                    }
 
                     // Thinking / Reasoning Control (Effort levels OR Antigravity/ACP variants)
                     if (reasoning != null) {

@@ -666,7 +666,7 @@ private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifie
     val shown = !view.hasFrame || status !is LiveStatus.Live && status !is LiveStatus.Connecting && status !is LiveStatus.Starting
     AnimatedVisibility(shown, modifier, enter = if (still) EnterTransition.None else fadeIn(), exit = if (still) ExitTransition.None else fadeOut()) {
         Column(
-            Modifier.padding(24.dp).glass(RoundedCornerShape(28.dp)).padding(horizontal = 28.dp, vertical = 24.dp).testTag("browser.cover"),
+            Modifier.padding(24.dp).glass(RoundedCornerShape(32.dp)).padding(horizontal = 28.dp, vertical = 24.dp).testTag("browser.cover"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -688,7 +688,7 @@ private fun StatusCover(view: LiveView, name: String, retry: () -> Unit, modifie
                             LiveStatus.Asleep -> "The computer is asleep. Wake it, then try again."
                             is LiveStatus.Stopped -> current.reason
                             is LiveStatus.NeedsBrowser -> when {
-                                current.installing -> "Installing the browser on the computer… This can take a few minutes."
+                                current.installing -> "Installing on $name’s computer. You can return to chat while it finishes."
                                 current.error != null -> "The install didn't finish: ${current.error.trimEnd('.')}."
                                 !current.installable -> current.reason ?: "This computer can't install the browser by itself."
                                 else -> "$name's computer has no browser yet."

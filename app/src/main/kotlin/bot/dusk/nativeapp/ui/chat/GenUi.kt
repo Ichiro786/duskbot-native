@@ -8,6 +8,8 @@ package bot.dusk.nativeapp.ui.chat
  * promoted only once it settles.
  */
 sealed interface Gen {
+    data class Express(val root: ExpressNode) : Gen
+
     /** A plain markdown block, drawn as before. */
     data class Plain(val block: Block) : Gen
 
@@ -66,6 +68,8 @@ object GenUi {
                 }
             }
             out += when {
+                block is Block.Code && block.language.lowercase() in setOf("a2ui", "a2ui-express") ->
+                    ExpressParser.parse(block.code)?.let { Gen.Express(it) } ?: Gen.Plain(block)
                 block is Block.Table && compares(block) -> Gen.Compare(block.header, block.rows.map { pad(it, block.header.size) })
                 block is Block.Code && isDiff(block) -> diff(block.code)
                 block is Block.Code && block.code.lines().size > FOLD_LINES -> Gen.LongCode(block.language, block.code, block.code.lines().size)

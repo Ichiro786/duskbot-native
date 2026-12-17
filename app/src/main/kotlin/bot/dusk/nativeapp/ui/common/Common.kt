@@ -225,7 +225,9 @@ fun Empty(title: String, body: String, modifier: Modifier = Modifier, action: (@
 }
 
 @Composable
-fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
+fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
+    badge: Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>? = null,
+    trailing: @Composable () -> Unit = {}) {
     Row(
         modifier
             .fillMaxWidth()
@@ -234,8 +236,9 @@ fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = nul
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Box(Modifier.size(40.dp).background(badge?.first ?: MaterialTheme.colorScheme.secondaryContainer,
+                if (badge == null) CircleShape else RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = badge?.second ?: MaterialTheme.colorScheme.onSecondaryContainer)
             }
             Spacer(Modifier.width(16.dp))
         }

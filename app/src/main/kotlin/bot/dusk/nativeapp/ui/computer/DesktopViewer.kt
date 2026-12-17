@@ -1,5 +1,10 @@
 package bot.dusk.nativeapp.ui.computer
 
+import bot.dusk.nativeapp.protocol.desktopLease
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withTimeoutOrNull
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
@@ -171,23 +176,37 @@ fun DesktopViewerScreen(model: AppModel, botId: String?, onBack: () -> Unit) {
     VisibleEffect(*connectionKeys) {
         if (client == null || direct == null || desktopBot == null) return@VisibleEffect
         rfbStatus = RfbStatus.Connecting
+        val lease = java.util.UUID.randomUUID().toString()
         try {
-            val target = client.joinDesktop(desktopBot)
-            val session = direct.desktopSession(target) { if (isActive) rfbStatus = it }
-            connection = session
-            try {
-                session.connect()
-                awaitCancellation()
-            } finally {
-                connection = null
-                rfbStatus = RfbStatus.Disconnected
-                session.close()
+            check(client.desktopLease(desktopBot, lease, "take")) { "Another viewer holds control" }
+            coroutineScope {
+                launch {
+                    while (true) {
+                        delay(20_000)
+                        check(client.desktopLease(desktopBot, lease, "check")) { "Control expired" }
+                    }
+                }
+                val target = client.joinDesktop(desktopBot)
+                val session = direct.desktopSession(target, desktopBot, lease) { if (isActive) rfbStatus = it }
+                connection = session
+                try {
+                    session.connect()
+                    awaitCancellation()
+                } finally {
+                    connection = null
+                    rfbStatus = RfbStatus.Disconnected
+                    session.close()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val reason = ((e as? HttpError)?.answer as? JsonObject)?.str("error")
-            rfbStatus = RfbStatus.Failed(reason ?: "Desktop join failed")
+            rfbStatus = RfbStatus.Failed(reason ?: "Could not keep control. Retry when the desktop is available.")
+        } finally {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(3_000) { runCatching { client.desktopLease(desktopBot, lease, "release") } }
+            }
         }
     }
 

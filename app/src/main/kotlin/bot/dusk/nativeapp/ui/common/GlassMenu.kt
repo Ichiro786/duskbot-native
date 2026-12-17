@@ -86,7 +86,7 @@ data class MenuHeader(val label: String) : MenuEntry
 
 data object MenuDivider : MenuEntry
 
-internal data class OpenMenu(val anchor: Rect, val entries: List<MenuEntry>, val tag: String, val id: Long, val haze: HazeState? = null)
+internal data class OpenMenu(val anchor: Rect, val entries: List<MenuEntry>, val tag: String, val id: Long, val haze: HazeState? = null, val above: Boolean = false)
 
 /** The app's one menu layer: [show] opens a frosted menu by the given anchor, drawn in the window so it blurs what is behind it. */
 @Stable
@@ -95,8 +95,8 @@ class Menus {
     internal var open by mutableStateOf<OpenMenu?>(null)
         private set
 
-    fun show(anchor: Rect, entries: List<MenuEntry>, tag: String = "menu.glass", haze: HazeState? = null) {
-        open = OpenMenu(anchor, entries, tag, ++counter, haze)
+    fun show(anchor: Rect, entries: List<MenuEntry>, tag: String = "menu.glass", haze: HazeState? = null, above: Boolean = false) {
+        open = OpenMenu(anchor, entries, tag, ++counter, haze, above)
     }
 
     internal fun clear(id: Long) {
@@ -114,14 +114,14 @@ fun Modifier.menuAnchor(onBounds: (Rect) -> Unit): Modifier = onGloballyPosition
  * then, so [onDismiss] runs as it opens.
  */
 @Composable
-fun GlassDropdown(expanded: Boolean, onDismiss: () -> Unit, tag: String = "menu.glass", entries: () -> List<MenuEntry>) {
+fun GlassDropdown(expanded: Boolean, onDismiss: () -> Unit, tag: String = "menu.glass", above: Boolean = false, entries: () -> List<MenuEntry>) {
     val menus = LocalMenus.current
     val haze = LocalHaze.current
     var bounds by remember { mutableStateOf(Rect.Zero) }
     Spacer(Modifier.size(0.dp).onGloballyPositioned { bounds = (it.parentLayoutCoordinates ?: it).boundsInRoot() })
     LaunchedEffect(expanded) {
         if (expanded) {
-            menus.show(bounds, entries(), tag, haze)
+            menus.show(bounds, entries(), tag, haze, above)
             onDismiss()
         }
     }
@@ -221,11 +221,11 @@ fun MenuLayer(menus: Menus) {
                 }
             },
         ) { measurables, constraints ->
-            val card = measurables.first().measure(Constraints(maxWidth = constraints.maxWidth, maxHeight = (constraints.maxHeight - 2 * margin).roundToInt().coerceAtLeast(0)))
+            val card = measurables.first().measure(Constraints(maxWidth = constraints.maxWidth, maxHeight = ((if (open.above) anchor.top - gap else constraints.maxHeight.toFloat()) - 2 * margin).roundToInt().coerceAtLeast(0)))
             val rightSide = anchor.center.x > constraints.maxWidth / 2f
             val x = (if (rightSide) anchor.right - card.width else anchor.left).coerceIn(margin, (constraints.maxWidth - card.width - margin).coerceAtLeast(margin))
             val below = anchor.bottom + gap
-            val fitsBelow = below + card.height <= constraints.maxHeight - margin
+            val fitsBelow = !open.above && below + card.height <= constraints.maxHeight - margin
             val y = if (fitsBelow) below else (anchor.top - gap - card.height).coerceAtLeast(margin)
             origin = TransformOrigin(if (rightSide) 1f else 0f, if (fitsBelow) 0f else 1f)
             layout(constraints.maxWidth, constraints.maxHeight) { card.place(x.roundToInt(), y.roundToInt()) }

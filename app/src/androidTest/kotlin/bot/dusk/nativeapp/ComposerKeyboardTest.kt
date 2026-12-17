@@ -37,12 +37,16 @@ class ComposerKeyboardTest {
         rule.runOnUiThread { WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false) }
         rule.setContent {
             DuskTheme(Appearance()) {
-                Box(Modifier.fillMaxSize().imePadding()) {
-                    ComposerBar(
-                        state, working = false, enabled = true, placeholder = "Message",
-                        onSend = {}, onStop = {}, onPhotos = {}, onCamera = {}, onFiles = {}, onVoice = null,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
+                val menus = androidx.compose.runtime.remember { bot.dusk.nativeapp.ui.common.Menus() }
+                androidx.compose.runtime.CompositionLocalProvider(bot.dusk.nativeapp.ui.common.LocalMenus provides menus) {
+                    Box(Modifier.fillMaxSize().imePadding()) {
+                        ComposerBar(
+                            state, working = false, enabled = true, placeholder = "Message",
+                            onSend = {}, onStop = {}, onPhotos = {}, onCamera = {}, onFiles = {}, onVoice = null,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                        bot.dusk.nativeapp.ui.common.MenuLayer(menus)
+                    }
                 }
             }
         }
@@ -65,7 +69,7 @@ class ComposerKeyboardTest {
         assertEquals(before.bottom.value, after.bottom.value, 1f)
         saveShot("10-composer-keyboard-picker")
 
-        rule.onNodeWithTag(ComposerTags.PLUS).performClick()
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         rule.onNodeWithTag(ComposerTags.PICKER).assertDoesNotExist()
         field.assertIsFocused()

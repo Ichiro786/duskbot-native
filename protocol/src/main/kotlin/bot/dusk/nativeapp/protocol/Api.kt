@@ -469,6 +469,11 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
         })
     }
 
+    suspend fun providerSaved(botId: String, messageId: String, threadId: String) {
+        request("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/provided",
+            buildJsonObject { put("threadId", threadId) })
+    }
+
     suspend fun dismissSecretCard(botId: String, messageId: String, threadId: String) {
         request("POST", "/api/bots/${enc(botId)}/secret-cards/${enc(messageId)}/dismiss", buildJsonObject { put("threadId", threadId) })
     }
@@ -504,6 +509,7 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
         rev: Int,
         values: JsonObject? = null,
         sendId: String = UUID.randomUUID().toString(),
+        other: JsonObject? = null,
     ) {
         request("POST", "/api/bots/${enc(botId)}/messages", buildJsonObject {
             put("threadId", threadId)
@@ -513,6 +519,7 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
                 put("ref", ref)
                 put("rev", rev)
                 if (values != null && values.isNotEmpty()) put("values", values)
+                if (!other.isNullOrEmpty()) put("other", other)
             })
         })
     }

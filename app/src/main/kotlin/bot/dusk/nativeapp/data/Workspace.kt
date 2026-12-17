@@ -298,6 +298,12 @@ class Workspace(
     private val quotedRequested = ConcurrentHashMap.newKeySet<String>()
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
+    private val _turnUpdates = MutableStateFlow<Map<String, String>>(emptyMap())
+    val turnUpdates: StateFlow<Map<String, String>> = _turnUpdates
+    private fun progress(thread: String, status: String) {
+        if (_turnUpdates.value[thread] != status) _turnUpdates.update { it + (thread to status) }
+    }
+
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _notificationsRead = MutableSharedFlow<Pair<String, List<String>>>(extraBufferCapacity = 16)
@@ -654,6 +660,14 @@ class Workspace(
     }
 
     private fun resetLiveFromSnapshot(bots: List<Bot>, rooms: List<Room>) {
+        _turnUpdates.value = buildMap {
+            bots.filterNot { it.hidden }.forEach { bot ->
+                bot.tasks.filterNot { it.hidden }.forEach {
+                    if (it.activity == "waiting-on-you") put(it.threadId, "Needs you")
+                    else if (it.busy || it.activity == "working") put(it.threadId, "Working")
+                }
+            }
+        }
         clearing.values.forEach { it.cancel() }
         clearing.clear()
         val threads = buildMap<String, List<Message>> {
@@ -677,7 +691,6 @@ class Workspace(
         val previousRooms = _state.value.rooms.associateBy { it.id }
         val nextBots = connected.snapshot.bots.map { bot -> keepTranscript(bot, previous[bot.id]) }
         val nextRooms = connected.snapshot.rooms.map { room -> keepRoomTranscript(room, previousRooms[room.id]) }
-        resetLiveFromSnapshot(nextBots, nextRooms)
         heard = true
         _state.update {
             it.copy(
@@ -691,6 +704,7 @@ class Workspace(
                 working = emptySet(),
             ).withQueued()
         }
+        resetLiveFromSnapshot(nextBots, nextRooms)
     }
 
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
@@ -761,8 +775,8 @@ class Workspace(
                     val previousRooms = _state.value.rooms.associateBy { it.id }
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
                     val nextRooms = snapshot.rooms.map { r -> keepRoomTranscript(r, previousRooms[r.id]) }
-                    resetLiveFromSnapshot(nextBots, nextRooms)
                     _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control, working = emptySet()).withQueued() }
+                    resetLiveFromSnapshot(nextBots, nextRooms)
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -775,6 +789,15 @@ class Workspace(
                 val seen = _state.value.bots.firstOrNull { it.id == id }
                 val parsed = withContext(Dispatchers.Default) { Bot.from(frame.bot, seen) } ?: return
                 applyBot(frame, id, seen, parsed)
+                for (task in parsed.tasks) {
+                    val previous = _turnUpdates.value[task.threadId]
+                    when {
+                        parsed.hidden || task.hidden -> _turnUpdates.update { it - task.threadId }
+                        task.activity == "waiting-on-you" -> progress(task.threadId, "Needs you")
+                        task.busy && previous in listOf(null, "Needs you") -> progress(task.threadId, "Working")
+                        !task.busy && previous == "Needs you" -> progress(task.threadId, "Done")
+                    }
+                }
             }
 
             is Frame.BotDeleted -> _state.update { s -> s.copy(bots = s.bots.filterNot { it.id == frame.botId }) }
@@ -819,6 +842,10 @@ class Workspace(
             is Frame.NotificationsRead -> _notificationsRead.tryEmit(frame.threadId to frame.ids)
             is Frame.Notify -> {
                 val n = frame.notification
+                n.str("threadId")?.let { thread ->
+                    if (n.str("kind") in setOf("approval", "question", "sign-in", "secret", "ask"))
+                        progress(thread, "Needs you")
+                }
                 val botId = n.str("botId")
                 val roomId = n.str("groupId")
                 val bot = botId?.let { id -> _state.value.bots.firstOrNull { it.id == id } }
@@ -855,13 +882,28 @@ class Workspace(
             }
             "turn.started" -> {
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
+                progress(thread, "Working")
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
                 _liveArtifacts.update { it - thread }
                 _thinking.update { it - thread }
                 _state.update { it.copy(working = it.working + thread) }
             }
+            "item.started" -> if (thread in _state.value.working) {
+                progress(thread, if (frame.event.str("itemType") == "reasoning") "Thinking" else "Using a tool")
+            }
             "turn.progress" -> {
+                if (thread in _state.value.working) progress(thread, when (frame.activity) {
+                    "write" -> "Writing a file"
+                    "edit" -> "Editing a file"
+                    "read" -> "Reading a file"
+                    "command" -> "Running a command"
+                    "web" -> "Searching the web"
+                    "fetch" -> "Reading a page"
+                    "search" -> "Searching files"
+                    "tool" -> if (frame.toolName == "set_status") "Working" else "Using a tool"
+                    else -> "Working"
+                })
                 val draft = frame.artifactDraft
                 if (draft != null && thread in _state.value.working) {
                     _liveArtifacts.update { it + (thread to draft) }
@@ -870,11 +912,13 @@ class Workspace(
             "content.delta" -> if (frame.streamKind == "reasoning_text") {
                 val delta = frame.delta ?: return
                 if (thread !in _state.value.working) return
+                progress(thread, "Thinking")
                 _thinking.update { it + (thread to ((it[thread] ?: "") + delta).takeLast(8_000)) }
             } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
                 if (!streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working)) return
+                if (working) progress(thread, "Writing")
                 // Coalesce token bursts. Read the current buffers so a landed reply cannot reappear.
                 if (publishStream?.isActive != true) publishStream = scope.launch {
                     delay(16)
@@ -882,6 +926,7 @@ class Workspace(
                 }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
+                progress(thread, if (frame.type == "turn.completed") "Done" else "Stopped")
                 streamGuard.onTurnEnded(thread, frame.turnId)
                 _liveArtifacts.update { it - thread }
                 _state.update { it.copy(working = it.working - thread) }

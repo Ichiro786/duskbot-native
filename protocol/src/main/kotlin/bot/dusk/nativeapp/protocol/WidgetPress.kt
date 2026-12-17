@@ -53,6 +53,17 @@ object WidgetPress {
         }
     }
 
+    fun other(root: JsonObject, ref: String, edits: Map<String, String>, answers: Map<String, String>): JsonObject? {
+        if (ref == "cancel" || answers.isEmpty()) return null
+        val scoped = fields(scope(root, ref))
+        return buildJsonObject {
+            answers.forEach { (name, answer) ->
+                if (scoped[name] in setOf("Select", "RadioGroup") && edits[name] == "" && answer.isNotBlank())
+                    put(name, JsonPrimitive(answer.trim()))
+            }
+        }.takeIf { it.isNotEmpty() }
+    }
+
     /** The words a list item is pressed as: its first text. */
     fun firstText(node: JsonObject): String {
         node.str("value")?.takeIf { it.isNotBlank() }?.let { return it }

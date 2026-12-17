@@ -55,7 +55,34 @@ internal fun CredentialDialog(
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var verify by remember { mutableStateOf<bot.dusk.nativeapp.data.VerifyIdentity?>(null) }
     val close = { value = ""; onDismiss() }
+    verify?.let { request ->
+        fun fingerprint(key: String) = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }.chunked(8).joinToString(" ")
+        var checked by remember(request) { mutableStateOf(false) }
+        GlassDialog("Workspace identity changed", close, dismissible = !busy, scrollBody = true,
+            dismiss = DialogAction("Cancel", enabled = !busy, onClick = close),
+            confirm = DialogAction("Trust new identity", enabled = checked && !busy) {
+                busy = true
+                scope.launch {
+                    try {
+                        request.confirm()
+                        problem = "Identity updated. Enter the value again."
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { problem = "Identity was not updated. Check the pairing." }
+                    finally { busy = false; verify = null }
+                }
+            }) {
+            Text("Nothing was sent. Verify the new SHA-256 fingerprint with the owner of ${request.workspace} through another channel.")
+            Text("Previous\n" + fingerprint(request.change.before))
+            Text("New\n" + fingerprint(request.change.after))
+            TextButton(onClick = { checked = !checked }, enabled = !busy) {
+                Text(if (checked) "✓ Fingerprint matches" else "I checked the new fingerprint")
+            }
+        }
+        return
+    }
     GlassDialog(title, close, tag = tag, dismissible = !busy, scrollBody = true,
         dismiss = DialogAction("Cancel", enabled = !busy, onClick = close),
         confirm = DialogAction(if (busy) "Working…" else action, "$tag.confirm", enabled = !busy) {
@@ -70,6 +97,7 @@ internal fun CredentialDialog(
                     catch (e: Exception) {
                         problem = when (e) {
                             is CredentialProblem -> e.description
+                            is bot.dusk.nativeapp.data.VerifyIdentity -> { value = ""; verify = e; null }
                             is SealTrustError -> "Could not verify the workspace identity. Check with its owner before pairing again."
                             is HttpError -> when {
                                 (e.answer as? JsonObject)?.str("check") == "wrong_key" -> "The provider rejected this key. Check it and try again."
@@ -84,6 +112,7 @@ internal fun CredentialDialog(
             }
         },
     ) {
+        if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
         before(!busy)
         SecretField(value, { value = it; problem = null }, label, Modifier.testTag("$tag.input"), !busy, password)
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }

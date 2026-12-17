@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.shareId
 import bot.dusk.nativeapp.data.Phase3Prefs
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -363,7 +364,9 @@ private fun Conversation(
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val incoming by model.shared.collectAsStateWithLifecycle()
-    incoming?.let { draft ->
+    incoming?.takeIf { it.destination == null ||
+        (bot != null && bot.threadId == threadId && it.destination == shareId(ws.saved.place.id, bot.id))
+    }?.let { draft ->
         val lifecycleState by lifecycle.currentStateAsState()
         if (lifecycleState == Lifecycle.State.RESUMED && composer.restored && composer.editing == null) {
             fun accept() {
@@ -611,7 +614,7 @@ private fun Conversation(
                         )
                         message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
                         message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin, openMcp = openMcp)
-                        message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
+                        message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId, onOpenThread = openThread)
                         message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.artifact != null -> ArtifactCardView(
                             card = message.artifact!!,
@@ -896,7 +899,11 @@ private fun Conversation(
             onJump = { id -> focus = id to (focus?.second ?: 0) + 1 },
             onUnpin = if (online && pinnedId != null) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
         )
-        if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
+        if (roomOpen && room != null) {
+            val full by ws.state.collectAsStateWithLifecycle()
+            RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false },
+                allBots = full.bots.filterNot { it.hidden }, onDeleted = { roomOpen = false; onBack() })
+        }
     }
     }
 

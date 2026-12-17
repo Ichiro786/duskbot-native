@@ -1,0 +1,67 @@
+package bot.dusk.nativeapp
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.lifecycle.viewModelScope
+import bot.dusk.nativeapp.data.NoticeRules
+import bot.dusk.nativeapp.protocol.NotificationRoute
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+internal fun AppModel.watchTurns(app: Application) {
+    val manager = app.getSystemService(NotificationManager::class.java)
+    viewModelScope.launch {
+        workspace.collectLatest { ws ->
+            if (ws == null) return@collectLatest
+            val env = ws.saved.place.environmentId
+            val shown = mutableMapOf<String, String>()
+            fun cancel(thread: String) = manager.cancel("turn:$env:$thread", 1)
+            try {
+                ws.turnUpdates.collect { updates ->
+                    for (thread in shown.keys - updates.keys) {
+                        cancel(thread)
+                        shown.remove(thread)
+                    }
+                    for ((thread, status) in updates) {
+                        if (shown[thread] == status) continue
+                        val state = ws.state.value
+                        val agent = state.bots.find { it.threadId == thread || it.tasks.any { t -> t.threadId == thread } }
+                        val room = state.rooms.find { it.threadId == thread }
+                        val title = agent?.name ?: room?.name ?: continue
+                        val done = status == "Done" || status == "Stopped"
+                        if (done && thread !in shown) continue
+                        val ask = status == "Needs you"
+                        if (!NoticeRules.allows(agent?.id, if (ask) "ask" else "turn", false) ||
+                            (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
+                            if (shown.remove(thread) != null) cancel(thread)
+                            continue
+                        }
+                        val uri = Uri.parse(NotificationRoute.buildOpenUri(agent?.id, room?.id, thread, env))
+                        val intent = PendingIntent.getActivity(app, 0, Intent(Intent.ACTION_VIEW, uri, app, MainActivity::class.java),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                        val builder = NotificationCompat.Builder(app, "turns")
+                            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(status)
+                            .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(!done)
+                            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(done)
+                            .setTimeoutAfter(if (done) 6_000L else 1_800_000L)
+                        if (!done && Build.VERSION.SDK_INT >= 36) {
+                            builder.setRequestPromotedOngoing(true).setShortCriticalText(status.take(7))
+                            if (!ask) builder.setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
+                        } else if (!done && !ask) builder.setProgress(0, 0, true)
+                        manager.notify("turn:$env:$thread", 1, builder.build())
+                        shown[thread] = status
+                    }
+                }
+            } finally {
+                shown.keys.forEach(::cancel)
+            }
+        }
+    }
+}

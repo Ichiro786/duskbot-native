@@ -170,12 +170,51 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     val profile = account.profile
     val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
+    val ws = workspace
+    val bots = ws?.state?.collectAsStateWithLifecycle()?.value?.bots.orEmpty().filterNot { it.hidden }
+    val place = ws?.saved?.place?.id
+    val selected = remember(place) { place?.let { model.settings.shareBots(it) } }
+        ?.collectAsStateWithLifecycle(emptySet())?.value.orEmpty()
+    val limit = remember { androidx.core.content.pm.ShortcutManagerCompat.getMaxShortcutCountPerActivity(context) }
+    val count = bots.count { it.id in selected }
+    var picker by remember(place) { mutableStateOf<String?>(null) }
+    var modelBot by remember(place) { mutableStateOf<String?>(null) }
+    if (ws != null && place != null) {
+        picker?.let { kind ->
+            val sharing = kind == "share"
+            GlassDialog(if (sharing) "Direct Share" else "Model settings", { picker = null },
+                confirm = DialogAction("Done") { picker = null }, scrollBody = true) {
+                Text(if (sharing) "Choose up to $limit bots. Android ranks the suggestions. You review drafts before sending."
+                    else "Choose a bot to change its model, Fast mode or reasoning.")
+                if (bots.isEmpty()) Text("No bots available")
+                bots.forEach { bot ->
+                    val checked = bot.id in selected
+                    val allowed = !sharing || checked || count < limit
+                    val toggle = {
+                        if (sharing) scope.launch { model.settings.setShareBot(place, bot.id, !checked) }
+                        else { picker = null; modelBot = bot.id }
+                        Unit
+                    }
+                    SettingRow(bot.name, if (sharing) null else bot.model?.model ?: "Default",
+                        onClick = if (allowed) toggle else null) {
+                        if (sharing) Switch(checked, { toggle() }, enabled = allowed)
+                    }
+                }
+            }
+        }
+        bots.find { it.id == modelBot }?.let { agent ->
+            bot.dusk.nativeapp.ui.chat.ModelSheet(ws, agent, agent.threadId, { modelBot = null }, model.settings)
+        }
+    }
+    val motion = bot.dusk.nativeapp.ui.theme.motion
     class Entry(val section: String, val title: String, val detail: String, val icon: ImageVector,
                 val route: String, val keywords: String = "", val tag: String? = null)
     val rows = buildList {
         add(Entry("Account & places", profile?.name ?: profile?.email ?: "Sign in to dusk", profile?.email ?: "Account and cloud access", Icons.Rounded.AccountCircle, Routes.ACCOUNT, "profile email sign in"))
         add(Entry("Account & places", "Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" } ?: "Pair a workspace", Icons.Rounded.Computer, Routes.PLACES, "instabox wake"))
         if (workspace != null) {
+            add(Entry("Bots & AI", "Direct Share", "$count of $limit shortcuts selected", Icons.Rounded.Groups, "share", "android share sheet agent"))
+            add(Entry("Bots & AI", "Model settings", "Fast mode, models and reasoning by bot", Icons.Rounded.Tune, "models", "speed picker"))
             add(Entry("Bots & AI", "Providers", "API keys, accounts and models", Icons.Rounded.Hub, Routes.PROVIDERS))
             add(Entry("Bots & AI", "Bot templates", "Create bots or import a team backup", Icons.Rounded.Groups, Routes.TEMPLATES))
             add(Entry("Bots & AI", "Routines", "Schedules and run history", Icons.Rounded.Schedule, Routes.routines()))
@@ -211,9 +250,27 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
             filtered.groupBy { it.section }.forEach { (section, entries) ->
                 item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
                 items(entries, key = { it.route }) { row ->
-                    val modifier = if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()
-                    SettingRow(row.title, row.detail, row.icon, modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
-                        if (row.route == "permission") notificationSettings() else open(row.route)
+                    val first = row == entries.first()
+                    val last = row == entries.last()
+                    val top = if (first) 26.dp else 5.dp
+                    val bottom = if (last) 26.dp else 5.dp
+                    val shape = RoundedCornerShape(top, top, bottom, bottom)
+                    val modifier = Modifier.animateItem(motion.effectsFast(), motion.offset, motion.effectsFast())
+                        .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
+                        .background(if (first) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer)
+                    val colors = MaterialTheme.colorScheme
+                    val badge = when (section) {
+                        "Bots & AI", "Appearance" -> colors.tertiaryContainer to colors.onTertiaryContainer
+                        "Account & places", "Connections" -> colors.primaryContainer to colors.onPrimaryContainer
+                        else -> colors.secondaryContainer to colors.onSecondaryContainer
+                    }
+                    SettingRow(row.title, row.detail, row.icon, badge = badge,
+                        modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
+                        when (row.route) {
+                            "permission" -> notificationSettings()
+                            "share", "models" -> picker = row.route
+                            else -> open(row.route)
+                        }
                     })
                 }
             }

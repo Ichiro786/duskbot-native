@@ -5,6 +5,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenUiTest {
+    @Test fun expressSupportsNestedForwardReferencesAndRejectsCycles() {
+        val source = """root = Card(child=Column([title,Divider(),Row([Text("A"),Text("B")])]))
+            title = Text("Header")"""
+        val result = GenUi.shape(listOf(Block.Code("a2ui-express", source))).single() as Gen.Express
+        assertEquals("Header", result.root.children.single().children.first().text)
+        for (bad in listOf("root = Card(root)", "root = Button(", "root = Link(url)", "root = unknown")) {
+            assertTrue(GenUi.shape(listOf(Block.Code("a2ui", bad))).single() is Gen.Plain)
+        }
+    }
+
     private fun shape(md: String) = GenUi.shape(Markdown.blocks(md))
 
     @Test fun taskListBecomesTimeline() {

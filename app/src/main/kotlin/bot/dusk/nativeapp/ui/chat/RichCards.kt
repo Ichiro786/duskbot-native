@@ -1,5 +1,10 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.protocol.addProviderKey
+import bot.dusk.nativeapp.protocol.keyProviders
+import bot.dusk.nativeapp.ui.common.CredentialProblem
+import androidx.compose.animation.animateContentSize
+import bot.dusk.nativeapp.ui.theme.motion
 import bot.dusk.nativeapp.ui.common.CredentialDialog
 import bot.dusk.nativeapp.data.emailError
 import androidx.compose.ui.autofill.ContentType
@@ -105,6 +110,7 @@ internal fun CardShell(
             .fillMaxWidth()
             .clip(RoundedCornerShape(28.dp))
             .background(scheme.surfaceContainerHigh)
+            .animateContentSize(motion.size)
             .padding(18.dp)
             .testTag(tag),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -244,15 +250,38 @@ fun SecretCardView(
             secret.dismissed -> SettledLine("Not provided", positive = false)
             botId == null -> SettledLine("Provide this credential on the computer", positive = false)
             !secret.isCustom -> {
-                Text(
-                    "Add a provider connection under Settings → Providers → Add API key. This request must be completed on the computer.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-                TextButton(
-                    onClick = { workspace.dismissSecret(botId, message.id, threadId) },
-                    modifier = Modifier.align(Alignment.End).testTag("card.secret.dismiss"),
-                ) { Text("Not now") }
+                val provider = secret.target.removeSuffix("ApiKey")
+                val supported = secret.target.endsWith("ApiKey") && provider in setOf(
+                    "openai", "anthropic", "openrouter", "mistral", "cerebras", "groq", "greenference", "meta", "deepseek", "xai")
+                var saved by remember(message.id, secret.requestKey) { mutableStateOf(false) }
+                var error by remember(message.id) { mutableStateOf<String?>(null) }
+                val scope = rememberCoroutineScope()
+                suspend fun finish() {
+                    try {
+                        checkNotNull(workspace.client).providerSaved(botId, message.id, threadId)
+                        submitted = true
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { error = "Key saved. The workspace has not confirmed the request yet." }
+                }
+                when {
+                    saved -> TextButton(onClick = { scope.launch { finish() } }) { Text("Retry confirmation") }
+                    supported -> Button(onClick = { entering = true }, modifier = Modifier.testTag("card.secret.save")) {
+                        Text("Enter $provider API key")
+                    }
+                    else -> Text("This credential requires the workspace's desktop store.")
+                }
+                error?.let { Text(it, color = scheme.error) }
+                if (entering) CredentialDialog("Connect $provider", "API key", "card.secret", { entering = false },
+                    before = { Text("Save this provider connection on ${workspace.saved.shown}.") }) { key ->
+                    val client = checkNotNull(workspace.client)
+                    if (client.keyProviders().none { it.id == provider && it.fields.all { field -> field.optional } })
+                        throw CredentialProblem("This provider needs setup in Settings first.")
+                    client.addProviderKey(provider, key)
+                    saved = true
+                    finish()
+                }
+                TextButton(onClick = { workspace.dismissSecret(botId, message.id, threadId) },
+                    modifier = Modifier.testTag("card.secret.dismiss")) { Text("Not now") }
             }
             else -> {
                 Button(onClick = { entering = true }, modifier = Modifier.testTag("card.secret.save")) { Text("Enter securely") }
@@ -327,6 +356,7 @@ fun ConnectorCardView(
             .fillMaxWidth()
             .clip(RoundedCornerShape(28.dp))
             .background(scheme.surfaceContainerHigh)
+            .animateContentSize(motion.size)
             .padding(18.dp)
             .testTag("card.connector"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -481,6 +511,7 @@ fun WidgetCardView(
     val root = widget.root
     val title = root.str("title") ?: root.str("statusText") ?: "Widget"
     val caption = root.str("caption")
+    val other = remember(message.id, widget.rev) { mutableStateMapOf<String, String>() }
     val values = remember(message.id, widget.rev) { mutableStateMapOf<String, String>() }
     var sentLabel by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
     var refusal by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
@@ -505,7 +536,8 @@ fun WidgetCardView(
         if (sentLabel != null) return
         // Only the pressed node's form, typed as the server checks it: a toggle as true/false, the rest as text.
         val formValues = WidgetPress.values(root, ref, values)
-        val press = "$ref\u0000$formValues"
+        val typed = WidgetPress.other(root, ref, values, other)
+        val press = "$ref\u0000$formValues\u0000$typed"
         val sendId = unanswered?.takeIf { it.first == press }?.second ?: java.util.UUID.randomUUID().toString()
         sentLabel = label
         refusal = null
@@ -513,7 +545,7 @@ fun WidgetCardView(
             val client = workspace.client
             if (client == null) { sentLabel = null; refusal = "Not connected. Try again when the workspace is back."; return@launch }
             try {
-                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues, sendId)
+                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues, sendId, typed)
                 unanswered = null
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -539,7 +571,7 @@ fun WidgetCardView(
         } else {
             val children = root.arr("children")?.mapNotNull { it as? JsonObject }.orEmpty()
             children.forEach { node ->
-                WidgetNodeView(node, values, onAction = ::trigger)
+                WidgetNodeView(node, values, other, onAction = ::trigger)
             }
             refusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error, modifier = Modifier.testTag("card.widget.error")) }
             val confirm = root.obj("confirm")
@@ -570,6 +602,7 @@ fun WidgetCardView(
 private fun WidgetNodeView(
     node: JsonObject,
     values: MutableMap<String, String>,
+    other: MutableMap<String, String>,
     onAction: (ref: String, label: String, action: JsonObject?) -> Unit,
     depth: Int = 0,
 ) {
@@ -590,7 +623,7 @@ private fun WidgetNodeView(
         "Divider" -> HorizontalDivider(color = scheme.outlineVariant)
         "Spacer" -> Spacer(Modifier.height(8.dp))
         "Row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
         "ListViewItem" -> {
             // An item with its own action is pressed as its first text, as the desktop records it.
@@ -600,10 +633,10 @@ private fun WidgetNodeView(
                     .let { if (action != null) it.clickable(role = Role.Button) { onAction(id, WidgetPress.firstText(node), action) }.testTag("card.widget.item") else it }
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) { children.forEach { WidgetNodeView(it, values, onAction, depth + 1) } }
+            ) { children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) } }
         }
         "Col", "Box", "Form" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
         "Button" -> {
             val label = node.str("label") ?: "Select"
@@ -649,17 +682,18 @@ private fun WidgetNodeView(
                         val optVal = opt.str("value") ?: return@forEach
                         val optLabel = opt.str("label") ?: optVal
                         val picked = current == optVal
-                        if (picked) Button(onClick = { values[name] = optVal }) { Text(optLabel) }
-                        else OutlinedButton(onClick = { values[name] = optVal }) { Text(optLabel) }
+                        if (picked) Button(onClick = { other.remove(name); values[name] = optVal }) { Text(optLabel) }
+                        else OutlinedButton(onClick = { other.remove(name); values[name] = optVal }) { Text(optLabel) }
                     }
                 }
+                OtherAnswer(node, name, values, other)
             }
         }
-        in WidgetNodes.handled -> WidgetExtraNode(node, values) { WidgetNodeView(it, values, onAction, depth + 1) }
+        in WidgetNodes.handled -> WidgetExtraNode(node, values, other) { WidgetNodeView(it, values, other, onAction, depth + 1) }
         else -> {
             val fallback = node.str("value") ?: node.str("label")
             if (!fallback.isNullOrBlank()) Text(fallback, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Default)
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
     }
 }

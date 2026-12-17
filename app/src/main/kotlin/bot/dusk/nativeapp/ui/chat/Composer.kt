@@ -126,7 +126,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -160,10 +159,7 @@ import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import bot.dusk.nativeapp.ui.common.Haptic
-import bot.dusk.nativeapp.ui.common.pressScale
 import bot.dusk.nativeapp.ui.common.rememberHaptic
-import bot.dusk.nativeapp.ui.theme.Cookie4
-import bot.dusk.nativeapp.ui.theme.Cookie9
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
@@ -340,20 +336,6 @@ fun ComposerBar(
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val m = motion
-        AnimatedVisibility(
-            state.picker,
-            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
-            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).padding(10.dp).testTag(ComposerTags.PICKER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PickerOption(Icons.Rounded.PhotoLibrary, "Photos", "Photo picker", Cookie9, Modifier.weight(1f)) { state.picker = false; onPhotos() }
-                PickerOption(Icons.Rounded.PhotoCamera, "Camera", "Take photo", RoundedCornerShape(22.dp), Modifier.weight(1f)) { state.picker = false; onCamera() }
-                PickerOption(Icons.Rounded.Description, "Files", "Any document", Cookie4, Modifier.weight(1f)) { state.picker = false; onFiles() }
-            }
-        }
         val live = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
             ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.AutoMirrored.Rounded.Reply }
         // Keep the last banner while it animates out so the text doesn't vanish mid-collapse.
@@ -457,7 +439,7 @@ fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    PlusButton(state = state, enabled = enabled && state.editing == null, compact = true, haptic = haptic)
+                    PlusButton(state = state, enabled = enabled && state.editing == null, compact = true, haptic = haptic, onPhotos, onCamera, onFiles)
                     ModelChip(
                         selection = model,
                         instances = instances,
@@ -475,7 +457,7 @@ fun ComposerBar(
             }
         } else {
             Row(verticalAlignment = Alignment.Bottom) {
-                PlusButton(state = state, enabled = enabled && state.editing == null, compact = false, haptic = haptic)
+                PlusButton(state = state, enabled = enabled && state.editing == null, compact = false, haptic = haptic, onPhotos, onCamera, onFiles)
                 Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.weight(1f).heightIn(min = 56.dp).glass(RoundedCornerShape(28.dp), style = LocalDusk.current.chat).padding(start = 20.dp, end = 4.dp),
@@ -509,13 +491,15 @@ private fun Modifier.composerFocus(): Modifier {
 }
 
 @Composable
-private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit) {
+private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit,
+    onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val plusLabel = if (state.picker) "Close attachments" else "Add attachment"
+    val expanded = state.picker || bot.dusk.nativeapp.ui.common.LocalMenus.current.open?.tag == ComposerTags.PICKER
+    val plusLabel = if (expanded) "Close attachments" else "Add attachment"
     val still = LocalDusk.current.reducedMotion
-    val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
+    val open = animateFloatAsState(if (expanded) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
     val size = if (compact) 48.dp else 56.dp
-    val corner by animateDpAsState(if (state.picker) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
+    val corner by animateDpAsState(if (expanded) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
     val plusShape = remember {
         RoundedCornerShape(object : CornerSize {
             override fun toPx(shapeSize: Size, density: Density) = with(density) { corner.toPx() }
@@ -532,6 +516,13 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
             .testTag(ComposerTags.PLUS),
         contentAlignment = Alignment.Center,
     ) {
+        GlassDropdown(state.picker, { state.picker = false }, ComposerTags.PICKER, above = true) {
+            listOf(
+                MenuAction("Photos", Icons.Rounded.PhotoLibrary, "composer.photos", onClick = onPhotos),
+                MenuAction("Camera", Icons.Rounded.PhotoCamera, "composer.camera", onClick = onCamera),
+                MenuAction("Files", Icons.Rounded.Description, "composer.files", onClick = onFiles),
+            )
+        }
         Icon(
             painter = rememberVectorPainter(Icons.Rounded.Add),
             contentDescription = null,
@@ -595,25 +586,6 @@ private fun SendOrStopButton(
                 MenuAction("Stop and restart", Icons.Rounded.RestartAlt, "followUp.restart", destructive = true) { menu = false; haptic(Haptic.CONFIRM); onSendAs(FollowUp.RESTART) },
             )
         }
-    }
-}
-
-@Composable
-private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: Shape, modifier: Modifier, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val press = remember { MutableInteractionSource() }
-    Column(
-        modifier.pressScale(press, 0.94f).clip(RoundedCornerShape(26.dp)).background(scheme.surfaceContainerLowest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.9f))
-            .composerFocus().clickable(press, LocalIndication.current, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(Modifier.size(60.dp).clip(shape).background(scheme.primaryContainer), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = scheme.onPrimaryContainer)
-        }
-        Spacer(Modifier.size(10.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
