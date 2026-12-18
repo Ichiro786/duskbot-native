@@ -1,6 +1,26 @@
 package bot.dusk.nativeapp.ui.settings
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.snapshotFlow
+import bot.dusk.nativeapp.ui.theme.TrackScrolling
+import androidx.compose.ui.draw.clipToBounds
 import bot.dusk.nativeapp.data.Workspace
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import bot.dusk.nativeapp.ui.theme.LocalHaze
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import bot.dusk.nativeapp.ui.common.ConnectionBanner
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -257,43 +277,105 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("settings")) {
         GlassTopBar("Settings", onBack)
         workspace?.let { WorkspaceBanner(it) }
-        androidx.compose.material3.TextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).glass(RoundedCornerShape(50), style = style).testTag("settings.search"),
-            singleLine = true, shape = RoundedCornerShape(50), placeholder = { Text("Search settings") },
-            colors = androidx.compose.material3.TextFieldDefaults.colors(
-                focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
-        val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
-        if (filtered.isEmpty()) Empty("No matching settings", "Try another search.", Modifier.fillMaxWidth())
-        LazyColumn(Modifier.testTag("settings.list")) {
-            filtered.groupBy { it.section }.forEach { (section, entries) ->
-                item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
-                items(entries, key = { it.route }) { row ->
-                    val first = row == entries.first()
-                    val last = row == entries.last()
-                    val top = if (first) 26.dp else 5.dp
-                    val bottom = if (last) 26.dp else 5.dp
-                    val shape = RoundedCornerShape(top, top, bottom, bottom)
-                    val modifier = Modifier.animateItem(motion.effectsFast(), motion.offset, motion.effectsFast())
-                        .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
-                        .background(surface)
-                    val colors = MaterialTheme.colorScheme
-                    val badge = when (section) {
-                        "Bots & AI", "Appearance" -> colors.tertiaryContainer to colors.onTertiaryContainer
-                        "Account & places", "Connections" -> colors.primaryContainer to colors.onPrimaryContainer
-                        else -> colors.secondaryContainer to colors.onSecondaryContainer
+        val list = rememberLazyListState()
+        val haze = remember { HazeState() }
+        val density = LocalDensity.current
+        var searchHeightDp by rememberSaveable { mutableFloatStateOf(68f) }
+        val searchHeight = searchHeightDp.dp
+        val focusManager = LocalFocusManager.current
+        var focused by remember { mutableStateOf(false) }
+        var hidden by rememberSaveable { mutableStateOf(false) }
+        val searching = focused || query.isNotEmpty()
+        val state = remember(list, density) { SearchScroll(density.density, hidden) }
+        LaunchedEffect(list, state) {
+            snapshotFlow { !list.canScrollBackward }.collect { atTop ->
+                if (atTop) {
+                    state.reset()
+                    hidden = false
+                }
+            }
+        }
+        LaunchedEffect(searching, state) {
+            if (searching) {
+                state.reset()
+                hidden = false
+            }
+        }
+        val scroll = remember(list, state, focusManager) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    val clearFocus = state.scroll(
+                        consumed.y, source == NestedScrollSource.UserInput, focused, query, !list.canScrollBackward
+                    )
+                    if (clearFocus) {
+                        focusManager.clearFocus()
+                        focused = false
                     }
-                    SettingRow(row.title, row.detail, row.icon, badge = badge,
-                        modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
-                        when (row.route) {
-                            "permission" -> notificationSettings()
-                            "share", "models" -> picker = row.route
-                            else -> open(row.route)
+                    hidden = state.hidden
+                    return Offset.Zero
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+            val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
+            LazyColumn(
+                Modifier.fillMaxSize().nestedScroll(scroll).hazeSource(haze).testTag("settings.list"),
+                state = list,
+                contentPadding = PaddingValues(top = searchHeight + 8.dp, bottom = 16.dp),
+            ) {
+                filtered.groupBy { it.section }.forEach { (section, entries) ->
+                    item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
+                    items(entries, key = { it.route }) { row ->
+                        val first = row == entries.first()
+                        val last = row == entries.last()
+                        val top = if (first) 26.dp else 5.dp
+                        val bottom = if (last) 26.dp else 5.dp
+                        val shape = RoundedCornerShape(top, top, bottom, bottom)
+                        val modifier = Modifier.animateItem(motion.effectsFast(), motion.offset, motion.effectsFast())
+                            .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
+                            .background(surface)
+                        val colors = MaterialTheme.colorScheme
+                        val badge = when (section) {
+                            "Bots & AI", "Appearance" -> colors.tertiaryContainer to colors.onTertiaryContainer
+                            "Account & places", "Connections" -> colors.primaryContainer to colors.onPrimaryContainer
+                            else -> colors.secondaryContainer to colors.onSecondaryContainer
                         }
-                    })
+                        SettingRow(row.title, row.detail, row.icon, badge = badge,
+                            modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
+                            when (row.route) {
+                                "permission" -> notificationSettings()
+                                "share", "models" -> picker = row.route
+                                else -> open(row.route)
+                            }
+                        })
+                    }
+                }
+            }
+            TrackScrolling(list)
+            if (filtered.isEmpty()) Empty("No matching settings", "Try another search.", Modifier.fillMaxWidth().padding(top = searchHeight + 16.dp))
+            CompositionLocalProvider(LocalHaze provides haze) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = searching || !hidden || !list.canScrollBackward,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    enter = slideInVertically(motion.offset) { -it } + fadeIn(motion.effectsFast()),
+                    exit = slideOutVertically(motion.offset) { -it } + fadeOut(motion.effectsFast()),
+                ) {
+                    Box(Modifier.fillMaxWidth()
+                        .onSizeChanged { searchHeightDp = with(density) { it.height.toDp().value } }
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)) {
+                        androidx.compose.material3.TextField(query, { query = it }, Modifier.fillMaxWidth()
+                            .onFocusChanged { focused = it.hasFocus }
+                            .glass(RoundedCornerShape(50), elevated = style != Preset.Ink,
+                                surface = bot.dusk.nativeapp.ui.theme.Surface.Floating, style = style).testTag("settings.search"),
+                            singleLine = true, shape = RoundedCornerShape(50), placeholder = { Text("Search settings") },
+                            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                                focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
+                    }
                 }
             }
         }
