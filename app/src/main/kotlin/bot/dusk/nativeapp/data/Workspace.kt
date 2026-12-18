@@ -49,6 +49,8 @@ import bot.dusk.nativeapp.protocol.int
 import bot.dusk.nativeapp.protocol.arr
 import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.protocol.bool
+import bot.dusk.nativeapp.protocol.steerRoomQueued
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -1132,7 +1134,21 @@ class Workspace(
             // Snapshot only persisted sends. Never hold the disk lock while waiting for the network.
             val batch = writing.withLock { Outbox(queued.filterNot { it.failed }) }
             batch.flush(
-                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp) },
+                send = {
+                    val receipt = client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp)
+                    val room = it.roomId
+                    val queuedId = receipt.str("queueId")
+                    if (room != null && receipt.bool("queued") == true) {
+                        // Delivery already succeeded. Never retry a send because steering failed.
+                        val steered = try {
+                            queuedId != null && it.mentions.isEmpty() && it.followUp != "queue" &&
+                                client.steerRoomQueued(room, it.threadId, queuedId).bool("steered") == true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) { false }
+                        if (!steered) _errors.tryEmit("Follow-up queued for the next turn")
+                    }
+                },
                 report = { result ->
                     persist {
                         remove(result.item.sendId)
@@ -1163,7 +1179,7 @@ class Workspace(
         }
     }
 
-    fun answer(botId: String, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
+    fun answer(botId: String?, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
 
     fun loadThread(botId: String, threadId: String) = act { client ->
         val heldIds = _state.value.bots.firstOrNull { it.id == botId && it.threadId == threadId }
@@ -1351,9 +1367,17 @@ class Workspace(
         return room
     }
 
-    fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null) = act { client ->
-        val room = client.patchRoom(roomId, name, memberIds, responder) ?: return@act
-        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId) Room.from(room.raw, it) ?: it else it }) }
+    fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null,
+        done: (Boolean, Boolean) -> Unit = { _, _ -> },
+    ) {
+        var queuedChange = false
+        actThen({ accepted -> done(accepted, queuedChange) }) { client ->
+            val room = client.patchRoom(roomId, name, memberIds, responder) {
+                queuedChange = true
+                _errors.tryEmit("Room changes will apply after this turn")
+            } ?: error("Room change was not confirmed")
+            _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId) Room.from(room.raw, it) ?: it else it }) }
+        }
     }
 
     fun patchBot(botId: String, patch: JsonObject) = act { client ->

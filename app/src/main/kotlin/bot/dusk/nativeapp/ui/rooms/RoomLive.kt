@@ -157,7 +157,7 @@ fun RoomLiveStrip(
             ) {
                 Icon(if (together) Icons.Rounded.Groups else Icons.Rounded.RecordVoiceOver, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
-                Text(if (together) "All at once" else "One at a time", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Text(when (responder) { Responder.Everyone -> "All at once"; Responder.Mentions -> "Mentions only"; is Responder.Member -> byId[responder.botId]?.name ?: "One lead"; else -> "dusk picks" }, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
             }
         }
         speakers.forEach { id ->

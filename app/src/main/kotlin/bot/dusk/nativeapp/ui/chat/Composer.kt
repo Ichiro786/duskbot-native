@@ -51,6 +51,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -640,11 +642,17 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
     val path = upload.path
     if (show && path != null && !failed) {
         val close = { show = false }
-        androidx.compose.material3.AlertDialog(
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = close,
-            title = { Text(upload.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+                Column(Modifier.fillMaxSize().background(scheme.surface).safeDrawingPadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(upload.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = close) { Text("Close") }
+                    }
                     val context = LocalContext.current
                     val bitmap by androidx.compose.runtime.produceState(upload.preview, path) {
                         if (upload.image && workspace != null) {
@@ -654,20 +662,43 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
                     val source = upload.sourceUri?.let(Uri::parse)?.takeIf { it.scheme == "content" }
                     var unavailable by remember(upload.id) { mutableStateOf(false) }
                     if (source != null && upload.mime.startsWith("video/") && !unavailable) {
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            modifier = Modifier.fillMaxWidth().height(260.dp),
-                            factory = { ctx ->
-                                android.widget.VideoView(ctx).apply {
-                                    setMediaController(android.widget.MediaController(ctx))
-                                    setOnErrorListener { _, _, _ -> unavailable = true; true }
-                                    setOnPreparedListener { it.seekTo(1) }
-                                    setVideoURI(source)
-                                }
-                            },
-                            onRelease = { it.stopPlayback() },
-                        )
+                        var player by remember(source) { mutableStateOf<android.widget.VideoView?>(null) }
+                        var playing by remember(source) { mutableStateOf(false) }
+                        var position by remember(source) { mutableStateOf(0f) }
+                        androidx.compose.runtime.LaunchedEffect(playing) {
+                            while (playing) {
+                                position = player?.currentPosition?.toFloat() ?: 0f
+                                kotlinx.coroutines.delay(250)
+                            }
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { ctx ->
+                                    android.widget.VideoView(ctx).apply {
+                                        setOnErrorListener { _, _, _ -> playing = false; unavailable = true; true }
+                                        setOnPreparedListener { player = this; it.seekTo(1) }
+                                        setOnCompletionListener { playing = false; position = 0f; seekTo(0) }
+                                        setVideoURI(source)
+                                    }
+                                },
+                                onRelease = { it.stopPlayback() },
+                            )
+                        }
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.FilledTonalButton(enabled = player != null, onClick = {
+                                if (playing) player?.pause() else player?.start()
+                                playing = !playing
+                            }) { Text(if (playing) "Pause" else "Play") }
+                            androidx.compose.material3.Slider(
+                                value = position, modifier = Modifier.weight(1f).padding(start = 12.dp),
+                                valueRange = 0f..(player?.duration ?: 1).coerceAtLeast(1).toFloat(),
+                                enabled = player != null,
+                                onValueChange = { position = it; player?.seekTo(it.toInt()) },
+                            )
+                        }
                     } else {
-                        bitmap?.let { Image(it, upload.name, Modifier.fillMaxWidth().height(260.dp), contentScale = ContentScale.Fit) }
+                        bitmap?.let { Image(it, upload.name, Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit) }
+                        if (unavailable) Text("Video preview unavailable", Modifier.padding(16.dp))
                     }
                     if (source != null && upload.mime.startsWith("text/")) {
                         val excerpt by androidx.compose.runtime.produceState<String?>(null, source) {
@@ -683,11 +714,10 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
                         }
                         excerpt?.let { Text(it, maxLines = 10, overflow = TextOverflow.Ellipsis) }
                     }
-                    Text(upload.mime + " · " + android.text.format.Formatter.formatFileSize(context, upload.size))
+                    Text(upload.mime + " · " + android.text.format.Formatter.formatFileSize(context, upload.size),
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 }
-            },
-            confirmButton = { TextButton(onClick = close) { Text("Close") } },
-        )
+        }
     }
     Box(modifier.size(88.dp)) {
         Box(

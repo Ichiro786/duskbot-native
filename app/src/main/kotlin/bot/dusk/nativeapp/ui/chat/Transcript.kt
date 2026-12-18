@@ -538,7 +538,7 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
     var undoSent by remember(message.id) { mutableStateOf(false) }
     var pending by remember(message.id) { mutableStateOf(false) }
     fun answer(label: String, choice: CardReply) {
-        if (pending || botId == null) return
+        if (pending || (botId == null && card.str("requestId").isNullOrBlank())) return
         pending = true
         workspace.answer(botId, threadId, message, choice) { accepted ->
             pending = false
@@ -566,8 +566,10 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
                 Text(title, style = MaterialTheme.typography.titleMedium)
             }
         }
-        if (subtitle.isNotBlank()) MarkdownText(subtitle, scheme.onSurfaceVariant)
-        facts.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("card.fact")) }
+        val summary = if (facts.kind == CardKind.Skill && facts.warnings.isNotEmpty() &&
+            facts.warnings.all { subtitle.contains(it) }) subtitle.substringBefore("Warnings:").trim() else subtitle
+        if (summary.isNotBlank()) MarkdownText(summary, scheme.onSurfaceVariant)
+        facts.lines.filterNot { it == summary }.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("card.fact")) }
         facts.warnings.forEach { w ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(scheme.errorContainer.copy(alpha = 0.6f)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -614,14 +616,14 @@ fun CardView(message: Message, workspace: Workspace, botId: String?, threadId: S
                     }, modifier = Modifier.testTag("card.undo")) { Text("Undo") }
                 }
             }
-            pending -> Text("Sending…")
+            pending -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             settled != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.CheckCircle, null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(settled, style = MaterialTheme.typography.labelLarge, color = scheme.primary)
             }
             closed -> Text(if (card.bool("expired") == true) "This request expired" else if (card.bool("dismissed") == true) "Dismissed" else "Stopped before it was answered", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
-            botId == null -> Text("Answer this on the computer", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+            botId == null && card.str("requestId").isNullOrBlank() -> Text("Ask for a new request to answer in this room", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
             else -> {
                 options.forEachIndexed { index, option ->
                     val choose = { answer(option, CardReply.Choose(option)) }

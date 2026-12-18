@@ -76,7 +76,7 @@ internal fun AppModel.watchTurns(app: Application) {
                         if (agent != null) builder.setLargeIcon(Avatars.renderBitmap(agent.body, agent.color))
                             .setColor(BotColors.of(agent.color).toArgb())
                         if (!done && Build.VERSION.SDK_INT >= 36) {
-                            builder.setRequestPromotedOngoing(true).setShortCriticalText(turnChip(status))
+                            builder.setRequestPromotedOngoing(true).setShortCriticalText(if (ask || update.percent == null) turnChip(status) else "${update.percent}%")
                             if (!ask) {
                                 val style = NotificationCompat.ProgressStyle()
                                 if (update.percent == null) style.setProgressIndeterminate(true) else style.setProgress(update.percent)

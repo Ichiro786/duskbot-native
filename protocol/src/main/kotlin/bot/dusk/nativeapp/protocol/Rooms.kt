@@ -20,7 +20,7 @@ sealed interface Responder {
         when (this@Responder) {
             Everyone -> put("kind", "everyone")
             Mentions -> put("kind", "mentions")
-            Auto -> put("kind", "auto")
+            Auto -> { put("kind", "auto"); put("by", "dusk") }
             is Member -> {
                 put("kind", "member")
                 put("botId", botId)
@@ -63,6 +63,17 @@ fun mentioned(text: String, members: List<Bot>): List<String> {
         val match = pattern.find(rest) ?: return@forEach
         found += match.range.first to bot.id
         rest = rest.replaceRange(match.range, " ".repeat(match.value.length))
+    }
+    if (found.isEmpty() && !text.contains("@")) {
+        val start = text.trimStart()
+        val addressed = members.filter { bot ->
+            bot.name.isNotBlank() && start.startsWith(bot.name, ignoreCase = true) &&
+                start.drop(bot.name.length).let { suffix ->
+                    suffix.startsWith(",") || suffix.startsWith(":") ||
+                        listOf(" can you ", " please ", " could you ", " what ", " how ").any { suffix.startsWith(it, true) }
+                }
+        }
+        addressed.singleOrNull()?.let { return listOf(it.id) }
     }
     return found.sortedBy { it.first }.map { it.second }
 }

@@ -608,12 +608,12 @@ private fun Conversation(
                             message = message,
                             card = message.signIn!!,
                             workspace = ws,
-                            botId = bot?.id,
+                            botId = bot?.id ?: message.from,
                             threadId = threadId,
-                            onOpenBrowser = if (bot != null) ({ url -> openBrowser(threadId, url) }) else null,
+                            onOpenBrowser = if (bot != null || message.from != null) ({ url -> openBrowser(threadId, url) }) else null,
                         )
-                        message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
-                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin, openMcp = openMcp)
+                        message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id ?: message.from, threadId)
+                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id ?: message.from, threadId, onManageApp = openPlugin, openMcp = openMcp)
                         message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId, onOpenThread = openThread)
                         message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.artifact != null -> ArtifactCardView(
@@ -770,9 +770,19 @@ private fun Conversation(
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
             room?.let { r ->
+                if (r.working || working) {
+                    val updates by ws.turnUpdates.collectAsStateWithLifecycle()
+                    updates[threadId]?.let { live ->
+                        Text(listOfNotNull(live.status, live.detail, live.percent?.let { "$it%" }).distinct().joinToString(" · "),
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium, maxLines = 2)
+                        val percent = live.percent
+                        if (percent == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else androidx.compose.material3.LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
                 RoomLiveStrip(
                     speakers = r.speakers, waits = r.waits, members = memberBots, responder = r.responder, held = r.held,
-                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); ws.act { it.patchRoom(r.id, responder = next) } } else null,
+                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); if (ws.saved.place.admin) ws.patchRoom(r.id, responder = next) else roomOpen = true } else null,
                 )
             }
             SlashCommandPopup(

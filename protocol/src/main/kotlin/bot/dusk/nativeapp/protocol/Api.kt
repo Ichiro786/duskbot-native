@@ -298,12 +298,12 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
         }).obj("group")?.let { Room.from(it) }
 
     /** Changes a room's name, members or who answers; null leaves that as it is. */
-    suspend fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null): Room? =
+    suspend fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null, onQueued: () -> Unit = {}): Room? =
         (request("PATCH", "/api/groups/${enc(roomId)}", buildJsonObject {
             if (name != null) put("name", name)
             if (memberIds != null) put("memberIds", buildJsonArray { memberIds.forEach { add(JsonPrimitive(it)) } })
             if (responder != null) put("defaultResponder", responder.toJson())
-        }) as? JsonObject)?.obj("group")?.let { Room.from(it) }
+        }) as? JsonObject)?.also { if (it.bool("queued") == true) onQueued() }?.obj("group")?.let { Room.from(it) }
 
     suspend fun instances(): List<Instance> =
         obj("GET", "/api/instances").arr("instances")?.mapNotNull { (it as? JsonObject)?.let(Instance::from) }.orEmpty()
@@ -408,11 +408,12 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
         return request("POST", "/api/bots/$botId/browser/action", sent, timeoutMs = 120_000) as? JsonObject
     }
 
-    suspend fun answerCard(botId: String, threadId: String, message: Message, reply: CardReply) {
+    suspend fun answerCard(botId: String?, threadId: String, message: Message, reply: CardReply) {
         val card = message.card ?: return
         val requestId = card.str("requestId")
         if (requestId != null) {
-            val tool = card["tool"] != null
+            val skill = card.obj("skillRequest")
+            val tool = skill != null || card["tool"] != null
             val body = buildJsonObject {
                 put("requestId", requestId)
                 when (reply) {
@@ -422,13 +423,19 @@ class WorkspaceClient(val transport: Transport, val pinIdentity: suspend (String
                         !tool -> { put("behavior", "answer"); put("message", reply.option) }
                         reply.option == "Allow for this task" -> { put("behavior", "allow"); put("always", true) }
                         reply.option == "Deny" -> { put("behavior", "deny") }
-                        else -> { put("behavior", "allow") }
+                        else -> {
+                            put("behavior", "allow")
+                            if (skill != null) put("reviewedSha256", requireNotNull(skill.str("sha256")) {
+                                "This proposal has no review hash. Ask for a fresh proposal."
+                            })
+                        }
                     }
                 }
             }
             request("POST", "/api/threads/${enc(threadId)}/respond", body)
             return
         }
+        requireNotNull(botId) { "This room card needs a new request." }
         val answer = when (reply) { is CardReply.Choose -> reply.option; is CardReply.Answer -> reply.text; CardReply.Dismiss -> null }
         request("PATCH", "/api/bots/$botId/cards/${enc(message.id)}", buildJsonObject {
             if (answer != null) put("answered", answer) else put("dismissed", true)
