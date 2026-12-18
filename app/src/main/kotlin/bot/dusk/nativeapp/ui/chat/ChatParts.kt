@@ -78,6 +78,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.WorkspaceState
@@ -266,6 +269,8 @@ fun ChatBar(
     shareChat: (() -> Unit)? = null,
     scrolledUnder: () -> Boolean = { false },
     listening: () -> Boolean = { false },
+    activeSpeakers: List<Bot> = emptyList(),
+    roomWorking: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -301,6 +306,26 @@ fun ChatBar(
                     color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+            } else if (activeSpeakers.isNotEmpty() || roomWorking) {
+                val description = when (activeSpeakers.size) {
+                    0 -> "Room is replying"
+                    1 -> "${activeSpeakers.single().name} is replying"
+                    else -> activeSpeakers.joinToString { it.name } + " are replying"
+                }
+                Row(
+                    Modifier.testTag("room.live").semantics { contentDescription = description }
+                        .clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    activeSpeakers.take(3).forEach { speaker ->
+                        Box(Modifier.testTag("room.speaker.${speaker.id}")) {
+                            BotAvatar(speaker.name, speaker.body, speaker.tint, 20.dp)
+                        }
+                    }
+                    if (activeSpeakers.size > 3) Text("+${activeSpeakers.size - 3}", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.width(6.dp))
+                    TypingDots(scheme.onSurfaceVariant, dot = 5)
+                }
             } else Text(
                 if (members.size == 1) "1 bot" else "${members.size} bots", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
                 modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile),

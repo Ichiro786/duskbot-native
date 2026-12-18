@@ -114,6 +114,16 @@ internal fun readAppearance(p: Preferences): Appearance {
 
 /** Appearance and drafts. Only keys the user sets are written, so a new version's defaults never overwrite a choice. */
 class Settings(private val context: Context) {
+    private fun shareKey(place: String) = androidx.datastore.preferences.core.stringSetPreferencesKey("share.$place")
+    fun shareBots(place: String) = context.store.data.map { it[shareKey(place)] }
+    suspend fun setShareBot(place: String, id: String, selected: Boolean, defaults: Set<String> = emptySet()) {
+        context.store.edit {
+            val key = shareKey(place)
+            val ids = it[key] ?: defaults
+            it[key] = if (selected) ids + id else ids - id
+        }
+    }
+
     val appearance: Flow<Appearance> = context.store.data.map(::readAppearance)
 
     suspend fun setTheme(value: AppTheme) = context.store.edit { it[K.theme] = value.name }
@@ -135,6 +145,7 @@ class Settings(private val context: Context) {
     fun wakeOnOpen(placeId: String): Flow<Boolean> = context.store.data.map { it[K.wakeOnOpen(placeId)] ?: true }
     suspend fun setWakeOnOpen(placeId: String, on: Boolean) = context.store.edit { it[K.wakeOnOpen(placeId)] = on }
     suspend fun forgetPlace(placeId: String) = context.store.edit {
+        it.remove(shareKey(placeId))
         it.remove(K.wakeOnOpen(placeId))
         it.remove(K.pinnedRooms(placeId))
         it.remove(K.order(placeId))

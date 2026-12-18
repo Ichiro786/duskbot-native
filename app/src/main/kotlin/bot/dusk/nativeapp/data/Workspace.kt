@@ -45,9 +45,12 @@ import kotlinx.coroutines.flow.first
 import java.util.concurrent.ConcurrentHashMap
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
+import bot.dusk.nativeapp.protocol.int
 import bot.dusk.nativeapp.protocol.arr
 import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
+import bot.dusk.nativeapp.protocol.bool
+import bot.dusk.nativeapp.protocol.steerRoomQueued
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -298,6 +301,24 @@ class Workspace(
     private val quotedRequested = ConcurrentHashMap.newKeySet<String>()
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
+    data class TurnUpdate(val status: String, val detail: String? = null, val percent: Int? = null) {
+        internal fun merge(previous: TurnUpdate?, newTurn: Boolean = false): TurnUpdate {
+            if (newTurn || previous == null || status == "Done" || status == "Stopped") return this
+            return copy(detail = detail ?: previous.detail, percent = percent ?: previous.percent)
+        }
+    }
+
+    private val _turnUpdates = MutableStateFlow<Map<String, TurnUpdate>>(emptyMap())
+    val turnUpdates: StateFlow<Map<String, TurnUpdate>> = _turnUpdates
+    private fun progress(thread: String, status: String, detail: String? = null, percent: Int? = null, newTurn: Boolean = false) {
+        val update = TurnUpdate(status, detail, percent)
+        _turnUpdates.update { current ->
+            val previous = current[thread]
+            val merged = update.merge(previous, newTurn)
+            if (previous == merged) current else current + (thread to merged)
+        }
+    }
+
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
     val notices: SharedFlow<Notice> = _notices
     private val _notificationsRead = MutableSharedFlow<Pair<String, List<String>>>(extraBufferCapacity = 16)
@@ -654,6 +675,15 @@ class Workspace(
     }
 
     private fun resetLiveFromSnapshot(bots: List<Bot>, rooms: List<Room>) {
+        _turnUpdates.value = buildMap {
+            rooms.filter { it.working }.forEach { put(it.threadId, TurnUpdate("Working")) }
+            bots.filterNot { it.hidden }.forEach { bot ->
+                bot.tasks.filterNot { it.hidden }.forEach {
+                    if (it.activity == "waiting-on-you") put(it.threadId, TurnUpdate("Needs you"))
+                    else if (it.busy || it.activity == "working") put(it.threadId, TurnUpdate("Working"))
+                }
+            }
+        }
         clearing.values.forEach { it.cancel() }
         clearing.clear()
         val threads = buildMap<String, List<Message>> {
@@ -677,7 +707,6 @@ class Workspace(
         val previousRooms = _state.value.rooms.associateBy { it.id }
         val nextBots = connected.snapshot.bots.map { bot -> keepTranscript(bot, previous[bot.id]) }
         val nextRooms = connected.snapshot.rooms.map { room -> keepRoomTranscript(room, previousRooms[room.id]) }
-        resetLiveFromSnapshot(nextBots, nextRooms)
         heard = true
         _state.update {
             it.copy(
@@ -691,6 +720,7 @@ class Workspace(
                 working = emptySet(),
             ).withQueued()
         }
+        resetLiveFromSnapshot(nextBots, nextRooms)
     }
 
     /** A fresh snapshot knows nothing of messages still waiting to go: show them again at the end of their threads. */
@@ -761,8 +791,8 @@ class Workspace(
                     val previousRooms = _state.value.rooms.associateBy { it.id }
                     val nextBots = snapshot.bots.map { b -> keepTranscript(b, previous[b.id]) }
                     val nextRooms = snapshot.rooms.map { r -> keepRoomTranscript(r, previousRooms[r.id]) }
-                    resetLiveFromSnapshot(nextBots, nextRooms)
                     _state.update { it.copy(bots = nextBots, rooms = nextRooms, sections = snapshot.sections, steerQueue = snapshot.queued, control = snapshot.control, working = emptySet()).withQueued() }
+                    resetLiveFromSnapshot(nextBots, nextRooms)
                 }
                 _state.update { it.copy(link = Link.Online(route)) }
                 scope.launch { flush() }
@@ -775,6 +805,15 @@ class Workspace(
                 val seen = _state.value.bots.firstOrNull { it.id == id }
                 val parsed = withContext(Dispatchers.Default) { Bot.from(frame.bot, seen) } ?: return
                 applyBot(frame, id, seen, parsed)
+                for (task in parsed.tasks) {
+                    val previous = _turnUpdates.value[task.threadId]?.status
+                    when {
+                        parsed.hidden || task.hidden -> _turnUpdates.update { it - task.threadId }
+                        task.activity == "waiting-on-you" -> progress(task.threadId, "Needs you")
+                        task.busy && previous in listOf(null, "Needs you", "Done", "Stopped") -> progress(task.threadId, "Working")
+                        !task.busy && previous != null && previous != "Stopped" -> progress(task.threadId, "Done")
+                    }
+                }
             }
 
             is Frame.BotDeleted -> _state.update { s -> s.copy(bots = s.bots.filterNot { it.id == frame.botId }) }
@@ -796,6 +835,12 @@ class Workspace(
                     }
                     val updated = s.copy(rooms = if (previous == null) s.rooms + fixed else s.rooms.map { if (it.id == id) fixed else it })
                     if (frame.room["messages"] != null) updated.withQueued() else updated
+                }
+                val room = _state.value.rooms.find { it.id == id } ?: return
+                if (seen != null && seen.threadId != room.threadId) _turnUpdates.update { it - seen.threadId }
+                if (room.working && (seen?.working != true || seen.threadId != room.threadId)) progress(room.threadId, "Working")
+                if (!room.working && seen?.working == true && _turnUpdates.value[room.threadId]?.status != "Stopped") {
+                    progress(room.threadId, "Done")
                 }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
@@ -819,6 +864,10 @@ class Workspace(
             is Frame.NotificationsRead -> _notificationsRead.tryEmit(frame.threadId to frame.ids)
             is Frame.Notify -> {
                 val n = frame.notification
+                n.str("threadId")?.let { thread ->
+                    if (n.str("kind") in setOf("approval", "question", "sign-in", "secret", "ask"))
+                        progress(thread, "Needs you")
+                }
                 val botId = n.str("botId")
                 val roomId = n.str("groupId")
                 val bot = botId?.let { id -> _state.value.bots.firstOrNull { it.id == id } }
@@ -855,14 +904,33 @@ class Workspace(
             }
             "turn.started" -> {
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
+                progress(thread, "Working", newTurn = true)
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
                 _liveArtifacts.update { it - thread }
                 _thinking.update { it - thread }
                 _state.update { it.copy(working = it.working + thread) }
             }
+            "item.started" -> if (thread in _state.value.working) {
+                progress(thread, if (frame.event.str("itemType") == "reasoning") "Thinking" else "Using a tool")
+            }
             "turn.progress" -> {
                 val draft = frame.artifactDraft
+                val counts = frame.event.obj("progress") ?: frame.event
+                val percent = turnPercent(counts.int("completed"), counts.int("total"))
+                val detail = listOfNotNull(draft?.title ?: frame.label?.takeIf { frame.toolName == "set_status" },
+                    draft?.lines?.let { "$it lines" }).joinToString(" · ").take(100).ifBlank { null }
+                if (thread in _state.value.working) progress(thread, when (frame.activity) {
+                    "write" -> "Writing a file"
+                    "edit" -> "Editing a file"
+                    "read" -> "Reading a file"
+                    "command" -> "Running a command"
+                    "web" -> "Searching the web"
+                    "fetch" -> "Reading a page"
+                    "search" -> "Searching files"
+                    "tool" -> if (frame.toolName == "set_status") "Working" else "Using a tool"
+                    else -> "Working"
+                }, detail, percent)
                 if (draft != null && thread in _state.value.working) {
                     _liveArtifacts.update { it + (thread to draft) }
                 }
@@ -870,11 +938,13 @@ class Workspace(
             "content.delta" -> if (frame.streamKind == "reasoning_text") {
                 val delta = frame.delta ?: return
                 if (thread !in _state.value.working) return
+                progress(thread, "Thinking")
                 _thinking.update { it + (thread to ((it[thread] ?: "") + delta).takeLast(8_000)) }
             } else if (frame.streamKind == null || frame.streamKind == "assistant_text") {
                 val delta = frame.delta ?: return
                 val working = thread in _state.value.working
                 if (!streamGuard.onContentDelta(thread, frame.turnId, frame.messageId, delta, isWorking = working)) return
+                if (working) progress(thread, "Writing")
                 // Coalesce token bursts. Read the current buffers so a landed reply cannot reappear.
                 if (publishStream?.isActive != true) publishStream = scope.launch {
                     delay(16)
@@ -882,6 +952,7 @@ class Workspace(
                 }
             }
             "turn.completed", "turn.failed", "turn.interrupted", "turn.aborted" -> {
+                progress(thread, if (frame.type == "turn.completed") "Done" else "Stopped")
                 streamGuard.onTurnEnded(thread, frame.turnId)
                 _liveArtifacts.update { it - thread }
                 _state.update { it.copy(working = it.working - thread) }
@@ -1063,7 +1134,23 @@ class Workspace(
             // Snapshot only persisted sends. Never hold the disk lock while waiting for the network.
             val batch = writing.withLock { Outbox(queued.filterNot { it.failed }) }
             batch.flush(
-                send = { client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp) },
+                send = {
+                    val receipt = client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp)
+                    val room = it.roomId
+                    val queuedId = receipt.str("queueId")
+                    if (room != null && receipt.bool("queued") == true && queuedId != null &&
+                        it.mentions.isEmpty() && it.followUp != "queue"
+                    ) {
+                        try {
+                            client.steerRoomQueued(room, it.threadId, queuedId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Delivery succeeded. Retrying the send would duplicate it.
+                            _errors.tryEmit("Couldn’t steer this message into the current reply. It was queued for the next turn.")
+                        }
+                    }
+                },
                 report = { result ->
                     persist {
                         remove(result.item.sendId)
@@ -1094,7 +1181,7 @@ class Workspace(
         }
     }
 
-    fun answer(botId: String, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
+    fun answer(botId: String?, threadId: String, message: Message, reply: CardReply, done: (Boolean) -> Unit) = actThen(done) { it.answerCard(botId, threadId, message, reply) }
 
     fun loadThread(botId: String, threadId: String) = act { client ->
         val heldIds = _state.value.bots.firstOrNull { it.id == botId && it.threadId == threadId }
@@ -1282,9 +1369,17 @@ class Workspace(
         return room
     }
 
-    fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null) = act { client ->
-        val room = client.patchRoom(roomId, name, memberIds, responder) ?: return@act
-        _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId) Room.from(room.raw, it) ?: it else it }) }
+    fun patchRoom(roomId: String, name: String? = null, memberIds: List<String>? = null, responder: Responder? = null,
+        done: (Boolean, Boolean) -> Unit = { _, _ -> },
+    ) {
+        var queuedChange = false
+        actThen({ accepted -> done(accepted, queuedChange) }) { client ->
+            val room = client.patchRoom(roomId, name, memberIds, responder) {
+                queuedChange = true
+                _errors.tryEmit("Room changes will apply after this turn")
+            } ?: error("Room change was not confirmed")
+            _state.update { s -> s.copy(rooms = s.rooms.map { if (it.id == roomId) Room.from(room.raw, it) ?: it else it }) }
+        }
     }
 
     fun patchBot(botId: String, patch: JsonObject) = act { client ->
@@ -1469,4 +1564,9 @@ class Workspace(
         const val LOCAL = "local-"
         const val WAKE_HOLD_MS = 5 * 60_000L
     }
+}
+
+internal fun turnPercent(completed: Int?, total: Int?): Int? {
+    if (total == null || total <= 0 || completed == null || completed !in 0..total) return null
+    return (completed * 100L / total).toInt()
 }

@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp
 
+import bot.dusk.nativeapp.data.replaceIdentity
 import bot.dusk.nativeapp.ui.chat.ComposerState
 import bot.dusk.nativeapp.data.draftKey
 import bot.dusk.nativeapp.data.Push
@@ -60,7 +61,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-data class SharedDraft(val text: String, val files: List<android.net.Uri>)
+data class SharedDraft(val text: String, val files: List<android.net.Uri>, val destination: String? = null)
 
 data class OpenTarget(val botId: String? = null, val roomId: String? = null, val threadId: String? = null, val pluginId: String? = null, val openAccount: Boolean = false, val installUrl: String? = null, val environmentId: String? = null) {
     fun resolve(snapshot: bot.dusk.nativeapp.data.WorkspaceState): OpenTarget? {
@@ -122,7 +123,34 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val _shared = MutableStateFlow<SharedDraft?>(null)
     val shared: StateFlow<SharedDraft?> = _shared
 
-    fun share(draft: SharedDraft) { _shared.value = draft.copy(text = draft.text.take(20_000)) }
+    private var shareJob: kotlinx.coroutines.Job? = null
+    fun share(draft: SharedDraft, shortcut: String? = null) {
+        shareJob?.cancel()
+        _shared.value = null
+        val safe = draft.copy(text = draft.text.take(20_000))
+        if (shortcut == null) { _shared.value = safe; return }
+        shareJob = viewModelScope.launch {
+            val place = places.first { it != null }?.places?.map { it.place.id }
+                ?.singleOrNull { shortcut.startsWith("share:$it:") }
+            if (place == null) {
+                _problems.tryEmit("That share target is unavailable.")
+                return@launch
+            }
+            switchTo(place)
+            val ws = workspace.value ?: return@launch
+            val selected = settings.shareBots(place).first()
+            val snapshot = ws.state.first { it.loaded }
+            val bot = snapshot.bots.firstOrNull {
+                !it.hidden && (selected == null || it.id in selected) && shareId(place, it.id) == shortcut
+            }
+            if (bot == null || workspace.value !== ws) {
+                _problems.tryEmit("That share target is unavailable. Choose a bot in Settings.")
+                return@launch
+            }
+            if (safe.files.isNotEmpty() || safe.text.isNotEmpty()) _shared.value = safe.copy(destination = shortcut)
+            _open.emit(OpenTarget(botId = bot.id, threadId = bot.threadId))
+        }
+    }
     fun takeShared(draft: SharedDraft? = _shared.value) = _shared.compareAndSet(draft, null)
     fun opened() { _open.resetReplayCache() }
 
@@ -204,6 +232,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         runCatching { connectivity?.registerDefaultNetworkCallback(network) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(foreground)
         watchNotices(application)
+        watchTurns(application)
+        watchShareTargets(application)
         loadVault()
     }
 
@@ -241,7 +271,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             account = accounts.cloudAccount { _workspace.value?.saved?.place?.takeIf { it.id == id } ?: saved.place },
             instabox = instabox,
             pinIdentity = { identity ->
-                save { it.pinIdentity(saved, identity) } ?: throw bot.dusk.nativeapp.protocol.SealTrustError()
+                try {
+                    save { it.pinIdentity(saved, identity) } ?: throw bot.dusk.nativeapp.protocol.SealTrustError()
+                } catch (change: bot.dusk.nativeapp.data.IdentityChange) {
+                    throw bot.dusk.nativeapp.data.VerifyIdentity(saved.shown, change) {
+                        if (_workspace.value?.saved?.place?.id != id) throw bot.dusk.nativeapp.protocol.SealTrustError()
+                        save { it.replaceIdentity(saved, change) } ?: throw bot.dusk.nativeapp.protocol.SealTrustError()
+                    }
+                }
             },
         ) { updated ->
             save { v -> v.copy(places = v.places.map { if (it.place.id == updated.place.id && it.token == updated.token) it.copy(place = updated.place) else it }) }

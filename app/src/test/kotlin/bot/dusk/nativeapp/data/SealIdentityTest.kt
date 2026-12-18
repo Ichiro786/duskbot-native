@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SealIdentityTest {
+    @Test fun replaceRequiresSamePairAndSamePreviousPin() {
+        val paired = SavedPlace(Place("one", "env", "name", "server", "https", addedAt = 0), "test", sealIdentity = "old")
+        val vault = VaultContents("install", listOf(paired))
+        val change = IdentityChange("old", "new")
+        assertThrows(SealTrustError::class.java) { vault.replaceIdentity(paired.copy(token = "other"), change) }
+        val updated = vault.replaceIdentity(paired, change)
+        assertEquals("new", updated.places.single().sealIdentity)
+        assertThrows(SealTrustError::class.java) { updated.replaceIdentity(paired, change) }
+    }
+
     @Test fun identityIsBoundToOnePairingAndOnlyRePairingResetsIt() {
         fun place(id: String) = SavedPlace(Place(id, id, id, "server", "https", addedAt = 0), "test")
         val first = place("one")

@@ -44,7 +44,7 @@ data class SealedCardSecret(
     }
 }
 
-class SealTrustError(
+open class SealTrustError(
     message: String = "This server could not prove it is the one this app linked, so nothing was sent.",
 ) : Exception(message)
 

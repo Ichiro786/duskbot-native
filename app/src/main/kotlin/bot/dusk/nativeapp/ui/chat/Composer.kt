@@ -51,6 +51,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +64,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -101,6 +104,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.material.icons.rounded.Groups
 import bot.dusk.nativeapp.protocol.everyoneCommand
@@ -126,7 +130,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -160,10 +163,7 @@ import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import bot.dusk.nativeapp.ui.common.Haptic
-import bot.dusk.nativeapp.ui.common.pressScale
 import bot.dusk.nativeapp.ui.common.rememberHaptic
-import bot.dusk.nativeapp.ui.theme.Cookie4
-import bot.dusk.nativeapp.ui.theme.Cookie9
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
@@ -335,25 +335,12 @@ fun ComposerBar(
     onRetryUpload: ((Upload) -> Unit)? = null,
     onCall: (() -> Unit)? = null,
     onSendAs: ((String) -> Unit)? = null,
+    previewWorkspace: Workspace? = null,
 ) {
     val haptic = rememberHaptic()
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val m = motion
-        AnimatedVisibility(
-            state.picker,
-            enter = expandVertically(m.size, expandFrom = Alignment.Bottom) + fadeIn(m.effects()),
-            exit = shrinkVertically(m.sizeFast, shrinkTowards = Alignment.Bottom) + fadeOut(m.effectsFast()),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp), surface = Surface.Overlay, style = LocalDusk.current.chat).padding(10.dp).testTag(ComposerTags.PICKER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PickerOption(Icons.Rounded.PhotoLibrary, "Photos", "Photo picker", Cookie9, Modifier.weight(1f)) { state.picker = false; onPhotos() }
-                PickerOption(Icons.Rounded.PhotoCamera, "Camera", "Take photo", RoundedCornerShape(22.dp), Modifier.weight(1f)) { state.picker = false; onCamera() }
-                PickerOption(Icons.Rounded.Description, "Files", "Any document", Cookie4, Modifier.weight(1f)) { state.picker = false; onFiles() }
-            }
-        }
         val live = state.editing?.let { "Editing your message" to Icons.Rounded.Edit }
             ?: state.replyTo?.let { "Replying to: " + preview(it).removePrefix("You: ") to Icons.AutoMirrored.Rounded.Reply }
         // Keep the last banner while it animates out so the text doesn't vanish mid-collapse.
@@ -387,6 +374,7 @@ fun ComposerBar(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.uploads, key = { it.id }) { upload ->
                     UploadChip(
+                        workspace = previewWorkspace,
                         upload = upload,
                         onRemove = { state.uploads.remove(upload) },
                         onRetry = if (upload.failed != null && upload.sourceUri != null && onRetryUpload != null) ({ onRetryUpload(upload) }) else null,
@@ -457,7 +445,7 @@ fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    PlusButton(state = state, enabled = enabled && state.editing == null, compact = true, haptic = haptic)
+                    PlusButton(state = state, enabled = enabled && state.editing == null, compact = true, haptic = haptic, onPhotos, onCamera, onFiles)
                     ModelChip(
                         selection = model,
                         instances = instances,
@@ -475,7 +463,7 @@ fun ComposerBar(
             }
         } else {
             Row(verticalAlignment = Alignment.Bottom) {
-                PlusButton(state = state, enabled = enabled && state.editing == null, compact = false, haptic = haptic)
+                PlusButton(state = state, enabled = enabled && state.editing == null, compact = false, haptic = haptic, onPhotos, onCamera, onFiles)
                 Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.weight(1f).heightIn(min = 56.dp).glass(RoundedCornerShape(28.dp), style = LocalDusk.current.chat).padding(start = 20.dp, end = 4.dp),
@@ -509,13 +497,17 @@ private fun Modifier.composerFocus(): Modifier {
 }
 
 @Composable
-private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit) {
+private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean, haptic: (Int) -> Unit,
+    onPhotos: () -> Unit, onCamera: () -> Unit, onFiles: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val plusLabel = if (state.picker) "Close attachments" else "Add attachment"
+    val menus = bot.dusk.nativeapp.ui.common.LocalMenus.current
+    val active = menus.open?.takeIf { it.tag == ComposerTags.PICKER && menus.closingId != it.id }
+    val expanded = state.picker || active != null
+    val plusLabel = if (expanded) "Close attachments" else "Add attachment"
     val still = LocalDusk.current.reducedMotion
-    val open = animateFloatAsState(if (state.picker) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
+    val open = animateFloatAsState(if (expanded) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium), label = "plus")
     val size = if (compact) 48.dp else 56.dp
-    val corner by animateDpAsState(if (state.picker) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
+    val corner by animateDpAsState(if (expanded) (if (compact) 14.dp else 20.dp) else (if (compact) 19.dp else 28.dp), if (still) snap() else spring(stiffness = Spring.StiffnessMedium), label = "plusShape")
     val plusShape = remember {
         RoundedCornerShape(object : CornerSize {
             override fun toPx(shapeSize: Size, density: Density) = with(density) { corner.toPx() }
@@ -527,11 +519,18 @@ private fun PlusButton(state: ComposerState, enabled: Boolean, compact: Boolean,
     Box(
         baseMod
             .drawBehind { drawRect(scheme.primary.copy(alpha = open.value)) }
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); state.picker = !state.picker }
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = plusLabel) { haptic(Haptic.TAP); if (active != null) menus.clear(active.id) else state.picker = !state.picker }
             .semantics { contentDescription = plusLabel }
             .testTag(ComposerTags.PLUS),
         contentAlignment = Alignment.Center,
     ) {
+        GlassDropdown(state.picker, { state.picker = false }, ComposerTags.PICKER, above = true) {
+            listOf(
+                MenuAction("Photos", Icons.Rounded.PhotoLibrary, "composer.photos", onClick = onPhotos),
+                MenuAction("Camera", Icons.Rounded.PhotoCamera, "composer.camera", onClick = onCamera),
+                MenuAction("Files", Icons.Rounded.Description, "composer.files", onClick = onFiles),
+            )
+        }
         Icon(
             painter = rememberVectorPainter(Icons.Rounded.Add),
             contentDescription = null,
@@ -598,25 +597,6 @@ private fun SendOrStopButton(
     }
 }
 
-@Composable
-private fun PickerOption(icon: ImageVector, label: String, hint: String, shape: Shape, modifier: Modifier, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val press = remember { MutableInteractionSource() }
-    Column(
-        modifier.pressScale(press, 0.94f).clip(RoundedCornerShape(26.dp)).background(scheme.surfaceContainerLowest.copy(alpha = if (LocalDusk.current.dark) 0.55f else 0.9f))
-            .composerFocus().clickable(press, LocalIndication.current, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(Modifier.size(60.dp).clip(shape).background(scheme.primaryContainer), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = scheme.onPrimaryContainer)
-        }
-        Spacer(Modifier.size(10.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
 /**
  * The composer's voice button. With voice calls set up ([onCall]), a tap calls the bot and a long press dictates;
  * otherwise a tap dictates, as before.
@@ -655,26 +635,131 @@ private fun SmallIcon(icon: ImageVector, label: String, modifier: Modifier = Mod
 }
 
 @Composable
-private fun UploadChip(upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
+private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Unit, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val failed = upload.failed != null
-    Box(
-        modifier.size(72.dp).clip(RoundedCornerShape(18.dp))
-            .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
-            .let { if (failed) it.border(1.5.dp, scheme.error, RoundedCornerShape(18.dp)) else it }
-            .let { if (failed && onRetry != null) it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry) else it },
-    ) {
-        val image = upload.preview
-        if (image != null) Image(image, upload.name, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp))
-        else Column(Modifier.padding(8.dp)) {
-            Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.Description, null, Modifier.size(20.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
-            Text(upload.name, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    var show by remember(upload.id) { mutableStateOf(false) }
+    val path = upload.path
+    if (show && path != null && !failed) {
+        val close = { show = false }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = close,
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+                Column(Modifier.fillMaxSize().background(scheme.surface).safeDrawingPadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(upload.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall)
+                        TextButton(onClick = close) { Text("Close") }
+                    }
+                    val context = LocalContext.current
+                    val source = upload.sourceUri?.let(Uri::parse)?.takeIf { it.scheme == "content" }
+                    val bitmap by androidx.compose.runtime.produceState(upload.preview, path, source) {
+                        if (!upload.image) return@produceState
+                        val local = if (source == null) null else withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    decodePhoto(ImageDecoder.createSource(context.contentResolver, source)).asImageBitmap()
+                                } else {
+                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                                    val options = BitmapFactory.Options()
+                                    while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > MAX_IMAGE_DIMENSION) {
+                                        options.inSampleSize *= 2
+                                    }
+                                    context.contentResolver.openInputStream(source)?.use {
+                                        BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
+                                    }
+                                }
+                            }.getOrNull()
+                        }
+                        value = local ?: workspace?.let { runCatching { Images.load(it, path, 2048) }.getOrNull() }
+                            ?: upload.preview
+                    }
+                    var unavailable by remember(upload.id) { mutableStateOf(false) }
+                    if (source != null && upload.mime.startsWith("video/") && !unavailable) {
+                        var player by remember(source) { mutableStateOf<android.widget.VideoView?>(null) }
+                        var playing by remember(source) { mutableStateOf(false) }
+                        var position by remember(source) { mutableStateOf(0f) }
+                        androidx.compose.runtime.LaunchedEffect(playing) {
+                            while (playing) {
+                                position = player?.currentPosition?.toFloat() ?: 0f
+                                kotlinx.coroutines.delay(250)
+                            }
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { ctx ->
+                                    android.widget.VideoView(ctx).apply {
+                                        setOnErrorListener { _, _, _ -> playing = false; unavailable = true; true }
+                                        setOnPreparedListener { player = this; it.seekTo(1) }
+                                        setOnCompletionListener { playing = false; position = 0f; seekTo(0) }
+                                        setVideoURI(source)
+                                    }
+                                },
+                                onRelease = { it.stopPlayback() },
+                            )
+                        }
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.FilledTonalButton(enabled = player != null, onClick = {
+                                if (playing) player?.pause() else player?.start()
+                                playing = !playing
+                            }) { Text(if (playing) "Pause" else "Play") }
+                            androidx.compose.material3.Slider(
+                                value = position, modifier = Modifier.weight(1f).padding(start = 12.dp),
+                                valueRange = 0f..(player?.duration ?: 1).coerceAtLeast(1).toFloat(),
+                                enabled = player != null,
+                                onValueChange = { position = it; player?.seekTo(it.toInt()) },
+                            )
+                        }
+                    } else {
+                        bitmap?.let { Image(it, upload.name, Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit) }
+                        if (unavailable) Text("Video preview unavailable", Modifier.padding(16.dp))
+                    }
+                    if (source != null && upload.mime.startsWith("text/")) {
+                        val excerpt by androidx.compose.runtime.produceState<String?>(null, source) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(source)?.bufferedReader()?.use { reader ->
+                                        val chars = CharArray(2048)
+                                        val length = reader.read(chars)
+                                        if (length > 0) String(chars, 0, length) else null
+                                    }
+                                }.getOrNull()
+                            }
+                        }
+                        excerpt?.let { Text(it, maxLines = 10, overflow = TextOverflow.Ellipsis) }
+                    }
+                    Text(upload.mime + " · " + android.text.format.Formatter.formatFileSize(context, upload.size),
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                }
         }
-        if (upload.path == null && !failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
-            bot.dusk.nativeapp.ui.common.LoadingIndicator(Modifier.size(28.dp))
-        }
-        if (failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.48f)), contentAlignment = Alignment.Center) {
-            Icon(if (onRetry != null) Icons.Rounded.Refresh else Icons.Rounded.ErrorOutline, "Retry upload", Modifier.size(24.dp), tint = Color.White)
+    }
+    Box(modifier.size(88.dp)) {
+        Box(
+            Modifier.align(Alignment.BottomStart).testTag("composer.preview.${upload.id}").size(72.dp).clip(RoundedCornerShape(18.dp))
+                .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
+                .let {
+                    when {
+                        failed && onRetry != null -> it.clickable(role = Role.Button, onClickLabel = "Retry ${upload.name}", onClick = onRetry)
+                        !failed && path != null -> it.clickable(role = Role.Button, onClickLabel = "Preview ${upload.name}") { show = true }
+                        else -> it
+                    }
+                },
+        ) {
+            val image = upload.preview
+            if (image != null) Image(image, upload.name, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp))
+            else Column(Modifier.padding(8.dp)) {
+                Icon(if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.Description, null, Modifier.size(20.dp), tint = if (failed) scheme.error else scheme.onSurfaceVariant)
+                Text(upload.name, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (upload.path == null && !failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                bot.dusk.nativeapp.ui.common.LoadingIndicator(Modifier.size(28.dp))
+            }
+            if (failed) Box(Modifier.size(72.dp).background(scheme.scrim.copy(alpha = 0.48f)), contentAlignment = Alignment.Center) {
+                Icon(if (onRetry != null) Icons.Rounded.Refresh else Icons.Rounded.ErrorOutline, "Retry upload", Modifier.size(24.dp), tint = Color.White)
+            }
         }
         Box(
             Modifier.align(Alignment.TopEnd).size(48.dp).composerFocus()
@@ -698,6 +783,19 @@ private fun nameOf(context: Context, uri: Uri): Pair<String, Long> {
     return name to size
 }
 
+@androidx.annotation.RequiresApi(28)
+private fun decodePhoto(source: ImageDecoder.Source): Bitmap =
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val w = info.size.width
+        val h = info.size.height
+        val maxDim = maxOf(w, h)
+        if (maxDim > MAX_IMAGE_DIMENSION) {
+            val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
+            decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+        }
+    }
+
 /**
  * Decodes HEIC/HEIF/AVIF or >10 MB images into a server-accepted JPEG <= 10 MB so photos upload reliably
  * to `/api/attachments` even on devices that shoot HEIC or high-megapixel RAW/JPEG.
@@ -711,16 +809,7 @@ private fun prepareImageBytesForUpload(bytes: ByteArray, mime: String, name: Str
     val bitmap = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val w = info.size.width
-                val h = info.size.height
-                val maxDim = maxOf(w, h)
-                if (maxDim > MAX_IMAGE_DIMENSION) {
-                    val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
-                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
-                }
-            }
+            decodePhoto(source)
         } else {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -849,7 +938,15 @@ internal fun CoroutineScope.attach(
                     prepareImageBytesForUpload(rawBytes, detectedMime, rawName)
                 }
                 val isImage = uploadMime.startsWith("image/") && uploadMime != "image/svg+xml"
-                val thumbnail = if (isImage) runCatching { Images.decode(uploadBytes, 128) }.getOrNull() else null
+                val thumbnail = when {
+                    isImage -> runCatching { Images.decode(uploadBytes, 128) }.getOrNull()
+                    uploadMime.startsWith("video/") && android.os.Build.VERSION.SDK_INT >= 29 -> withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.loadThumbnail(uri, android.util.Size(512, 512), null).asImageBitmap()
+                        }.getOrNull()
+                    }
+                    else -> null
+                }
                 if (!state.hasUpload(id)) return@withLock
                 update { it.copy(name = uploadName, mime = uploadMime, size = uploadBytes.size.toLong(), image = isImage, preview = thumbnail) }
                 val client = workspace.client ?: error("Not connected to workspace")
@@ -1085,6 +1182,7 @@ fun Composer(
             model = model,
             instances = instances,
             onModel = onModel,
+            previewWorkspace = workspace,
             onRetryUpload = { failedUpload ->
                 val rawUri = failedUpload.sourceUri ?: return@ComposerBar
                 draftScope.attach(context.applicationContext, workspace, state, Uri.parse(rawUri), snackbar, replaceId = failedUpload.id)

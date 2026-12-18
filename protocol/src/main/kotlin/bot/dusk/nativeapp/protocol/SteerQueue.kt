@@ -37,3 +37,7 @@ suspend fun WorkspaceClient.cancelQueued(botId: String, threadId: String, queueI
 suspend fun WorkspaceClient.steerQueued(botId: String, threadId: String, queueId: String): JsonObject =
     request("POST", "/api/bots/${enc(botId)}/queue/${enc(queueId)}/steer", buildJsonObject { put("threadId", threadId) }) as? JsonObject
         ?: JsonObject(emptyMap())
+
+suspend fun WorkspaceClient.steerRoomQueued(roomId: String, threadId: String, queueId: String): JsonObject =
+    request("POST", "/api/groups/${enc(roomId)}/queue/${enc(queueId)}/steer",
+        buildJsonObject { put("threadId", threadId) }) as? JsonObject ?: JsonObject(emptyMap())

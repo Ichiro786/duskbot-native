@@ -1,6 +1,26 @@
 package bot.dusk.nativeapp.ui.settings
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.snapshotFlow
+import bot.dusk.nativeapp.ui.theme.TrackScrolling
+import androidx.compose.ui.draw.clipToBounds
 import bot.dusk.nativeapp.data.Workspace
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import bot.dusk.nativeapp.ui.theme.LocalHaze
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import bot.dusk.nativeapp.ui.common.ConnectionBanner
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -137,7 +157,10 @@ import bot.dusk.nativeapp.ui.common.DialogField
 import bot.dusk.nativeapp.ui.common.SectionLabel
 import bot.dusk.nativeapp.ui.common.SettingRow
 import bot.dusk.nativeapp.ui.common.whenText
-import bot.dusk.nativeapp.ui.theme.Skins
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Share
+import bot.dusk.nativeapp.ui.avatar.BotAvatar
+import bot.dusk.nativeapp.ui.theme.glass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -170,12 +193,65 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     val profile = account.profile
     val voiceCall by model.voiceCall.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
+    val ws = workspace
+    val snapshot = ws?.state?.collectAsStateWithLifecycle()?.value
+    val bots = snapshot?.bots.orEmpty().filterNot { it.hidden }
+    val place = ws?.saved?.place?.id
+    val pins = bots.count { it.pinned && it.name.isNotBlank() }
+    val capacity = remember { androidx.core.content.pm.ShortcutManagerCompat.getMaxShortcutCountPerActivity(context) }
+    val limit = bot.dusk.nativeapp.shareLimit(capacity, pins)
+    val defaults = bots.take(limit).map { it.id }.toSet()
+    val selected = remember(place) { place?.let { model.settings.shareBots(it) } }
+        ?.collectAsStateWithLifecycle(null)?.value ?: defaults
+    val style = bot.dusk.nativeapp.ui.theme.LocalDusk.current.home
+    val colors = MaterialTheme.colorScheme
+    val surface = when (style) {
+        Preset.Amoled -> colors.surfaceContainerLow
+        Preset.Tonal -> colors.surfaceContainerHigh
+        Preset.Ink -> colors.surfaceContainer
+    }
+    val count = bots.count { it.id in selected }
+    var picker by rememberSaveable(place) { mutableStateOf<String?>(null) }
+    var modelBot by rememberSaveable(place) { mutableStateOf<String?>(null) }
+    if (ws != null && place != null) {
+        picker?.let { kind ->
+            val sharing = kind == "share"
+            GlassDialog(if (sharing) "Direct Share" else "Model settings", { picker = null },
+                confirm = DialogAction("Done") { picker = null }, scrollBody = true) {
+                Text(if (sharing) "Choose up to $limit bots. Android ranks the suggestions. You review drafts before sending."
+                    else "Choose a bot to change its model, Fast mode or reasoning.")
+                if (bots.isEmpty()) Text("No bots available")
+                bots.forEach { bot ->
+                    val checked = bot.id in selected
+                    val allowed = !sharing || checked || count < limit
+                    val toggle = {
+                        if (sharing) scope.launch { model.settings.setShareBot(place, bot.id, !checked, defaults) }
+                        else { picker = null; modelBot = bot.id }
+                        Unit
+                    }
+                    SettingRow(bot.name, if (sharing) null else bot.model?.model ?: "Default",
+                        leading = { BotAvatar(bot.name, bot.body, bot.color, 40.dp) },
+                        modifier = if (sharing) Modifier.toggleable(checked, enabled = allowed,
+                            role = androidx.compose.ui.semantics.Role.Switch) { toggle() } else Modifier,
+                        onClick = if (sharing) null else toggle) {
+                        if (sharing) Switch(checked, null, enabled = allowed)
+                    }
+                }
+            }
+        }
+        bots.find { it.id == modelBot }?.let { agent ->
+            bot.dusk.nativeapp.ui.chat.ModelSheet(ws, agent, agent.threadId, { modelBot = null }, model.settings)
+        }
+    }
+    val motion = bot.dusk.nativeapp.ui.theme.motion
     class Entry(val section: String, val title: String, val detail: String, val icon: ImageVector,
                 val route: String, val keywords: String = "", val tag: String? = null)
     val rows = buildList {
         add(Entry("Account & places", profile?.name ?: profile?.email ?: "Sign in to dusk", profile?.email ?: "Account and cloud access", Icons.Rounded.AccountCircle, Routes.ACCOUNT, "profile email sign in"))
         add(Entry("Account & places", "Workspaces", workspace?.saved?.shown?.let { "Using $it · ${places?.places?.size ?: 0} paired" } ?: "Pair a workspace", Icons.Rounded.Computer, Routes.PLACES, "instabox wake"))
         if (workspace != null) {
+            add(Entry("Bots & AI", "Direct Share", "$count of $limit shortcuts selected", Icons.Rounded.Share, "share", "android share sheet agent"))
+            add(Entry("Bots & AI", "Model settings", "Fast mode, models and reasoning by bot", Icons.Rounded.Tune, "models", "speed picker"))
             add(Entry("Bots & AI", "Providers", "API keys, accounts and models", Icons.Rounded.Hub, Routes.PROVIDERS))
             add(Entry("Bots & AI", "Bot templates", "Create bots or import a team backup", Icons.Rounded.Groups, Routes.TEMPLATES))
             add(Entry("Bots & AI", "Routines", "Schedules and run history", Icons.Rounded.Schedule, Routes.routines()))
@@ -201,20 +277,101 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("settings")) {
         GlassTopBar("Settings", onBack)
         workspace?.let { WorkspaceBanner(it) }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("settings.search"),
-            singleLine = true, shape = RoundedCornerShape(24.dp), label = { Text("Search settings") },
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
-        val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
-        if (filtered.isEmpty()) Empty("No matching settings", "Try another search.", Modifier.fillMaxWidth())
-        LazyColumn(Modifier.testTag("settings.list")) {
-            filtered.groupBy { it.section }.forEach { (section, entries) ->
-                item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
-                items(entries, key = { it.route }) { row ->
-                    val modifier = if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()
-                    SettingRow(row.title, row.detail, row.icon, modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
-                        if (row.route == "permission") notificationSettings() else open(row.route)
-                    })
+        val list = rememberLazyListState()
+        val haze = remember { HazeState() }
+        val density = LocalDensity.current
+        var searchHeightDp by rememberSaveable { mutableFloatStateOf(68f) }
+        val searchHeight = searchHeightDp.dp
+        val focusManager = LocalFocusManager.current
+        var focused by remember { mutableStateOf(false) }
+        var hidden by rememberSaveable { mutableStateOf(false) }
+        val searching = focused || query.isNotEmpty()
+        val state = remember(list, density) { SearchScroll(density.density, hidden) }
+        LaunchedEffect(list, state) {
+            snapshotFlow { !list.canScrollBackward }.collect { atTop ->
+                if (atTop) {
+                    state.reset()
+                    hidden = false
+                }
+            }
+        }
+        LaunchedEffect(searching, state) {
+            if (searching) {
+                state.reset()
+                hidden = false
+            }
+        }
+        val scroll = remember(list, state, focusManager) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    val clearFocus = state.scroll(
+                        consumed.y, source == NestedScrollSource.UserInput, focused, query, !list.canScrollBackward
+                    )
+                    if (clearFocus) {
+                        focusManager.clearFocus()
+                        focused = false
+                    }
+                    hidden = state.hidden
+                    return Offset.Zero
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+            val filtered = rows.filter { matchesSetting(query, it.section, it.title, it.detail, it.keywords) }
+            LazyColumn(
+                Modifier.fillMaxSize().nestedScroll(scroll).hazeSource(haze).testTag("settings.list"),
+                state = list,
+                contentPadding = PaddingValues(top = searchHeight + 8.dp, bottom = 16.dp),
+            ) {
+                filtered.groupBy { it.section }.forEach { (section, entries) ->
+                    item("heading.$section") { SectionLabel(section, if (appearance?.reducedMotion == true) Modifier else Modifier.animateItem()) }
+                    items(entries, key = { it.route }) { row ->
+                        val first = row == entries.first()
+                        val last = row == entries.last()
+                        val top = if (first) 26.dp else 5.dp
+                        val bottom = if (last) 26.dp else 5.dp
+                        val shape = RoundedCornerShape(top, top, bottom, bottom)
+                        val modifier = Modifier.animateItem(motion.effectsFast(), motion.offset, motion.effectsFast())
+                            .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
+                            .background(surface)
+                        val colors = MaterialTheme.colorScheme
+                        val badge = colors.secondaryContainer to colors.onSecondaryContainer
+                        SettingRow(row.title, row.detail, row.icon, badge = badge,
+                            modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
+                            when (row.route) {
+                                "permission" -> notificationSettings()
+                                "share", "models" -> picker = row.route
+                                else -> open(row.route)
+                            }
+                        })
+                    }
+                }
+            }
+            TrackScrolling(list)
+            if (filtered.isEmpty()) Empty("No matching settings", "Try another search.", Modifier.fillMaxWidth().padding(top = searchHeight + 16.dp))
+            CompositionLocalProvider(LocalHaze provides haze) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = searching || !hidden || !list.canScrollBackward,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    enter = slideInVertically(motion.offset) { -it } + fadeIn(motion.effectsFast()),
+                    exit = slideOutVertically(motion.offset) { -it } + fadeOut(motion.effectsFast()),
+                ) {
+                    Box(Modifier.fillMaxWidth()
+                        .onSizeChanged { searchHeightDp = with(density) { it.height.toDp().value } }
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)) {
+                        androidx.compose.material3.TextField(query, { query = it }, Modifier.fillMaxWidth()
+                            .onFocusChanged { focused = it.hasFocus }
+                            .glass(RoundedCornerShape(50), elevated = style != Preset.Ink,
+                                surface = bot.dusk.nativeapp.ui.theme.Surface.Floating, style = style).testTag("settings.search"),
+                            singleLine = true, shape = RoundedCornerShape(50), placeholder = { Text("Search settings") },
+                            colors = androidx.compose.material3.TextFieldDefaults.colors(
+                                focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            trailingIcon = if (query.isEmpty()) null else ({ TextButton(onClick = { query = "" }) { Text("Clear") } }))
+                    }
                 }
             }
         }

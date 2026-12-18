@@ -39,6 +39,34 @@ class ChatPartsUiTest {
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun roomTypingTracksParallelReplies() {
+        val members = listOf("Dom", "Rook").map { name ->
+            requireNotNull(bot.dusk.nativeapp.protocol.Bot.from(kotlinx.serialization.json.buildJsonObject {
+                put("id", kotlinx.serialization.json.JsonPrimitive(name))
+                put("name", kotlinx.serialization.json.JsonPrimitive(name))
+            }))
+        }
+        val count = androidx.compose.runtime.mutableIntStateOf(0)
+        rule.setContent {
+            DuskTheme(Appearance()) {
+                bot.dusk.nativeapp.ui.chat.ChatBar(
+                    bot.dusk.nativeapp.data.Preset.Tonal, bot.dusk.nativeapp.data.WorkspaceState(),
+                    null, "Coding", members, {}, {}, {}, {},
+                    activeSpeakers = members.take(count.intValue.coerceAtLeast(0)), roomWorking = count.intValue >= 0,
+                )
+            }
+        }
+        rule.onNodeWithTag("room.live").assertIsDisplayed()
+        rule.runOnIdle { count.intValue = 2 }
+        for (name in listOf("Dom", "Rook")) {
+            rule.onNodeWithTag("room.speaker.$name", useUnmergedTree = true).assertIsDisplayed()
+        }
+        rule.runOnIdle { count.intValue = -1 }
+        rule.onNodeWithTag("room.live").assertDoesNotExist()
+        rule.onNodeWithText("2 bots").assertIsDisplayed()
+    }
+
+    @Test
     fun holdingSendWhileWorkingOffersSteerQueueRestart() = rule.explained("follow-up") {
         val state = ComposerState()
         val chosen = mutableListOf<String>()

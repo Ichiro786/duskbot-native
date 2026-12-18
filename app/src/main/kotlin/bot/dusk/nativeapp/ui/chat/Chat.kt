@@ -1,5 +1,6 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.shareId
 import bot.dusk.nativeapp.data.Phase3Prefs
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -179,7 +180,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.CompositionLocalProvider
 import bot.dusk.nativeapp.ui.rooms.BulletinBar
 import bot.dusk.nativeapp.ui.rooms.PinsDrawer
-import bot.dusk.nativeapp.ui.rooms.RoomLiveStrip
 import bot.dusk.nativeapp.ui.rooms.pinAuthor
 import bot.dusk.nativeapp.protocol.bulletin
 import bot.dusk.nativeapp.protocol.speakers
@@ -335,7 +335,7 @@ private fun Conversation(
         else -> false
     }
     val loadingOlder = threadId in state.olderLoading
-    val showLive = hasLiveText || working
+    val showLive = hasLiveText || (bot != null && working)
     val speakers = remember(state.bots, members) {
         state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.tint) }
     }
@@ -348,7 +348,7 @@ private fun Conversation(
     LaunchedEffect(composerHeight, still) {
         if (composerHeight <= 0) return@LaunchedEffect
         val target = with(density) { composerHeight.toDp() } + 8.dp
-        if (still || !bottomPadSnapped) {
+        if (room != null || still || !bottomPadSnapped) {
             bottomPadSnapped = true
             bottomPadAnim.snapTo(target)
         } else {
@@ -363,7 +363,9 @@ private fun Conversation(
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val incoming by model.shared.collectAsStateWithLifecycle()
-    incoming?.let { draft ->
+    incoming?.takeIf { it.destination == null ||
+        (bot != null && bot.threadId == threadId && it.destination == shareId(ws.saved.place.id, bot.id))
+    }?.let { draft ->
         val lifecycleState by lifecycle.currentStateAsState()
         if (lifecycleState == Lifecycle.State.RESUMED && composer.restored && composer.editing == null) {
             fun accept() {
@@ -605,13 +607,13 @@ private fun Conversation(
                             message = message,
                             card = message.signIn!!,
                             workspace = ws,
-                            botId = bot?.id,
+                            botId = bot?.id ?: message.from,
                             threadId = threadId,
-                            onOpenBrowser = if (bot != null) ({ url -> openBrowser(threadId, url) }) else null,
+                            onOpenBrowser = if (bot != null || message.from != null) ({ url -> openBrowser(threadId, url) }) else null,
                         )
-                        message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id, threadId)
-                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id, threadId, onManageApp = openPlugin, openMcp = openMcp)
-                        message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId)
+                        message.secret != null -> SecretCardView(message, message.secret!!, ws, bot?.id ?: message.from, threadId)
+                        message.connector != null -> ConnectorCardView(message, message.connector!!, ws, bot?.id ?: message.from, threadId, onManageApp = openPlugin, openMcp = openMcp)
+                        message.widget != null -> WidgetCardView(message, message.widget!!, ws, bot?.id, threadId, onOpenThread = openThread)
                         message.app != null -> AppCardView(message, message.app!!, ws, bot?.id, threadId)
                         message.artifact != null -> ArtifactCardView(
                             card = message.artifact!!,
@@ -708,6 +710,8 @@ private fun Conversation(
                 openTasks = { tasksOpen = true }, newTask = { bot?.let { ws.newTask(it.id) } }, openComputer = openComputer,
                 shareChat = messages?.takeIf { list -> list.any { !it.hidden && it.text.isNotBlank() } }?.let { list -> { shareText(context, transcript(list, bot?.name, memberBots)) } },
                 scrolledUnder = { scrolledUnder },
+                activeSpeakers = room?.speakers.orEmpty().distinct().mapNotNull { id -> memberBots.find { it.id == id } },
+                roomWorking = room != null && working && !hasLiveText,
                 listening = { composer.text.text.isNotBlank() },
             )
             ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake)
@@ -766,12 +770,6 @@ private fun Conversation(
             GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 48)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
-            room?.let { r ->
-                RoomLiveStrip(
-                    speakers = r.speakers, waits = r.waits, members = memberBots, responder = r.responder, held = r.held,
-                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); ws.act { it.patchRoom(r.id, responder = next) } } else null,
-                )
-            }
             SlashCommandPopup(
                 composer = composer,
                 onCommand = { name ->
@@ -896,7 +894,11 @@ private fun Conversation(
             onJump = { id -> focus = id to (focus?.second ?: 0) + 1 },
             onUnpin = if (online && pinnedId != null) { { haptic(Haptic.TAP); ws.pin(bot?.id, roomId, threadId, null) } } else null,
         )
-        if (roomOpen && room != null) RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false })
+        if (roomOpen && room != null) {
+            val full by ws.state.collectAsStateWithLifecycle()
+            RoomSheet(ws, room, memberBots, canEdit = ws.saved.place.admin, onDismiss = { roomOpen = false },
+                allBots = full.bots.filterNot { it.hidden }, onDeleted = { roomOpen = false; onBack() })
+        }
     }
     }
 

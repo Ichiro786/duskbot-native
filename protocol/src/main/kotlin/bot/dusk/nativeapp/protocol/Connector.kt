@@ -2,6 +2,9 @@ package bot.dusk.nativeapp.protocol
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 data class Connected(val client: WorkspaceClient, val snapshot: Snapshot, val route: String)
 
@@ -82,29 +85,55 @@ class Connector(
     suspend fun connect(extra: List<Route> = emptyList(), messages: Int = 40): Connected {
         var last: Throwable? = null
         var powered: HttpError? = null
+        var unauthorized: HttpError? = null
         val routes = candidates(extra)
-        for (route in routes) {
-            val transport = transport(route)
-            val client = WorkspaceClient(transport, pinIdentity)
-            try {
-                val snapshot = withTimeout(if (route is Route.Relay) 25_000 else Pairing.timeout(route, routes).coerceAtLeast(6_000)) { client.snapshot(messages) }
-                lastPower = null
-                return Connected(client, snapshot, Pairing.routeKey(route))
-            } catch (e: CancellationException) {
-                transport.close()
-                if (e is kotlinx.coroutines.TimeoutCancellationException) { last = e; continue }
-                throw e
-            } catch (e: HttpError) {
-                transport.close()
-                if (e.status == 401) throw e
-                if (e.power != null) { powered = e; if (route is Route.Https) edge = route }
-                last = e
-            } catch (e: Exception) {
-                transport.close()
-                last = e
+        val results = Channel<Pair<Route, Result<Connected>>>(routes.size)
+        val opened = java.util.concurrent.ConcurrentLinkedQueue<Transport>()
+        var winner: Connected? = null
+        try {
+            val connected = coroutineScope {
+                val jobs = routes.map { route ->
+                    launch {
+                        val result = try {
+                            val transport = transport(route).also { opened.add(it) }
+                            val client = WorkspaceClient(transport, pinIdentity)
+                            val timeout = if (route is Route.Relay) 25_000L else Pairing.timeout(route, routes).coerceAtLeast(6_000)
+                            val snapshot = withTimeout(timeout) { client.snapshot(messages) }
+                            Result.success(Connected(client, snapshot, Pairing.routeKey(route)))
+                        } catch (e: Exception) {
+                            if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                            Result.failure(e)
+                        }
+                        results.send(route to result)
+                    }
+                }
+                repeat(routes.size) {
+                    val (route, result) = results.receive()
+                    result.getOrNull()?.let { success ->
+                        jobs.forEach { it.cancel() }
+                        return@coroutineScope success
+                    }
+                    val error = result.exceptionOrNull()
+                    if (error is HttpError) {
+                        if (error.status == 401) unauthorized = error
+                        if (error.power != null) {
+                            powered = error
+                            if (route is Route.Https) edge = route
+                        }
+                    }
+                    last = error
+                }
+                null
             }
+            if (connected != null) {
+                lastPower = null
+                winner = connected
+                return connected
+            }
+        } finally {
+            opened.filterNot { it === winner?.client?.transport }.forEach { it.close() }
         }
         lastPower = powered?.power
-        throw powered ?: last ?: java.io.IOException("no route")
+        throw unauthorized ?: powered ?: last ?: java.io.IOException("no route")
     }
 }

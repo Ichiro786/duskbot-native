@@ -1,5 +1,10 @@
 package bot.dusk.nativeapp.ui.chat
 
+import bot.dusk.nativeapp.protocol.addProviderKey
+import bot.dusk.nativeapp.protocol.keyProviders
+import bot.dusk.nativeapp.ui.common.CredentialProblem
+import androidx.compose.animation.animateContentSize
+import bot.dusk.nativeapp.ui.theme.motion
 import bot.dusk.nativeapp.ui.common.CredentialDialog
 import bot.dusk.nativeapp.data.emailError
 import androidx.compose.ui.autofill.ContentType
@@ -36,6 +41,10 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import bot.dusk.nativeapp.ui.common.pressScale
+import bot.dusk.nativeapp.data.keyError
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
@@ -105,6 +114,7 @@ internal fun CardShell(
             .fillMaxWidth()
             .clip(RoundedCornerShape(28.dp))
             .background(scheme.surfaceContainerHigh)
+            .animateContentSize(motion.size)
             .padding(18.dp)
             .testTag(tag),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -165,40 +175,46 @@ fun SignInCardView(
         tag = "card.signin",
     ) {
         if (!card.reason.isNullOrBlank()) MarkdownText(card.reason!!, scheme.onSurfaceVariant)
-        when {
-            card.superseded -> SettledLine("Replaced by a newer sign-in request", positive = false)
-            card.stopped && !card.done -> SettledLine("Stopped before sign-in finished", positive = false)
-            card.answeredInChat -> SettledLine("Answered in chat", positive = true)
-            card.done || sent == "done" -> {
-                val label = card.savedLogin?.let { "Saved login for $it" } ?: if (card.check) "Check cleared" else "Signed in"
-                SettledLine(label, positive = true)
-                if (!card.error.isNullOrBlank() && !card.resumed && botId != null) {
-                    Text(card.error!!, style = MaterialTheme.typography.bodySmall, color = scheme.error)
-                    TextButton(onClick = { workspace.answerSignIn(botId, message.id, threadId, "done") }) { Text("Retry continue") }
-                }
-            }
-            card.cancelled || sent == "cancel" -> SettledLine("Skipped", positive = false)
-            botId == null -> SettledLine("Sign in on the computer", positive = false)
-            else -> {
-                if (card.place == "browser" && onOpenBrowser != null) {
-                    Button(
-                        onClick = { onOpenBrowser(card.url) },
-                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("card.signin.openBrowser"),
-                    ) {
-                        Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Open browser")
+        AnimatedContent(card.superseded || card.stopped || card.answeredInChat || card.done || card.cancelled || sent != null, label = "signin") { finished ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    finished && card.superseded -> SettledLine("Replaced by a newer sign-in request", positive = false)
+                    finished && card.stopped && !card.done -> SettledLine("Stopped before sign-in finished", positive = false)
+                    finished && card.answeredInChat -> SettledLine("Answered in chat", positive = true)
+                    finished && (card.done || sent == "done") -> {
+                        val label = card.savedLogin?.let { "Saved login for $it" } ?: if (card.check) "Check cleared" else "Signed in"
+                        SettledLine(label, positive = true)
+                        if (!card.error.isNullOrBlank() && !card.resumed && botId != null) {
+                            Text(card.error!!, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                            TextButton(onClick = { workspace.answerSignIn(botId, message.id, threadId, "done") }) { Text("Retry continue") }
+                        }
                     }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = { sent = "done"; workspace.answerSignIn(botId, message.id, threadId, "done") },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("card.signin.done"),
-                    ) { Text("Done") }
-                    OutlinedButton(
-                        onClick = { sent = "cancel"; workspace.answerSignIn(botId, message.id, threadId, "cancel") },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("card.signin.cancel"),
-                    ) { Text("Skip") }
+                    finished && (card.cancelled || sent == "cancel") -> SettledLine("Skipped", positive = false)
+                    botId == null -> SettledLine("Sign in on the computer", positive = false)
+                    else -> {
+                        if (card.place == "browser" && onOpenBrowser != null) {
+                            val pressOpenBrowser = remember { MutableInteractionSource() }
+                            Button(interactionSource = pressOpenBrowser,
+                                onClick = { onOpenBrowser(card.url) },
+                                modifier = Modifier.pressScale(pressOpenBrowser).fillMaxWidth().height(50.dp).testTag("card.signin.openBrowser"),
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open browser")
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val pressDone = remember { MutableInteractionSource() }
+                            FilledTonalButton(interactionSource = pressDone,
+                                onClick = { sent = "done"; workspace.answerSignIn(botId, message.id, threadId, "done") },
+                                modifier = Modifier.pressScale(pressDone).weight(1f).height(48.dp).testTag("card.signin.done"),
+                            ) { Text("Done") }
+                            OutlinedButton(
+                                onClick = { sent = "cancel"; workspace.answerSignIn(botId, message.id, threadId, "cancel") },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("card.signin.cancel"),
+                            ) { Text("Skip") }
+                        }
+                    }
                 }
             }
         }
@@ -231,67 +247,101 @@ fun SecretCardView(
         val body = secret.reason?.takeIf { it.isNotBlank() } ?: secret.description
         if (body.isNotBlank()) MarkdownText(body, scheme.onSurfaceVariant)
         val err = secret.error
-        when {
-            secret.superseded -> SettledLine("Replaced by a newer request", positive = false)
-            secret.stopped && !secret.provided -> SettledLine("Stopped before it was answered", positive = false)
-            secret.provided || submitted -> {
-                SettledLine(if (secret.kept == "once") "Used once" else "Provided securely", positive = true)
-                if (!err.isNullOrBlank() && !secret.resumed && botId != null) {
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)
-                    TextButton(onClick = { workspace.resumeSecret(botId, message.id, threadId) }) { Text("Continue task") }
-                }
-            }
-            secret.dismissed -> SettledLine("Not provided", positive = false)
-            botId == null -> SettledLine("Provide this credential on the computer", positive = false)
-            !secret.isCustom -> {
-                Text(
-                    "Add a provider connection under Settings → Providers → Add API key. This request must be completed on the computer.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-                TextButton(
-                    onClick = { workspace.dismissSecret(botId, message.id, threadId) },
-                    modifier = Modifier.align(Alignment.End).testTag("card.secret.dismiss"),
-                ) { Text("Not now") }
-            }
-            else -> {
-                Button(onClick = { entering = true }, modifier = Modifier.testTag("card.secret.save")) { Text("Enter securely") }
-                TextButton(onClick = { workspace.dismissSecret(botId, message.id, threadId) },
-                    modifier = Modifier.testTag("card.secret.dismiss")) { Text("Not now") }
-                if (entering) {
-                    var identity by remember { mutableStateOf(secret.address.orEmpty()) }
-                    var keep by remember { mutableStateOf(true) }
-                    CredentialDialog(
-                        secret.label.ifBlank { "Credential requested" },
-                        secret.placeholder.ifBlank { if (isEmail || isLogin) "Password" else "Secret value" },
-                        "card.secret", onDismiss = { entering = false }, password = isEmail || isLogin,
-                        validate = {
-                            when {
-                                isEmail && emailError(identity) != null -> emailError(identity)
-                                isLogin && identity.isBlank() -> "Enter a username or email."
-                                it.isBlank() -> "Enter the requested value."
-                                else -> null
+        AnimatedContent(secret.superseded || secret.stopped || secret.provided || submitted || secret.dismissed, label = "secret") { finished ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    finished && secret.superseded -> SettledLine("Replaced by a newer request", positive = false)
+                    finished && secret.stopped && !secret.provided -> SettledLine("Stopped before it was answered", positive = false)
+                    finished && (secret.provided || submitted) -> {
+                        SettledLine(if (secret.kept == "once") "Used once" else "Provided securely", positive = true)
+                        if (!err.isNullOrBlank() && !secret.resumed && botId != null) {
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                            TextButton(onClick = { workspace.resumeSecret(botId, message.id, threadId) }) { Text("Continue task") }
+                        }
+                    }
+                    finished && secret.dismissed -> SettledLine("Not provided", positive = false)
+                    botId == null -> SettledLine("Provide this credential on the computer", positive = false)
+                    !secret.isCustom -> {
+                        val provider = secret.target.removeSuffix("ApiKey")
+                        val supported = secret.target.endsWith("ApiKey") && provider in setOf(
+                            "openai", "anthropic", "openrouter", "mistral", "cerebras", "groq", "greenference", "meta", "deepseek", "xai", "opencodeGo")
+                        var saved by remember(message.id, secret.requestKey) { mutableStateOf(false) }
+                        var error by remember(message.id, secret.requestKey) { mutableStateOf<String?>(null) }
+                        var confirming by remember(message.id, secret.requestKey) { mutableStateOf(false) }
+                        val scope = rememberCoroutineScope()
+                        suspend fun finish() {
+                            if (confirming) return
+                            confirming = true
+                            error = null
+                            try {
+                                checkNotNull(workspace.client).providerSaved(botId, message.id, threadId)
+                                submitted = true
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { error = "Key saved. The workspace has not confirmed the request yet." }
+                            finally { confirming = false }
+                        }
+                        val pressSave = remember { MutableInteractionSource() }
+                        when {
+                            saved -> TextButton(enabled = !confirming, onClick = { scope.launch { finish() } }) { Text("Retry confirmation") }
+                            supported -> Button(interactionSource = pressSave, onClick = { entering = true }, modifier = Modifier.pressScale(pressSave).testTag("card.secret.save")) {
+                                Text("Enter $provider API key")
                             }
-                        },
-                        before = { enabled ->
-                            if (isEmail || isLogin) OutlinedTextField(
-                                identity, { identity = it }, Modifier.fillMaxWidth().semantics {
-                                    contentType = if (isEmail) ContentType.EmailAddress else ContentType.Username
-                                }, enabled = enabled, label = { Text(if (isEmail) "Email address" else "Username or email") },
-                                singleLine = true, keyboardOptions = KeyboardOptions(
-                                    keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Text,
-                                    autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                            )
-                            if (!isEmail) Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(keep, { keep = it }, enabled = enabled)
-                                Text("Save to Vault for this bot")
+                            else -> Text("This credential requires the workspace's desktop store.")
+                        }
+                        error?.let { Text(it, color = scheme.error) }
+                        if (entering) CredentialDialog("Connect $provider", "API key", "card.secret", { entering = false },
+                            validate = ::keyError, before = { Text("Save this provider connection on ${workspace.saved.shown}.") }) { key ->
+                            val client = checkNotNull(workspace.client)
+                            if (client.keyProviders().none { it.id == provider && it.fields.all { field -> field.optional } })
+                                throw CredentialProblem("This provider needs setup in Settings first.")
+                            client.addProviderKey(provider, key)
+                            saved = true
+                            finish()
+                        }
+                        if (!saved) TextButton(onClick = { workspace.dismissSecret(botId, message.id, threadId) },
+                            modifier = Modifier.testTag("card.secret.dismiss")) { Text("Not now") }
+                    }
+                    else -> {
+                        val press = remember { MutableInteractionSource() }
+                        Button(interactionSource = press, onClick = { entering = true }, modifier = Modifier.pressScale(press).testTag("card.secret.save")) { Text("Enter securely") }
+                        TextButton(onClick = { workspace.dismissSecret(botId, message.id, threadId) },
+                            modifier = Modifier.testTag("card.secret.dismiss")) { Text("Not now") }
+                        if (entering) {
+                            var identity by remember { mutableStateOf(secret.address.orEmpty()) }
+                            var keep by remember { mutableStateOf(true) }
+                            CredentialDialog(
+                                secret.label.ifBlank { "Credential requested" },
+                                secret.placeholder.ifBlank { if (isEmail || isLogin) "Password" else "Secret value" },
+                                "card.secret", onDismiss = { entering = false }, password = isEmail || isLogin,
+                                validate = {
+                                    when {
+                                        isEmail && emailError(identity) != null -> emailError(identity)
+                                        isLogin && identity.isBlank() -> "Enter a username or email."
+                                        it.isBlank() -> "Enter the requested value."
+                                        else -> null
+                                    }
+                                },
+                                before = { enabled ->
+                                    if (isEmail || isLogin) OutlinedTextField(
+                                        identity, { identity = it }, Modifier.fillMaxWidth().semantics {
+                                            contentType = if (isEmail) ContentType.EmailAddress else ContentType.Username
+                                        }, enabled = enabled, shape = RoundedCornerShape(18.dp), label = { Text(if (isEmail) "Email address" else "Username or email") },
+                                        singleLine = true, keyboardOptions = KeyboardOptions(
+                                            keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Text,
+                                            autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                                    )
+                                    if (!isEmail) Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(keep, { keep = it }, enabled = enabled)
+                                        Text("Save to Vault for this bot")
+                                    }
+                                },
+                            ) { value ->
+                                // The email request omits remember, so its authenticated data must use false.
+                                workspace.saveSecret(botId, message.id, threadId, secret.requestKey, value, !isEmail && keep,
+                                    username = if (isLogin) identity.trim() else null, address = if (isEmail) identity.trim() else null)
+                                submitted = true
                             }
-                        },
-                    ) { value ->
-                        // The email request omits remember, so its authenticated data must use false.
-                        workspace.saveSecret(botId, message.id, threadId, secret.requestKey, value, !isEmail && keep,
-                            username = if (isLogin) identity.trim() else null, address = if (isEmail) identity.trim() else null)
-                        submitted = true
+                        }
                     }
                 }
             }
@@ -327,6 +377,7 @@ fun ConnectorCardView(
             .fillMaxWidth()
             .clip(RoundedCornerShape(28.dp))
             .background(scheme.surfaceContainerHigh)
+            .animateContentSize(motion.size)
             .padding(18.dp)
             .testTag("card.connector"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -481,6 +532,7 @@ fun WidgetCardView(
     val root = widget.root
     val title = root.str("title") ?: root.str("statusText") ?: "Widget"
     val caption = root.str("caption")
+    val other = remember(message.id, widget.rev) { mutableStateMapOf<String, String>() }
     val values = remember(message.id, widget.rev) { mutableStateMapOf<String, String>() }
     var sentLabel by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
     var refusal by remember(message.id, widget.rev) { mutableStateOf<String?>(null) }
@@ -505,7 +557,8 @@ fun WidgetCardView(
         if (sentLabel != null) return
         // Only the pressed node's form, typed as the server checks it: a toggle as true/false, the rest as text.
         val formValues = WidgetPress.values(root, ref, values)
-        val press = "$ref\u0000$formValues"
+        val typed = WidgetPress.other(root, ref, values, other)
+        val press = "$ref\u0000$formValues\u0000$typed"
         val sendId = unanswered?.takeIf { it.first == press }?.second ?: java.util.UUID.randomUUID().toString()
         sentLabel = label
         refusal = null
@@ -513,7 +566,7 @@ fun WidgetCardView(
             val client = workspace.client
             if (client == null) { sentLabel = null; refusal = "Not connected. Try again when the workspace is back."; return@launch }
             try {
-                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues, sendId)
+                client.sendWidgetAction(botId, threadId, message.id, ref, widget.rev, formValues, sendId, typed)
                 unanswered = null
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -534,31 +587,36 @@ fun WidgetCardView(
         tag = "card.widget",
     ) {
         val settled = widget.settled
-        if (settled != null || sentLabel != null) {
-            SettledLine(settled?.label?.ifBlank { "Submitted" } ?: sentLabel!!, positive = settled?.tone != "cancel")
-        } else {
-            val children = root.arr("children")?.mapNotNull { it as? JsonObject }.orEmpty()
-            children.forEach { node ->
-                WidgetNodeView(node, values, onAction = ::trigger)
-            }
-            refusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error, modifier = Modifier.testTag("card.widget.error")) }
-            val confirm = root.obj("confirm")
-            val cancel = root.obj("cancel")
-            if (confirm != null || cancel != null) {
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    confirm?.let { spec ->
-                        val label = spec.str("label") ?: "Confirm"
-                        Button(
-                            onClick = { trigger("confirm", label, spec.obj("action")) },
-                            modifier = Modifier.weight(1f).height(46.dp).testTag("card.widget.confirm"),
-                        ) { Text(label) }
+        AnimatedContent(settled != null || sentLabel != null, label = "widget") { finished ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (finished) {
+                    SettledLine(settled?.label?.ifBlank { "Submitted" } ?: sentLabel ?: "Submitted", positive = settled?.tone != "cancel")
+                } else {
+                    val children = root.arr("children")?.mapNotNull { it as? JsonObject }.orEmpty()
+                    children.forEach { node ->
+                        WidgetNodeView(node, values, other, onAction = ::trigger)
                     }
-                    cancel?.let { spec ->
-                        val label = spec.str("label") ?: "Cancel"
-                        OutlinedButton(
-                            onClick = { trigger("cancel", label, spec.obj("action")) },
-                            modifier = Modifier.weight(1f).height(46.dp).testTag("card.widget.cancel"),
-                        ) { Text(label) }
+                    refusal?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error, modifier = Modifier.testTag("card.widget.error")) }
+                    val confirm = root.obj("confirm")
+                    val cancel = root.obj("cancel")
+                    if (confirm != null || cancel != null) {
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            confirm?.let { spec ->
+                                val label = spec.str("label") ?: "Confirm"
+                                val pressConfirm = remember { MutableInteractionSource() }
+                                Button(interactionSource = pressConfirm,
+                                    onClick = { trigger("confirm", label, spec.obj("action")) },
+                                    modifier = Modifier.pressScale(pressConfirm).weight(1f).height(46.dp).testTag("card.widget.confirm"),
+                                ) { Text(label) }
+                            }
+                            cancel?.let { spec ->
+                                val label = spec.str("label") ?: "Cancel"
+                                OutlinedButton(
+                                    onClick = { trigger("cancel", label, spec.obj("action")) },
+                                    modifier = Modifier.weight(1f).height(46.dp).testTag("card.widget.cancel"),
+                                ) { Text(label) }
+                            }
+                        }
                     }
                 }
             }
@@ -570,6 +628,7 @@ fun WidgetCardView(
 private fun WidgetNodeView(
     node: JsonObject,
     values: MutableMap<String, String>,
+    other: MutableMap<String, String>,
     onAction: (ref: String, label: String, action: JsonObject?) -> Unit,
     depth: Int = 0,
 ) {
@@ -590,7 +649,7 @@ private fun WidgetNodeView(
         "Divider" -> HorizontalDivider(color = scheme.outlineVariant)
         "Spacer" -> Spacer(Modifier.height(8.dp))
         "Row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
         "ListViewItem" -> {
             // An item with its own action is pressed as its first text, as the desktop records it.
@@ -600,10 +659,10 @@ private fun WidgetNodeView(
                     .let { if (action != null) it.clickable(role = Role.Button) { onAction(id, WidgetPress.firstText(node), action) }.testTag("card.widget.item") else it }
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) { children.forEach { WidgetNodeView(it, values, onAction, depth + 1) } }
+            ) { children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) } }
         }
         "Col", "Box", "Form" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
         "Button" -> {
             val label = node.str("label") ?: "Select"
@@ -649,17 +708,18 @@ private fun WidgetNodeView(
                         val optVal = opt.str("value") ?: return@forEach
                         val optLabel = opt.str("label") ?: optVal
                         val picked = current == optVal
-                        if (picked) Button(onClick = { values[name] = optVal }) { Text(optLabel) }
-                        else OutlinedButton(onClick = { values[name] = optVal }) { Text(optLabel) }
+                        if (picked) Button(onClick = { other.remove(name); values[name] = optVal }) { Text(optLabel) }
+                        else OutlinedButton(onClick = { other.remove(name); values[name] = optVal }) { Text(optLabel) }
                     }
                 }
+                OtherAnswer(node, name, values, other)
             }
         }
-        in WidgetNodes.handled -> WidgetExtraNode(node, values) { WidgetNodeView(it, values, onAction, depth + 1) }
+        in WidgetNodes.handled -> WidgetExtraNode(node, values, other) { WidgetNodeView(it, values, other, onAction, depth + 1) }
         else -> {
             val fallback = node.str("value") ?: node.str("label")
             if (!fallback.isNullOrBlank()) Text(fallback, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Default)
-            children.forEach { WidgetNodeView(it, values, onAction, depth + 1) }
+            children.forEach { WidgetNodeView(it, values, other, onAction, depth + 1) }
         }
     }
 }

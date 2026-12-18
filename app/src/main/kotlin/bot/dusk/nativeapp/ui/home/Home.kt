@@ -215,9 +215,6 @@ fun HomeScreen(
         saveOrder(after.filterNot(FolderMoves::isHeader))
     }
     val context = LocalContext.current
-    val shortcutBots = lists.pinned.mapNotNull { (it as? ChatEntry.OfBot)?.bot }
-    val appContext = context.applicationContext
-    LaunchedEffect(placeId, shortcutBots.map { it.id to it.name }) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { publishShortcuts(appContext, shortcutBots) } }
     val open: (Bot) -> Unit = { bot -> openBot(bot.id) }
     val placeList = places?.places?.map { it.place.id to it.shown }.orEmpty()
     val scope = rememberCoroutineScope()

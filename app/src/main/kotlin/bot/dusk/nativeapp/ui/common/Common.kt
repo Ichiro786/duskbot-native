@@ -225,17 +225,23 @@ fun Empty(title: String, body: String, modifier: Modifier = Modifier, action: (@
 }
 
 @Composable
-fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
+fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
+    badge: Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: @Composable () -> Unit = {}) {
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
-            .let { if (onClick != null) it.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else it }
+            .let { if (onClick != null) it.pressScale(press).clickable(interactionSource = press, indication = androidx.compose.foundation.LocalIndication.current, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick) else it }
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.let { it(); Spacer(Modifier.width(16.dp)) }
         if (icon != null) {
-            Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Box(Modifier.size(if (badge == null) 40.dp else 36.dp).background(badge?.first ?: MaterialTheme.colorScheme.secondaryContainer,
+                if (badge == null) CircleShape else RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, modifier = if (badge == null) Modifier else Modifier.size(18.dp), tint = badge?.second ?: MaterialTheme.colorScheme.onSecondaryContainer)
             }
             Spacer(Modifier.width(16.dp))
         }

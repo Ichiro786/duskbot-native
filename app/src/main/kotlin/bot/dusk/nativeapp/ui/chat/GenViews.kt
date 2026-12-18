@@ -57,6 +57,7 @@ import bot.dusk.nativeapp.ui.theme.motion
 @Composable
 internal fun GenView(gen: Gen, color: Color, plain: @Composable (Block) -> Unit) {
     when (gen) {
+        is Gen.Express -> ExpressView(gen.root, color)
         is Gen.Plain -> plain(gen.block)
         is Gen.Steps -> StepsTimeline(gen.steps, color)
         is Gen.Compare -> CompareCard(gen, color)
@@ -262,6 +263,21 @@ fun ReplyChips(chips: List<String>, onSend: (String) -> Unit, modifier: Modifier
                 Spacer(Modifier.width(6.dp))
                 Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(14.dp), tint = scheme.onSecondaryContainer)
             }
+        }
+    }
+}
+
+@Composable
+private fun ExpressView(node: ExpressNode, color: Color) {
+    when (node.kind) {
+        "Text" -> Text(node.text, color = color)
+        "Divider" -> androidx.compose.material3.HorizontalDivider()
+        "Card" -> GenSurface("gen.express") { ExpressView(node.children.single(), color) }
+        "Column" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            node.children.forEach { ExpressView(it, color) }
+        }
+        "Row" -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            node.children.forEach { Box(Modifier.weight(1f)) { ExpressView(it, color) } }
         }
     }
 }

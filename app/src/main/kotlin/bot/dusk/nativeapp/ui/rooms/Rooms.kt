@@ -285,7 +285,26 @@ fun RoomSheet(
             }
 
             Text("Who answers", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 8.dp))
-            ModePicker(room.responder ?: Responder.Auto, members, enabled = canEdit) { ws.patchRoom(room.id, responder = it) }
+            var requested by remember(room.id, room.responder) { mutableStateOf<Responder?>(null) }
+            var savingMode by remember(room.id) { mutableStateOf(false) }
+            var feedback by remember(room.id, room.responder) { mutableStateOf<String?>(null) }
+            ModePicker(requested ?: room.responder ?: Responder.Auto, members, enabled = canEdit && !savingMode) { next ->
+                val previous = requested
+                requested = next
+                savingMode = true
+                feedback = "Saving…"
+                ws.patchRoom(room.id, responder = next) { accepted, queued ->
+                    savingMode = false
+                    if (!accepted) requested = previous
+                    feedback = when {
+                        !accepted -> "Couldn’t change who answers. Check your room permissions and try again."
+                        queued -> "Your selection takes effect after this turn."
+                        else -> null
+                    }
+                }
+            }
+            feedback?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
             if (!canEdit) Text(
                 "Only a phone paired with admin rights can change this.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

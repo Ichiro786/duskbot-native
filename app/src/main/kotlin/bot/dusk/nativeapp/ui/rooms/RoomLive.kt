@@ -14,16 +14,13 @@ import bot.dusk.nativeapp.ui.common.OverlayBack
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,14 +28,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,9 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -78,12 +71,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.protocol.Bot
 import bot.dusk.nativeapp.protocol.Message
-import bot.dusk.nativeapp.protocol.Responder
-import bot.dusk.nativeapp.protocol.RoomWait
-import bot.dusk.nativeapp.ui.avatar.BotAvatar
-import bot.dusk.nativeapp.ui.avatar.Mood
 import bot.dusk.nativeapp.ui.chat.preview
-import bot.dusk.nativeapp.ui.theme.BotColors
 import bot.dusk.nativeapp.ui.theme.LocalDusk
 import bot.dusk.nativeapp.ui.theme.Surface
 import bot.dusk.nativeapp.ui.theme.glass
@@ -124,70 +112,6 @@ fun WorkingHalo(active: Boolean, color: Color, size: Dp, content: @Composable Bo
         contentAlignment = Alignment.Center,
         content = content,
     )
-}
-
-/**
- * Who is answering in the room right now ("Rook is replying…"), who waits on whom, and the room's turn-taking toggle:
- * all at once (every member answers) or one at a time (the workspace picks one member per message).
- */
-@Composable
-fun RoomLiveStrip(
-    speakers: List<String>,
-    waits: List<RoomWait>,
-    members: List<Bot>,
-    responder: Responder?,
-    held: Set<String>,
-    onTurns: ((Responder) -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val byId = remember(members) { members.associateBy { it.id } }
-    val waiting = waits.filter { !it.running && it.botId !in speakers }
-    Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp).animateContentSize(motion.size).testTag("room.live"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onTurns != null) {
-            val together = responder == Responder.Everyone
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).background(scheme.surfaceContainerHigh)
-                    .clickable(role = Role.Switch, onClickLabel = if (together) "One at a time" else "All at once") { onTurns(if (together) Responder.Auto else Responder.Everyone) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp).testTag("room.turns"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(if (together) Icons.Rounded.Groups else Icons.Rounded.RecordVoiceOver, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
-                Spacer(Modifier.width(6.dp))
-                Text(if (together) "All at once" else "One at a time", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-            }
-        }
-        speakers.forEach { id ->
-            val bot = byId[id] ?: return@forEach
-            AnimatedVisibility(true, enter = fadeIn() + expandHorizontally()) {
-                Pill(bot, "${bot.name} is replying…", active = true)
-            }
-        }
-        waiting.forEach { wait ->
-            val bot = byId[wait.botId] ?: return@forEach
-            val on = wait.waitingFor?.let { byId[it]?.name }
-            Pill(bot, if (on != null) "${bot.name} waits for $on" else "${bot.name} is next", active = false)
-        }
-        held.forEach { id -> byId[id]?.let { Pill(it, "${it.name} is stopped", active = false) } }
-    }
-}
-
-@Composable
-private fun Pill(bot: Bot, text: String, active: Boolean) {
-    val scheme = MaterialTheme.colorScheme
-    val color = BotColors.of(bot.tint)
-    Row(
-        Modifier.clip(RoundedCornerShape(50)).background(if (active) color.copy(alpha = 0.16f) else scheme.surfaceContainer)
-            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp).testTag("room.pill"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        WorkingHalo(active, color, 24.dp) { BotAvatar(bot.name, bot.body, bot.tint, 22.dp, mood = if (active) Mood.Working else Mood.Idle) }
-        Spacer(Modifier.width(8.dp))
-        Text(text, style = MaterialTheme.typography.labelMedium, color = if (active) scheme.onSurface else scheme.onSurfaceVariant, maxLines = 1)
-    }
 }
 
 /** The room's brief as a bar under the top bar: one line until opened, remembered per room. */

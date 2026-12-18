@@ -135,6 +135,7 @@ private fun seriesColors(): List<Color> {
 internal fun WidgetExtraNode(
     node: JsonObject,
     values: MutableMap<String, String>,
+    other: MutableMap<String, String>,
     child: @Composable (JsonObject) -> Unit,
 ) {
     val children = node.arr("children")?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -160,7 +161,7 @@ internal fun WidgetExtraNode(
                 options.forEach { option ->
                     val value = option.str("value") ?: return@forEach
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = current == value, onClick = { values[name] = value }, enabled = option.bool("disabled") != true)
+                        RadioButton(selected = current == value, onClick = { other.remove(name); values[name] = value }, enabled = option.bool("disabled") != true)
                         Text(option.str("label") ?: value, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -168,6 +169,7 @@ internal fun WidgetExtraNode(
             Column {
                 node.str("label")?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (row) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items() } else Column { items() }
+                OtherAnswer(node, name, values, other)
             }
         }
         "ListView" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { (children.ifEmpty { node.arr("items")?.mapNotNull { it as? JsonObject }.orEmpty() }).forEach { child(it) } }
@@ -389,4 +391,15 @@ internal fun widgetIcon(name: String?): ImageVector = when (name) {
     "write", "write-alt", "write-alt2" -> Icons.Rounded.Edit
     "close" -> Icons.Rounded.Close
     else -> Icons.Rounded.Circle
+}
+
+@Composable
+internal fun OtherAnswer(node: JsonObject, name: String, values: MutableMap<String, String>, other: MutableMap<String, String>) {
+    if (name.isBlank() || node.bool("allowOther") != true || node.bool("disabled") == true) return
+    if (name in other) {
+        androidx.compose.material3.OutlinedTextField(other[name].orEmpty(), { other[name] = it },
+            label = { Text("Other") }, modifier = Modifier.fillMaxWidth())
+    } else {
+        androidx.compose.material3.OutlinedButton(onClick = { values[name] = ""; other[name] = "" }) { Text("Other") }
+    }
 }

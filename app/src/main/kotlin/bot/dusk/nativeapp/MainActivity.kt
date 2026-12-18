@@ -53,19 +53,35 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
+        val lan = "android.permission.ACCESS_LOCAL_NETWORK"
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= 36 &&
+            runCatching { packageManager.getPermissionInfo(lan, 0) }.isSuccess &&
+            checkSelfPermission(lan) != PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("lanAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("lanAsked", true).apply()
+            requestPermissions(arrayOf(lan), 9001)
+        }
         setContent { AppRoot(model) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handle(intent)
     }
 
     private fun handle(intent: Intent?) {
         intent ?: return
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.let { model.handleLink(it, external = true); intent.data = null }
+            Intent.ACTION_VIEW -> {
+                val link = intent.dataString
+                if (link != null) { model.handleLink(link, external = true); intent.data = null }
+                else runCatching { intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID) }.getOrNull()?.let {
+                    model.share(SharedDraft("", emptyList()), it)
+                }
+            }
             Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val shortcut = runCatching { intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID) }.getOrNull()
                 val incoming = try {
                     val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
                     intent.sharedStreams { uri ->
@@ -76,8 +92,8 @@ class MainActivity : ComponentActivity() {
                 } catch (_: android.os.BadParcelableException) { null }
                 if (incoming == null) {
                     android.widget.Toast.makeText(this, "Share up to 10 readable files at once", android.widget.Toast.LENGTH_LONG).show()
-                } else if (incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text, external = true))) {
-                    model.share(incoming)
+                } else if (shortcut != null || incoming.files.isNotEmpty() || (incoming.text.isNotEmpty() && !model.handleLink(incoming.text, external = true))) {
+                    model.share(incoming, shortcut)
                 }
             }
         }

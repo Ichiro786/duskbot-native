@@ -55,3 +55,12 @@ fun helpLine(botName: String, help: ComputerHelp?, reason: String?): String = wh
     !reason.isNullOrBlank() -> reason
     else -> "$botName needs your help on its computer"
 }
+
+suspend fun WorkspaceClient.desktopLease(botId: String, lease: String, action: String): Boolean {
+    require(botId.matches(Regex("[A-Za-z0-9_-]+")) && action in setOf("take", "check", "release"))
+    val answer = request("POST", "/api/bots/$botId/computer/control", buildJsonObject {
+        put("action", action)
+        put("controlLeaseId", lease)
+    }, timeoutMs = if (action == "check") 8_000L else 20_000L) as? JsonObject
+    return answer?.bool(if (action == "release") "released" else "owned") == true
+}

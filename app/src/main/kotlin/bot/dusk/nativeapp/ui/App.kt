@@ -80,6 +80,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import bot.dusk.nativeapp.AppModel
+import bot.dusk.nativeapp.OpenTarget
 import bot.dusk.nativeapp.data.Appearance
 import bot.dusk.nativeapp.ui.chat.ArtifactWebScreen
 import bot.dusk.nativeapp.ui.chat.ChatScreen
@@ -124,7 +125,7 @@ object Routes {
     const val HOME = "home"
     const val SEARCH = "search"
     const val CHAT = "chat/{botId}?thread={thread}&message={message}"
-    const val ROOM = "room/{roomId}?message={message}"
+    const val ROOM = "room/{roomId}?message={message}&thread={thread}"
     const val PROFILE = "profile/{botId}"
     const val CREATE = "create"
     const val SETTINGS = "settings"
@@ -165,7 +166,10 @@ object Routes {
         "artifact?url=${encode(url)}" + (title?.takeIf { it.isNotBlank() }?.let { "&title=${encode(it)}" } ?: "")
     fun chat(botId: String, thread: String? = null, message: String? = null) =
         "chat/${encode(botId)}" + listOfNotNull(thread?.let { "thread=${encode(it)}" }, message?.let { "message=${encode(it)}" }).joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
-    fun room(roomId: String, message: String? = null) = "room/${encode(roomId)}" + (message?.let { "?message=${encode(it)}" } ?: "")
+    fun room(roomId: String, message: String? = null, thread: String? = null): String {
+        val query = listOfNotNull(message?.let { "message=${encode(it)}" }, thread?.let { "thread=${encode(it)}" })
+        return "room/${encode(roomId)}" + if (query.isEmpty()) "" else query.joinToString("&", "?")
+    }
     fun profile(botId: String) = "profile/${encode(botId)}"
     fun browser(botId: String, thread: String?, url: String? = null): String {
         val params = listOfNotNull(
@@ -224,7 +228,7 @@ fun AppRoot(model: AppModel) {
             // Test tags double as resource ids, so UiAutomator (the Macrobenchmark) can find rows and the transcript.
             Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("app"), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             Box(Modifier.fillMaxSize()) {
-                Box(if (menus.open == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                Box(if (menus.open == null || menus.open?.tag == bot.dusk.nativeapp.ui.chat.ComposerTags.PICKER) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
                     val start = rememberSaveable { if (vault.places.isEmpty()) Routes.PAIR else Routes.HOME }
                     GuardedGraph(nav, model, settled, start)
                 }
@@ -455,6 +459,14 @@ private fun GuardedGraph(nav: NavHostController, model: AppModel, appearance: Ap
 private class ScreenNav(private val nav: NavHostController, private val entry: NavBackStackEntry) {
     private val front get() = nav.currentBackStackEntry?.id == entry.id
     fun navigate(route: String, builder: NavOptionsBuilder.() -> Unit = {}) { if (front) nav.navigate(route, builder) }
+    fun openThread(model: AppModel, bot: String?, room: String?, thread: String?) {
+        val snapshot = model.workspace.value?.state?.value ?: return
+        val target = OpenTarget(bot, room, thread).resolve(snapshot) ?: return
+        when {
+            target.botId != null -> navigate(Routes.chat(target.botId, thread))
+            target.roomId != null -> navigate(Routes.room(target.roomId, thread = thread))
+        }
+    }
     fun popBackStack(): Boolean {
         if (!ScreenMotion.isChat(entry.destination.route)) return front && nav.popBackStack()
         return when (chatBack(front, previousBackStackEntry != null)) {
@@ -615,31 +627,21 @@ private fun Graph(root: NavHostController, model: AppModel, appearance: Appearan
                 openProviders = { nav.navigate(Routes.PROVIDERS) },
                 openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
                 openArtifact = { url, title -> nav.navigate(Routes.artifact(url, title)) },
-                openThread = { bId, rId, tId ->
-                    when {
-                        bId != null -> nav.navigate(Routes.chat(bId, tId))
-                        rId != null -> nav.navigate(Routes.room(rId))
-                    }
-                },
+                openThread = { bId, rId, tId -> nav.openThread(model, bId, rId, tId) },
             )
             }
         }
-        screen(Routes.ROOM, arguments = listOf(navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
+        screen(Routes.ROOM, arguments = listOf(navArgument("thread") { type = NavType.StringType; nullable = true; defaultValue = null }, navArgument("message") { type = NavType.StringType; nullable = true; defaultValue = null })) { nav, entry ->
             val roomId = entry.arguments?.getString("roomId") ?: return@screen
             CompositionLocalProvider(LocalScreenScope provides this) {
                 ChatScreen(
-                    model, botId = null, roomId = roomId, thread = null, focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
+                    model, botId = null, roomId = roomId, thread = entry.arguments?.getString("thread"), focusMessage = entry.arguments?.getString("message"), onBack = { nav.popBackStack() }, openProfile = {},
                     openPlugin = { appId -> nav.navigate(Routes.pluginDetail(appId)) },
                     openMcp = { nav.navigate(Routes.MCP_SERVERS) },
                     openBotChat = { id -> nav.navigate(Routes.chat(id)) },
                     openComputer = { id, thread, browser -> nav.navigate(if (browser) Routes.browser(id, thread, null) else Routes.desktopViewer(id)) },
                     openArtifact = { url, title -> nav.navigate(Routes.artifact(url, title)) },
-                    openThread = { bId, rId, tId ->
-                        when {
-                            bId != null -> nav.navigate(Routes.chat(bId, tId))
-                            rId != null -> nav.navigate(Routes.room(rId))
-                        }
-                    },
+                    openThread = { bId, rId, tId -> nav.openThread(model, bId, rId, tId) },
                 )
             }
         }

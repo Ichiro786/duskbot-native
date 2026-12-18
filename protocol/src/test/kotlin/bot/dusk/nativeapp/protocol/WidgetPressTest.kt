@@ -8,6 +8,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class WidgetPressTest {
+    @Test fun otherStaysInItsFormAndClearsOnReselection() {
+        val typed = mapOf("size" to " custom ")
+        val edits = mapOf("size" to "")
+        assertEquals(JsonPrimitive("custom"), WidgetPress.other(root, "pick", edits, typed)?.get("size"))
+        assertNull(WidgetPress.other(root, "go", edits, typed))
+        assertNull(WidgetPress.other(root, "cancel", edits, typed))
+        assertNull(WidgetPress.other(root, "pick", mapOf("size" to "s"), typed))
+    }
+
     private val root = Json.parseToJsonElement("""
         {"type":"Card","id":"root","children":[
           {"type":"Form","id":"f1","onSubmitAction":{"type":"submit"},"children":[
@@ -16,7 +25,7 @@ class WidgetPressTest {
             {"type":"Button","id":"go","label":"Go","submit":true}
           ]},
           {"type":"Form","id":"f2","onSubmitAction":{"type":"submit"},"children":[
-            {"type":"Select","id":"s","name":"size","options":[{"label":"S","value":"s"}]},
+            {"type":"Select","id":"s","name":"size","allowOther":true,"options":[{"label":"S","value":"s"}]},
             {"type":"Button","id":"pick","label":"Pick","submit":true}
           ]},
           {"type":"ListView","id":"lv","children":[{"type":"ListViewItem","id":"li","onClickAction":{"type":"x"},"children":[{"type":"Text","id":"t","value":"Charts and table"}]}]}

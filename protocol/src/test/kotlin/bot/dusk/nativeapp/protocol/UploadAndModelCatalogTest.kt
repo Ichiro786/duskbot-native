@@ -12,6 +12,34 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 
 class UploadAndModelCatalogTest {
+    @Test fun desktopQueryHandlesBothHandshakeModes() {
+        assertEquals("ws://host/websockify?botId=a%2Bb&controlLeaseId=x%20y",
+            desktopUrl("ws://host/websockify", "a+b", "x y"))
+        assertEquals("ws://host/websockify?rfb=server&botId=a&controlLeaseId=b%26c",
+            desktopUrl("ws://host/websockify?rfb=server", "a", "b&c"))
+    }
+
+    @Test fun fastModeUsesEngineDefault() {
+        val models = listOf("other", "normal", "mini").map { ModelOption(it, it) }
+        val engine = Instance("test", "Test", "test", true, null, "normal", models, emptyList())
+        val fast = requireNotNull(ModelCatalog.toggleFast(engine, ModelSelection("test", null)))
+        assertEquals("mini", fast.model)
+        assertEquals("normal", ModelCatalog.toggleFast(engine, fast)?.model)
+    }
+
+    @Test fun fastModeRespectsProviderAndAvailability() {
+        val models = listOf(ModelOption("full", "Full", "p"), ModelOption("flash", "Flash", "other"),
+            ModelOption("fast", "Fast", "p", custom = true), ModelOption("lite", "Lite", "p", orgBlocked = true),
+            ModelOption("gpt-mini2", "Mini", "p"))
+        val instance = Instance("test", "Test", "test", true, null, null, models, emptyList())
+        val current = ModelSelection("test", "full")
+        val fast = requireNotNull(ModelCatalog.toggleFast(instance, current))
+        assertEquals("gpt-mini2", fast.model)
+        assertEquals(current, ModelCatalog.toggleFast(instance, fast))
+        assertNull(ModelCatalog.toggleFast(instance.copy(models = models.dropLast(1)), current))
+        assertEquals("fast", ModelCatalog.toggleFast(instance, current, listOf(ModelVariant("fast", "Fast")))?.variant)
+    }
+
 
     private fun pngBytes(): ByteArray = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,

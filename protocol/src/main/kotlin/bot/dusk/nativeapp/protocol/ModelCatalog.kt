@@ -21,6 +21,34 @@ data class FilteredModelCatalog(
 )
 
 object ModelCatalog {
+    // Match server/turn-route.ts. Never cross providers to satisfy a speed preference.
+    private val fast = Regex("""(^|[-_/. ])(haiku|flash|mini|nano|lite|small|fast|instant|spark|turbo|air)(?=$|[-_/. \d])""", RegexOption.IGNORE_CASE)
+    fun isFast(selection: ModelSelection) = fast.containsMatchIn(selection.model.orEmpty()) ||
+        fast.containsMatchIn(selection.variant.orEmpty())
+
+    fun toggleFast(instance: Instance, current: ModelSelection, session: List<ModelVariant>? = null): ModelSelection? {
+        val model = instance.usableModels.find { it.id == (current.model ?: instance.defaultModel) }
+            ?: if (current.model == null && instance.usableModels.map { it.provider }.distinct().size == 1)
+                return instance.usableModels.firstOrNull { !it.custom && fast.containsMatchIn(it.id) }
+                    ?.let { selectModel(current, instance, it) }
+            else return null
+        val variants = session?.ifEmpty { null } ?: model.variants
+        val wantFast = !isFast(current.copy(model = model.id))
+        if (!fast.containsMatchIn(model.id)) {
+            if (!wantFast) return current.copy(variant = null)
+            variants.firstOrNull { fast.containsMatchIn(it.id) == wantFast }?.let {
+                return current.copy(variant = it.id, effort = null)
+            }
+        }
+        val candidates = instance.usableModels.filter {
+            !it.custom && it.provider == model.provider && fast.containsMatchIn(it.id) == wantFast
+        }
+        val next = if (wantFast) candidates.firstOrNull() else
+            candidates.find { it.id == instance.defaultModel } ?: candidates.singleOrNull()
+        if (next == null) return null
+        return selectModel(current.copy(variant = null), instance, next)
+    }
+
     private val EFFORT_LABELS = mapOf(
         "none" to "Off",
         "min" to "Min",
