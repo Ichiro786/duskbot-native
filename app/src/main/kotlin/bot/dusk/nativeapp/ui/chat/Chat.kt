@@ -710,7 +710,8 @@ private fun Conversation(
                 openTasks = { tasksOpen = true }, newTask = { bot?.let { ws.newTask(it.id) } }, openComputer = openComputer,
                 shareChat = messages?.takeIf { list -> list.any { !it.hidden && it.text.isNotBlank() } }?.let { list -> { shareText(context, transcript(list, bot?.name, memberBots)) } },
                 scrolledUnder = { scrolledUnder },
-                speaker = room?.speakers?.firstNotNullOfOrNull { id -> memberBots.find { it.id == id } },
+                activeSpeakers = room?.speakers.orEmpty().distinct().mapNotNull { id -> memberBots.find { it.id == id } },
+                roomWorking = room != null && working && !hasLiveText,
                 listening = { composer.text.text.isNotBlank() },
             )
             ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake)

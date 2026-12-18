@@ -123,10 +123,21 @@ class ChatBackTest {
                     activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("duskbot://open?bot=a"), activity, MainActivity::class.java))
                 }
                 await("chat")
+                // singleTask delivers the intent while paused. Wait for focus before dispatching Back.
+                fun awaitResumed() {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 5_000
+                    while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                        instrumentation.waitForIdleSync()
+                        if (scenario.state == Lifecycle.State.RESUMED && device.currentPackageName == context.packageName) return
+                        android.os.SystemClock.sleep(50)
+                    }
+                    error("Expected resumed chat activity, got ${scenario.state} in ${device.currentPackageName}")
+                }
+                awaitResumed()
                 device.pressBack()
                 await("home")
                 check(device.wait(Until.gone(By.res("chat")), 5_000))
-                check(scenario.state == Lifecycle.State.RESUMED)
+                awaitResumed()
                 capture("notification-returned")
             }
         } finally {

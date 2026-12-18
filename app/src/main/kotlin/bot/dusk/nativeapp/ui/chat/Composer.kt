@@ -654,12 +654,29 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
                         TextButton(onClick = close) { Text("Close") }
                     }
                     val context = LocalContext.current
-                    val bitmap by androidx.compose.runtime.produceState(upload.preview, path) {
-                        if (upload.image && workspace != null) {
-                            value = runCatching { Images.load(workspace, path, 2048) }.getOrNull() ?: upload.preview
-                        }
-                    }
                     val source = upload.sourceUri?.let(Uri::parse)?.takeIf { it.scheme == "content" }
+                    val bitmap by androidx.compose.runtime.produceState(upload.preview, path, source) {
+                        if (!upload.image) return@produceState
+                        val local = if (source == null) null else withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    decodePhoto(ImageDecoder.createSource(context.contentResolver, source)).asImageBitmap()
+                                } else {
+                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                                    val options = BitmapFactory.Options()
+                                    while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > MAX_IMAGE_DIMENSION) {
+                                        options.inSampleSize *= 2
+                                    }
+                                    context.contentResolver.openInputStream(source)?.use {
+                                        BitmapFactory.decodeStream(it, null, options)?.asImageBitmap()
+                                    }
+                                }
+                            }.getOrNull()
+                        }
+                        value = local ?: workspace?.let { runCatching { Images.load(it, path, 2048) }.getOrNull() }
+                            ?: upload.preview
+                    }
                     var unavailable by remember(upload.id) { mutableStateOf(false) }
                     if (source != null && upload.mime.startsWith("video/") && !unavailable) {
                         var player by remember(source) { mutableStateOf<android.widget.VideoView?>(null) }
@@ -766,6 +783,19 @@ private fun nameOf(context: Context, uri: Uri): Pair<String, Long> {
     return name to size
 }
 
+@androidx.annotation.RequiresApi(28)
+private fun decodePhoto(source: ImageDecoder.Source): Bitmap =
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val w = info.size.width
+        val h = info.size.height
+        val maxDim = maxOf(w, h)
+        if (maxDim > MAX_IMAGE_DIMENSION) {
+            val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
+            decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+        }
+    }
+
 /**
  * Decodes HEIC/HEIF/AVIF or >10 MB images into a server-accepted JPEG <= 10 MB so photos upload reliably
  * to `/api/attachments` even on devices that shoot HEIC or high-megapixel RAW/JPEG.
@@ -779,16 +809,7 @@ private fun prepareImageBytesForUpload(bytes: ByteArray, mime: String, name: Str
     val bitmap = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val w = info.size.width
-                val h = info.size.height
-                val maxDim = maxOf(w, h)
-                if (maxDim > MAX_IMAGE_DIMENSION) {
-                    val scale = MAX_IMAGE_DIMENSION.toFloat() / maxDim.toFloat()
-                    decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
-                }
-            }
+            decodePhoto(source)
         } else {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

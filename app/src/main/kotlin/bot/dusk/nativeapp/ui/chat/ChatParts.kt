@@ -269,7 +269,8 @@ fun ChatBar(
     shareChat: (() -> Unit)? = null,
     scrolledUnder: () -> Boolean = { false },
     listening: () -> Boolean = { false },
-    speaker: Bot? = null,
+    activeSpeakers: List<Bot> = emptyList(),
+    roomWorking: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -305,13 +306,23 @@ fun ChatBar(
                     color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
-            } else if (speaker != null) {
+            } else if (activeSpeakers.isNotEmpty() || roomWorking) {
+                val description = when (activeSpeakers.size) {
+                    0 -> "Room is replying"
+                    1 -> "${activeSpeakers.single().name} is replying"
+                    else -> activeSpeakers.joinToString { it.name } + " are replying"
+                }
                 Row(
-                    Modifier.testTag("room.live").semantics { contentDescription = "${speaker.name} is replying" }
+                    Modifier.testTag("room.live").semantics { contentDescription = description }
                         .clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BotAvatar(speaker.name, speaker.body, speaker.tint, 20.dp)
+                    activeSpeakers.take(3).forEach { speaker ->
+                        Box(Modifier.testTag("room.speaker.${speaker.id}")) {
+                            BotAvatar(speaker.name, speaker.body, speaker.tint, 20.dp)
+                        }
+                    }
+                    if (activeSpeakers.size > 3) Text("+${activeSpeakers.size - 3}", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.width(6.dp))
                     TypingDots(scheme.onSurfaceVariant, dot = 5)
                 }

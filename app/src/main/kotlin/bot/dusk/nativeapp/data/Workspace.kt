@@ -1146,7 +1146,8 @@ class Workspace(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
-                            // Already queued for the next turn. Retrying delivery would duplicate it.
+                            // Delivery succeeded. Retrying the send would duplicate it.
+                            _errors.tryEmit("Couldn’t steer this message into the current reply. It was queued for the next turn.")
                         }
                     }
                 },
