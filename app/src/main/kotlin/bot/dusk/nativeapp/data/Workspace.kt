@@ -299,13 +299,22 @@ class Workspace(
     private val quotedRequested = ConcurrentHashMap.newKeySet<String>()
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
-    data class TurnUpdate(val status: String, val detail: String? = null, val percent: Int? = null)
+    data class TurnUpdate(val status: String, val detail: String? = null, val percent: Int? = null) {
+        internal fun merge(previous: TurnUpdate?, newTurn: Boolean = false): TurnUpdate {
+            if (newTurn || previous == null || status == "Done" || status == "Stopped") return this
+            return copy(detail = detail ?: previous.detail, percent = percent ?: previous.percent)
+        }
+    }
 
     private val _turnUpdates = MutableStateFlow<Map<String, TurnUpdate>>(emptyMap())
     val turnUpdates: StateFlow<Map<String, TurnUpdate>> = _turnUpdates
-    private fun progress(thread: String, status: String, detail: String? = null, percent: Int? = null) {
+    private fun progress(thread: String, status: String, detail: String? = null, percent: Int? = null, newTurn: Boolean = false) {
         val update = TurnUpdate(status, detail, percent)
-        if (_turnUpdates.value[thread] != update) _turnUpdates.update { it + (thread to update) }
+        _turnUpdates.update { current ->
+            val previous = current[thread]
+            val merged = update.merge(previous, newTurn)
+            if (previous == merged) current else current + (thread to merged)
+        }
     }
 
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
@@ -893,7 +902,7 @@ class Workspace(
             }
             "turn.started" -> {
                 if (!streamGuard.onTurnStarted(thread, frame.turnId)) return
-                progress(thread, "Working")
+                progress(thread, "Working", newTurn = true)
                 clearing.remove(thread)?.cancel()
                 _streaming.value = streamGuard.liveSnapshot()
                 _liveArtifacts.update { it - thread }

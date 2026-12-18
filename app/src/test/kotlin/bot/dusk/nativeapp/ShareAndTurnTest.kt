@@ -2,9 +2,26 @@ package bot.dusk.nativeapp
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import bot.dusk.nativeapp.data.Workspace.TurnUpdate
 import bot.dusk.nativeapp.data.turnPercent
 
 class ShareAndTurnTest {
+    @Test fun sparseEventsKeepMeasuredProgress() {
+        val initial = TurnUpdate("Working", "Compile", 35)
+        val thinking = TurnUpdate("Thinking").merge(initial)
+        assertEquals(initial.copy(status = "Thinking"), thinking)
+        val changed = TurnUpdate("Writing", "Test").merge(thinking)
+        assertEquals(TurnUpdate("Working", "Test", 0), TurnUpdate("Working", percent = 0).merge(changed))
+    }
+
+    @Test fun turnBoundariesClearProgress() {
+        val previous = TurnUpdate("Writing", "Compile", 35)
+        for (status in listOf("Done", "Stopped")) {
+            assertEquals(TurnUpdate(status), TurnUpdate(status).merge(previous))
+        }
+        assertEquals(TurnUpdate("Working"), TurnUpdate("Working").merge(previous, newTurn = true))
+    }
+
     @Test fun progressRequiresValidCounts() {
         assertEquals(null, turnPercent(null, 3))
         assertEquals(null, turnPercent(0, 0))

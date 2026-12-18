@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -67,7 +71,7 @@ class AttachmentUiTest {
             }
         }
         rule.runOnUiThread {
-            state.uploads += Upload("ok", "cat.jpg", "image/jpeg", 1_000, path = "uploads/cat.jpg", image = true)
+            state.uploads += Upload("ok", "cat.jpg", "image/jpeg", 1_000, path = "uploads/cat.jpg", image = true, preview = ImageBitmap(8, 8))
             state.uploads += Upload("bad", "scan.heic", "image/heic", 2_000, failed = "Upload refused (413)", image = true, sourceUri = "content://test/scan")
         }
         rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag("composer.uploadError")).fetchSemanticsNodes().isNotEmpty() }
@@ -86,7 +90,12 @@ class AttachmentUiTest {
         assertTrue("Send is ready once every upload is in", state.canSend)
         saveShot("61-upload-retried")
         rule.onNodeWithTag("composer.preview.ok").performClick()
+        rule.onNodeWithText("cat.jpg").assertIsDisplayed()
+        rule.onNodeWithText("image/jpeg · ", substring = true).assertIsDisplayed()
+        rule.onNode(hasContentDescription("cat.jpg") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+            .assertIsDisplayed()
         rule.onNodeWithText("Close").performClick()
+        rule.onNodeWithText("cat.jpg").assertDoesNotExist()
         rule.runOnIdle { assertEquals(2, state.uploads.size) }
     }
 }

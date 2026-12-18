@@ -689,9 +689,9 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
             confirmButton = { TextButton(onClick = close) { Text("Close") } },
         )
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    Box(modifier.size(88.dp)) {
         Box(
-            Modifier.testTag("composer.preview.${upload.id}").size(72.dp).clip(RoundedCornerShape(18.dp))
+            Modifier.align(Alignment.BottomStart).testTag("composer.preview.${upload.id}").size(72.dp).clip(RoundedCornerShape(18.dp))
                 .background(if (failed) scheme.errorContainer else scheme.surfaceContainerHighest)
                 .let {
                     when {
@@ -715,7 +715,7 @@ private fun UploadChip(workspace: Workspace?, upload: Upload, onRemove: () -> Un
             }
         }
         Box(
-            Modifier.size(48.dp).composerFocus()
+            Modifier.align(Alignment.TopEnd).size(48.dp).composerFocus()
                 .clickable(role = Role.Button, onClickLabel = "Remove ${upload.name}", onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.Close, "Remove", Modifier.size(28.dp).background(scheme.scrim.copy(alpha = 0.65f), CircleShape).padding(5.dp), tint = scheme.inverseOnSurface) }
