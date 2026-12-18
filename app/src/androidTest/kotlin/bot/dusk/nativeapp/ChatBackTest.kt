@@ -2,7 +2,8 @@ package bot.dusk.nativeapp
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.BackEventCompat
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import java.io.File
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -123,15 +124,21 @@ class ChatBackTest {
                     activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("duskbot://open?bot=a"), activity, MainActivity::class.java))
                 }
                 await("chat")
-                // singleTask delivers the intent while paused. Wait for focus before dispatching Back.
+                // The deep link can change the intent used by ActivityScenario to track the
+                // activity. Check the focused MainActivity directly after singleTask delivery.
                 fun awaitResumed() {
                     val deadline = android.os.SystemClock.elapsedRealtime() + 5_000
                     while (android.os.SystemClock.elapsedRealtime() < deadline) {
-                        instrumentation.waitForIdleSync()
-                        if (scenario.state == Lifecycle.State.RESUMED && device.currentPackageName == context.packageName) return
+                        var focused = false
+                        instrumentation.runOnMainSync {
+                            focused = ActivityLifecycleMonitorRegistry.getInstance()
+                                .getActivitiesInStage(Stage.RESUMED)
+                                .any { it is MainActivity && it.hasWindowFocus() }
+                        }
+                        if (focused) return
                         android.os.SystemClock.sleep(50)
                     }
-                    error("Expected resumed chat activity, got ${scenario.state} in ${device.currentPackageName}")
+                    error("Expected focused, resumed MainActivity, scenario reported ${scenario.state} in ${device.currentPackageName}")
                 }
                 awaitResumed()
                 device.pressBack()
