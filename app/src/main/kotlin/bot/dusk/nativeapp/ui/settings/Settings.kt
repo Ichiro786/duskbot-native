@@ -335,11 +335,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit) 
                             .padding(horizontal = 14.dp, vertical = 1.dp).clip(shape)
                             .background(surface)
                         val colors = MaterialTheme.colorScheme
-                        val badge = when (section) {
-                            "Bots & AI", "Appearance" -> colors.tertiaryContainer to colors.onTertiaryContainer
-                            "Account & places", "Connections" -> colors.primaryContainer to colors.onPrimaryContainer
-                            else -> colors.secondaryContainer to colors.onSecondaryContainer
-                        }
+                        val badge = colors.secondaryContainer to colors.onSecondaryContainer
                         SettingRow(row.title, row.detail, row.icon, badge = badge,
                             modifier = row.tag?.let { modifier.testTag(it) } ?: modifier, onClick = {
                             when (row.route) {

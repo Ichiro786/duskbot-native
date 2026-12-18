@@ -15,9 +15,13 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.viewModelScope
 import bot.dusk.nativeapp.data.NoticeRules
+import bot.dusk.nativeapp.protocol.speakers
+import bot.dusk.nativeapp.protocol.waits
 import bot.dusk.nativeapp.protocol.NotificationRoute
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+private data class TurnCard(val title: String, val text: String, val percent: Int?)
 
 internal fun AppModel.watchTurns(app: Application) {
     val manager = app.getSystemService(NotificationManager::class.java)
@@ -25,7 +29,7 @@ internal fun AppModel.watchTurns(app: Application) {
         workspace.collectLatest { ws ->
             if (ws == null) return@collectLatest
             val env = ws.saved.place.environmentId
-            val shown = mutableMapOf<String, String>()
+            val shown = mutableMapOf<String, TurnCard>()
             fun cancel(thread: String) = manager.cancel("turn:$env:$thread", 1)
             try {
                 combine(ws.turnUpdates, ws.state) { updates, state -> updates to state }.collect { (updates, state) ->
@@ -33,7 +37,8 @@ internal fun AppModel.watchTurns(app: Application) {
                         cancel(thread)
                         shown.remove(thread)
                     }
-                    for ((thread, status) in updates) {
+                    for ((thread, update) in updates) {
+                        val status = update.status
                         val agent = state.bots.find { it.threadId == thread || it.tasks.any { t -> t.threadId == thread } }
                         val room = state.rooms.find { it.threadId == thread }
                         val title = agent?.name ?: room?.name
@@ -41,7 +46,6 @@ internal fun AppModel.watchTurns(app: Application) {
                             if (shown.remove(thread) != null) cancel(thread)
                             continue
                         }
-                        if (shown[thread] == status) continue
                         val done = status == "Done" || status == "Stopped"
                         if (done && thread !in shown) continue
                         val ask = status == "Needs you"
@@ -50,11 +54,22 @@ internal fun AppModel.watchTurns(app: Application) {
                             if (shown.remove(thread) != null) cancel(thread)
                             continue
                         }
+                        val count = when {
+                            done -> null
+                            room != null -> (room.speakers + room.waits.filter { it.running }.map { it.botId }).distinct().size.takeIf { it > 0 }
+                            !ask -> 1
+                            else -> null
+                        }
+                        val task = agent?.tasks?.find { it.threadId == thread }?.title?.takeIf { it.isNotBlank() && it != title }
+                        val text = listOfNotNull(status, count?.let { if (it == 1) "1 agent" else "$it agents" },
+                            update.percent?.let { "$it%" }, update.detail, task).joinToString(" · ")
+                        val card = TurnCard(title, text, update.percent)
+                        if (shown[thread] == card) continue
                         val uri = Uri.parse(NotificationRoute.buildOpenUri(agent?.id, room?.id, thread, env))
                         val intent = PendingIntent.getActivity(app, "$env:$thread".hashCode(), Intent(Intent.ACTION_VIEW, uri, app, MainActivity::class.java),
                             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                         val builder = NotificationCompat.Builder(app, "turns")
-                            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(status)
+                            .setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text)
                             .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(!done)
                             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(done)
                             .setTimeoutAfter(if (done) 6_000L else 1_800_000L)
@@ -62,10 +77,14 @@ internal fun AppModel.watchTurns(app: Application) {
                             .setColor(BotColors.of(agent.color).toArgb())
                         if (!done && Build.VERSION.SDK_INT >= 36) {
                             builder.setRequestPromotedOngoing(true).setShortCriticalText(turnChip(status))
-                            if (!ask) builder.setStyle(NotificationCompat.ProgressStyle().setProgressIndeterminate(true))
-                        } else if (!done && !ask) builder.setProgress(0, 0, true)
+                            if (!ask) {
+                                val style = NotificationCompat.ProgressStyle()
+                                if (update.percent == null) style.setProgressIndeterminate(true) else style.setProgress(update.percent)
+                                builder.setStyle(style)
+                            }
+                        } else if (!done && !ask) builder.setProgress(100, update.percent ?: 0, update.percent == null)
                         manager.notify("turn:$env:$thread", 1, builder.build())
-                        shown[thread] = status
+                        shown[thread] = card
                     }
                 }
             } finally {

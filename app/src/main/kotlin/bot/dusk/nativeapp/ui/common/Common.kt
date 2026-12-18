@@ -239,9 +239,9 @@ fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = nul
     ) {
         leading?.let { it(); Spacer(Modifier.width(16.dp)) }
         if (icon != null) {
-            Box(Modifier.size(40.dp).background(badge?.first ?: MaterialTheme.colorScheme.secondaryContainer,
-                if (badge == null) CircleShape else RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = badge?.second ?: MaterialTheme.colorScheme.onSecondaryContainer)
+            Box(Modifier.size(if (badge == null) 40.dp else 36.dp).background(badge?.first ?: MaterialTheme.colorScheme.secondaryContainer,
+                if (badge == null) CircleShape else RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, modifier = if (badge == null) Modifier else Modifier.size(18.dp), tint = badge?.second ?: MaterialTheme.colorScheme.onSecondaryContainer)
             }
             Spacer(Modifier.width(16.dp))
         }

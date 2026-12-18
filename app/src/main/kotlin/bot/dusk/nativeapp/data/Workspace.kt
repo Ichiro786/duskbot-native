@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import java.util.concurrent.ConcurrentHashMap
 import bot.dusk.nativeapp.protocol.Route
 import bot.dusk.nativeapp.protocol.WorkspaceClient
+import bot.dusk.nativeapp.protocol.int
 import bot.dusk.nativeapp.protocol.arr
 import bot.dusk.nativeapp.protocol.obj
 import bot.dusk.nativeapp.protocol.str
@@ -298,10 +299,13 @@ class Workspace(
     private val quotedRequested = ConcurrentHashMap.newKeySet<String>()
     private val streamGuard = StreamGuard()
     private var publishStream: Job? = null
-    private val _turnUpdates = MutableStateFlow<Map<String, String>>(emptyMap())
-    val turnUpdates: StateFlow<Map<String, String>> = _turnUpdates
-    private fun progress(thread: String, status: String) {
-        if (_turnUpdates.value[thread] != status) _turnUpdates.update { it + (thread to status) }
+    data class TurnUpdate(val status: String, val detail: String? = null, val percent: Int? = null)
+
+    private val _turnUpdates = MutableStateFlow<Map<String, TurnUpdate>>(emptyMap())
+    val turnUpdates: StateFlow<Map<String, TurnUpdate>> = _turnUpdates
+    private fun progress(thread: String, status: String, detail: String? = null, percent: Int? = null) {
+        val update = TurnUpdate(status, detail, percent)
+        if (_turnUpdates.value[thread] != update) _turnUpdates.update { it + (thread to update) }
     }
 
     private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 16)
@@ -661,11 +665,11 @@ class Workspace(
 
     private fun resetLiveFromSnapshot(bots: List<Bot>, rooms: List<Room>) {
         _turnUpdates.value = buildMap {
-            rooms.filter { it.working }.forEach { put(it.threadId, "Working") }
+            rooms.filter { it.working }.forEach { put(it.threadId, TurnUpdate("Working")) }
             bots.filterNot { it.hidden }.forEach { bot ->
                 bot.tasks.filterNot { it.hidden }.forEach {
-                    if (it.activity == "waiting-on-you") put(it.threadId, "Needs you")
-                    else if (it.busy || it.activity == "working") put(it.threadId, "Working")
+                    if (it.activity == "waiting-on-you") put(it.threadId, TurnUpdate("Needs you"))
+                    else if (it.busy || it.activity == "working") put(it.threadId, TurnUpdate("Working"))
                 }
             }
         }
@@ -791,7 +795,7 @@ class Workspace(
                 val parsed = withContext(Dispatchers.Default) { Bot.from(frame.bot, seen) } ?: return
                 applyBot(frame, id, seen, parsed)
                 for (task in parsed.tasks) {
-                    val previous = _turnUpdates.value[task.threadId]
+                    val previous = _turnUpdates.value[task.threadId]?.status
                     when {
                         parsed.hidden || task.hidden -> _turnUpdates.update { it - task.threadId }
                         task.activity == "waiting-on-you" -> progress(task.threadId, "Needs you")
@@ -820,6 +824,12 @@ class Workspace(
                     }
                     val updated = s.copy(rooms = if (previous == null) s.rooms + fixed else s.rooms.map { if (it.id == id) fixed else it })
                     if (frame.room["messages"] != null) updated.withQueued() else updated
+                }
+                val room = _state.value.rooms.find { it.id == id } ?: return
+                if (seen != null && seen.threadId != room.threadId) _turnUpdates.update { it - seen.threadId }
+                if (room.working && (seen?.working != true || seen.threadId != room.threadId)) progress(room.threadId, "Working")
+                if (!room.working && seen?.working == true && _turnUpdates.value[room.threadId]?.status != "Stopped") {
+                    progress(room.threadId, "Done")
                 }
             }
             is Frame.RoomDeleted -> _state.update { s -> s.copy(rooms = s.rooms.filterNot { it.id == frame.roomId }) }
@@ -894,6 +904,11 @@ class Workspace(
                 progress(thread, if (frame.event.str("itemType") == "reasoning") "Thinking" else "Using a tool")
             }
             "turn.progress" -> {
+                val draft = frame.artifactDraft
+                val counts = frame.event.obj("progress") ?: frame.event
+                val percent = turnPercent(counts.int("completed"), counts.int("total"))
+                val detail = listOfNotNull(draft?.title ?: frame.label?.takeIf { frame.toolName == "set_status" },
+                    draft?.lines?.let { "$it lines" }).joinToString(" · ").take(100).ifBlank { null }
                 if (thread in _state.value.working) progress(thread, when (frame.activity) {
                     "write" -> "Writing a file"
                     "edit" -> "Editing a file"
@@ -904,8 +919,7 @@ class Workspace(
                     "search" -> "Searching files"
                     "tool" -> if (frame.toolName == "set_status") "Working" else "Using a tool"
                     else -> "Working"
-                })
-                val draft = frame.artifactDraft
+                }, detail, percent)
                 if (draft != null && thread in _state.value.working) {
                     _liveArtifacts.update { it + (thread to draft) }
                 }
@@ -1515,4 +1529,9 @@ class Workspace(
         const val LOCAL = "local-"
         const val WAKE_HOLD_MS = 5 * 60_000L
     }
+}
+
+internal fun turnPercent(completed: Int?, total: Int?): Int? {
+    if (total == null || total <= 0 || completed == null || completed !in 0..total) return null
+    return (completed * 100L / total).toInt()
 }

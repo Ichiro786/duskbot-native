@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import bot.dusk.nativeapp.data.Appearance
@@ -84,5 +85,8 @@ class AttachmentUiTest {
         rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasTestTag("composer.uploadError")).fetchSemanticsNodes().isEmpty() }
         assertTrue("Send is ready once every upload is in", state.canSend)
         saveShot("61-upload-retried")
+        rule.onNodeWithTag("composer.preview.ok").performClick()
+        rule.onNodeWithText("Close").performClick()
+        rule.runOnIdle { assertEquals(2, state.uploads.size) }
     }
 }
