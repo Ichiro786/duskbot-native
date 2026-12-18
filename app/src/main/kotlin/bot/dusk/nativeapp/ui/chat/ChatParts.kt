@@ -78,6 +78,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import bot.dusk.nativeapp.ui.avatar.BotAvatar
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import bot.dusk.nativeapp.data.WorkspaceState
@@ -266,6 +269,7 @@ fun ChatBar(
     shareChat: (() -> Unit)? = null,
     scrolledUnder: () -> Boolean = { false },
     listening: () -> Boolean = { false },
+    speaker: Bot? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -301,6 +305,16 @@ fun ChatBar(
                     color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+            } else if (speaker != null) {
+                Row(
+                    Modifier.testTag("room.live").semantics { contentDescription = "${speaker.name} is replying" }
+                        .clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BotAvatar(speaker.name, speaker.body, speaker.tint, 20.dp)
+                    Spacer(Modifier.width(6.dp))
+                    TypingDots(scheme.onSurfaceVariant, dot = 5)
+                }
             } else Text(
                 if (members.size == 1) "1 bot" else "${members.size} bots", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant,
                 modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Room settings", onClick = openProfile),

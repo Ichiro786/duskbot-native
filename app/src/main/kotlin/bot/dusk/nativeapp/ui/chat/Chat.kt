@@ -180,7 +180,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.CompositionLocalProvider
 import bot.dusk.nativeapp.ui.rooms.BulletinBar
 import bot.dusk.nativeapp.ui.rooms.PinsDrawer
-import bot.dusk.nativeapp.ui.rooms.RoomLiveStrip
 import bot.dusk.nativeapp.ui.rooms.pinAuthor
 import bot.dusk.nativeapp.protocol.bulletin
 import bot.dusk.nativeapp.protocol.speakers
@@ -336,7 +335,7 @@ private fun Conversation(
         else -> false
     }
     val loadingOlder = threadId in state.olderLoading
-    val showLive = hasLiveText || working
+    val showLive = hasLiveText || (bot != null && working)
     val speakers = remember(state.bots, members) {
         state.bots.filter { bot == null && it.id in members }.associate { it.id to Triple(it.name, it.body, it.tint) }
     }
@@ -349,7 +348,7 @@ private fun Conversation(
     LaunchedEffect(composerHeight, still) {
         if (composerHeight <= 0) return@LaunchedEffect
         val target = with(density) { composerHeight.toDp() } + 8.dp
-        if (still || !bottomPadSnapped) {
+        if (room != null || still || !bottomPadSnapped) {
             bottomPadSnapped = true
             bottomPadAnim.snapTo(target)
         } else {
@@ -711,6 +710,7 @@ private fun Conversation(
                 openTasks = { tasksOpen = true }, newTask = { bot?.let { ws.newTask(it.id) } }, openComputer = openComputer,
                 shareChat = messages?.takeIf { list -> list.any { !it.hidden && it.text.isNotBlank() } }?.let { list -> { shareText(context, transcript(list, bot?.name, memberBots)) } },
                 scrolledUnder = { scrolledUnder },
+                speaker = room?.speakers?.firstNotNullOfOrNull { id -> memberBots.find { it.id == id } },
                 listening = { composer.text.text.isNotBlank() },
             )
             ConnectionBanner(state.link, ws.saved.shown, ws::retry, ws::wake)
@@ -769,22 +769,6 @@ private fun Conversation(
             GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 48)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
-            room?.let { r ->
-                if (r.working || working) {
-                    val updates by ws.turnUpdates.collectAsStateWithLifecycle()
-                    updates[threadId]?.let { live ->
-                        Text(listOfNotNull(live.status, live.detail, live.percent?.let { "$it%" }).distinct().joinToString(" · "),
-                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium, maxLines = 2)
-                        val percent = live.percent
-                        if (percent == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else androidx.compose.material3.LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                RoomLiveStrip(
-                    speakers = r.speakers, waits = r.waits, members = memberBots, responder = r.responder, held = r.held,
-                    onTurns = if (online && !r.direct) { next -> haptic(Haptic.TAP); if (ws.saved.place.admin) ws.patchRoom(r.id, responder = next) else roomOpen = true } else null,
-                )
-            }
             SlashCommandPopup(
                 composer = composer,
                 onCommand = { name ->

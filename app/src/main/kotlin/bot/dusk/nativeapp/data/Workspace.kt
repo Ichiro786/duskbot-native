@@ -1138,15 +1138,16 @@ class Workspace(
                     val receipt = client.send(it.botId, it.roomId, it.threadId, it.text, it.replyToId, mentions = it.mentions, refs = it.refs, sendId = it.sendId, followUp = it.followUp)
                     val room = it.roomId
                     val queuedId = receipt.str("queueId")
-                    if (room != null && receipt.bool("queued") == true) {
-                        // Delivery already succeeded. Never retry a send because steering failed.
-                        val steered = try {
-                            queuedId != null && it.mentions.isEmpty() && it.followUp != "queue" &&
-                                client.steerRoomQueued(room, it.threadId, queuedId).bool("steered") == true
+                    if (room != null && receipt.bool("queued") == true && queuedId != null &&
+                        it.mentions.isEmpty() && it.followUp != "queue"
+                    ) {
+                        try {
+                            client.steerRoomQueued(room, it.threadId, queuedId)
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) { false }
-                        if (!steered) _errors.tryEmit("Follow-up queued for the next turn")
+                        } catch (_: Exception) {
+                            // Already queued for the next turn. Retrying delivery would duplicate it.
+                        }
                     }
                 },
                 report = { result ->
