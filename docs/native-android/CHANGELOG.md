@@ -1,14 +1,12 @@
 # dusk native for Android: changes
 
-## 1.2.1
-
-- Providers: update Claude Code in-app when an update is available, edit provider name/CLI path/config directory/tools/reply wait, add or replace OpenAI-compatible endpoints, and replace an API key with a new sealed connection.
-- Fast model: renamed from Fast mode to match what it does (switches to the provider's fast model), shows the exact target, explains why it is unavailable, ranks candidates deterministically, drops unsupported effort, and remembers the replaced model per bot/thread across sheet reopenings.
-
 
 ## 1.2.0
 
-![DuskBot Native 1.2.0](assets/duskbot-native-1.2.0-banner.jpg)
+![Dusknative 1.2.0](assets/duskbot-native-1.2.0-banner.jpg)
+
+- Providers: update Claude Code in-app when an update is available, edit provider name/CLI path/config directory/tools/reply wait, add or replace OpenAI-compatible endpoints, and replace an API key with a new sealed connection.
+- Fast model: renamed from Fast mode to match what it does (switches to the provider's fast model), shows the exact target, explains why it is unavailable, ranks candidates deterministically, drops unsupported effort, and remembers the replaced model per bot/thread across sheet reopenings.
 
 - Hermes/Nous model catalog refresh uses the refresh response directly, so the full catalog shows instead of 1 model.
 - Routines can be duplicated as a paused copy.

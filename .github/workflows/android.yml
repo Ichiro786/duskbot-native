@@ -37,7 +37,7 @@ jobs:
           version=$(sed -n 's/^ *versionName = "\([0-9.]*\)".*/\1/p' app/build.gradle.kts)
           test -n "$version"
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/duskbot-native-$version-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Dusknative-$version-debug.apk"
 
       - name: Configure release push
         if: github.event_name == 'workflow_dispatch'
@@ -95,9 +95,9 @@ jobs:
           for abi in arm64-v8a armeabi-v7a; do
             ./gradlew :app:assembleRelease -PduskReleaseAbi="$abi"
             if [ "${{ steps.key.outputs.signed }}" = true ]; then
-              cp app/build/outputs/apk/release/app-release.apk "dist/duskbot-native-$version-release-$abi.apk"
+              cp app/build/outputs/apk/release/app-release.apk "dist/Dusknative-$version-release-$abi.apk"
             else
-              cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/duskbot-native-$version-release-$abi-UNSIGNED.apk"
+              cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/Dusknative-$version-release-$abi-UNSIGNED.apk"
             fi
           done
           if [ "${{ steps.key.outputs.signed }}" = true ]; then
@@ -109,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && steps.key.outputs.signed == 'true'
         with:
-          name: duskbot-native-play-signed
+          name: Dusknative-play-signed
           path: |
             app/build/outputs/bundle/play/app-play.aab
             app/build/outputs/mapping/play/mapping.txt
@@ -119,10 +119,10 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          if [ "${{ steps.key.outputs.signed }}" = true ]; then name=duskbot-native-release-apks
-          else name=duskbot-native-release-apks-UNSIGNED; fi
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then name=Dusknative-release-apks
+          else name=Dusknative-release-apks-UNSIGNED; fi
           for abi in arm64-v8a armeabi-v7a; do
-            apk=$(ls dist/duskbot-native-*-release-$abi*.apk)
+            apk=$(ls dist/Dusknative-*-release-$abi*.apk)
             test -f "$apk"
             if [ "${{ steps.key.outputs.signed }}" = true ]; then
               "$tools/apksigner" verify --print-certs "$apk" | grep -v -i "sha-1"
