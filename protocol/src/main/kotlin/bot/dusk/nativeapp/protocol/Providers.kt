@@ -121,7 +121,10 @@ suspend fun WorkspaceClient.checkProvider(id: String): Result<Boolean?> = runCat
     }
 }
 
-suspend fun WorkspaceClient.refreshProviderModels(id: String) { request("POST", path(id, "refresh-models"), buildJsonObject {}, timeoutMs = 60_000) }
+/** Refresh answers the whole instance list; use it directly, a fresh GET can re-probe and shrink an ACP catalog. */
+suspend fun WorkspaceClient.refreshProviderModels(id: String): List<Provider> =
+    (request("POST", path(id, "refresh-models"), buildJsonObject {}, timeoutMs = 60_000) as? JsonObject)?.arr("instances")
+        ?.mapNotNull { (it as? JsonObject)?.let(Provider::from) }.orEmpty()
 
 /** Holds until the install ends; the workspace keeps installing if this phone lets go, and [installProgress] tells how far. */
 suspend fun WorkspaceClient.installProvider(id: String) { request("POST", path(id, "install"), buildJsonObject {}, timeoutMs = 15 * 60_000L) }

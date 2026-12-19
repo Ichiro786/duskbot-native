@@ -1,5 +1,17 @@
 # dusk native for Android: changes
 
+## 1.2.0
+
+- Hermes/Nous model catalog refresh uses the refresh response directly, so the full catalog shows instead of 1 model.
+- Routines can be duplicated as a paused copy.
+- Empty chats offer weather, live-score and stock prompt cards.
+- Voice-input choices sync through the workspace config.
+- Computer opens a bot's own NAS/server desktop instead of the built-in browser.
+- Pairing links from a newer app say to update, instead of calling the code broken.
+- Model search lists matching providers first, with a catalog Refresh action.
+- Antigravity sign-in offers Open in browser and Copy link instead of auto-opening.
+- Firebase push client is complete (closed-app delivery, read-elsewhere cancel); live push needs the Firebase app identifiers in the release build.
+
 ![DuskBot Native 1.0.0](assets/duskbot-native-1.0.0-banner.jpg)
 
 ## 1.0.0 — Fully native. Beautifully smooth.

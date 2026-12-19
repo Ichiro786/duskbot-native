@@ -430,7 +430,7 @@ private fun Conversation(
         value = if (bot != null) ws.instances() else null
     }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
-        { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
+        { if (opensBrowserDirectly(b, cloudHome, wsConfig.vpsConfigured)) openBrowser(threadId, null) else computerOpen = true }
     }
     var highlighted by remember { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
@@ -699,7 +699,10 @@ private fun Conversation(
                 }
                 if (loadingOlder) item(key = "older", contentType = "older") { Box(Modifier.listMotion(this, still).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(32.dp)) } }
                 if (entries.isEmpty() && !showLive) item(key = "empty", contentType = "empty") {
-                    Empty(bot?.let { "Say hello to ${it.name}" } ?: "Say hello", bot?.description?.ifBlank { null } ?: "Messages you send here go to the computer this phone is paired with.", Modifier.fillMaxWidth())
+                    Column {
+                        Empty(bot?.let { "Say hello to ${it.name}" } ?: "Say hello", bot?.description?.ifBlank { null } ?: "Messages you send here go to the computer this phone is paired with.", Modifier.fillMaxWidth())
+                        PromptCards { prompt -> haptic(Haptic.CONFIRM); ws.send(bot?.id, roomId, threadId, prompt) }
+                    }
                 }
             }
         }

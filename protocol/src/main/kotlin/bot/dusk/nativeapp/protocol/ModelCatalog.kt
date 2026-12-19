@@ -70,6 +70,19 @@ object ModelCatalog {
         return instance.usableModels.isNotEmpty()
     }
 
+    /** Search: providers matching the query first (all their models), then model matches elsewhere. */
+    fun search(ready: List<Instance>, query: String): List<Instance> {
+        val q = query.trim(); if (q.isEmpty()) return ready
+        fun providerMatches(inst: Instance) = inst.name.contains(q, true) || inst.kind.contains(q, true) ||
+            inst.providerId?.contains(q, true) == true
+        val matching = ready.filter(::providerMatches)
+        val rest = ready.filterNot(::providerMatches).mapNotNull { inst ->
+            val models = inst.models.filter { it.label.contains(q, true) || it.id.contains(q, true) || it.provider?.contains(q, true) == true }
+            if (models.isEmpty()) null else inst.copy(models = models)
+        }
+        return matching + rest
+    }
+
     /** Filters `/api/instances` to installed & ready engines, plus optional status for a currently-selected engine with an issue. */
     fun filter(instances: List<Instance>, selectedInstanceId: String? = null): FilteredModelCatalog {
         val ready = instances

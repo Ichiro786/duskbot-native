@@ -449,6 +449,7 @@ object MessageRefs {
 /** Workspace capabilities read from `GET /api/config`. */
 data class WorkspaceConfig(
     val cloudHome: Boolean = false,
+    val vpsConfigured: Boolean = false,
     val referencesOffered: Boolean = false,
     val referencesFiles: Boolean = false,
 ) {
@@ -457,6 +458,7 @@ data class WorkspaceConfig(
             val refs = o.obj("references")
             return WorkspaceConfig(
                 cloudHome = o.bool("cloudHome") == true,
+                vpsConfigured = o.obj("vps")?.bool("configured") == true,
                 referencesOffered = refs != null,
                 referencesFiles = refs?.bool("files") == true,
             )

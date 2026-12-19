@@ -21,7 +21,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
-enum class PairFailure { Expired, Unknown, StoreQr, Used, SignIn, Limited, Unreachable, Mismatch, Refused, Invalid, Unsupported }
+enum class PairFailure { Expired, Unknown, StoreQr, Used, SignIn, Limited, Unreachable, Mismatch, Refused, Invalid, Unsupported, NewerApp }
 
 class PairException(val failure: PairFailure, cause: Throwable? = null) : Exception(failure.name, cause)
 

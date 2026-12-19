@@ -103,6 +103,8 @@ import androidx.compose.material.icons.rounded.Tune
 import bot.dusk.nativeapp.protocol.RoutineRun
 import bot.dusk.nativeapp.protocol.RoutinesSnapshot
 import bot.dusk.nativeapp.protocol.deleteRoutine
+import bot.dusk.nativeapp.protocol.duplicateRoutine
+import androidx.compose.material.icons.rounded.ContentCopy
 import bot.dusk.nativeapp.protocol.routinesWithRuns
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Text
@@ -490,6 +492,7 @@ fun RoutinesScreen(
     var reload by remember { mutableIntStateOf(0) }
     var snap by remember { mutableStateOf<Load<RoutinesSnapshot>>(Load.Loading) }
     var deleting by remember { mutableStateOf<Routine?>(null) }
+    var duplicating by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(reload, ws.client) {
         snap = try {
             val client = ws.client ?: throw IllegalStateException("${ws.saved.shown} isn't connected")
@@ -525,6 +528,15 @@ fun RoutinesScreen(
                                     catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
                                 }
                             }) { Icon(Icons.Rounded.PlayArrow, "Run ${routine.name} now") }
+                            IconButton(onClick = {
+                                if (duplicating != null) return@IconButton
+                                duplicating = routine.id
+                                scope.launch {
+                                    try { checkNotNull(ws.client).duplicateRoutine(routine); snackbar.showSnackbar("Duplicated ${routine.name} (paused)"); reload++ }
+                                    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { snackbar.showSnackbar(reason(e, "This routine")) }
+                                    finally { duplicating = null }
+                                }
+                            }, enabled = duplicating == null, modifier = Modifier.testTag("routine.duplicate")) { Icon(Icons.Rounded.ContentCopy, "Duplicate ${routine.name}") }
                             IconButton(onClick = { deleting = routine }) { Icon(Icons.Rounded.Delete, "Delete ${routine.name}") }
                             Switch(routine.enabled, { on ->
                                 scope.launch {
