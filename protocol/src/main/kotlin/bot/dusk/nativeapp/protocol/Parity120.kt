@@ -83,3 +83,13 @@ fun pairingLinkIsNewer(input: String): Boolean {
     val version = Links.mobileLinkVersionOf(value) ?: return false
     return version > MOBILE_LINK_VERSION
 }
+
+/** Chat auto-scroll: follow new/live items only while pinned to latest (reverse list index 0).
+ *  Scrolling up even one message unpins; an insertion shifting indices without a user scroll does not. */
+object ScrollAnchor {
+    fun pinned(firstVisibleIndex: Int, firstVisibleOffset: Int): Boolean =
+        firstVisibleIndex == 0 && firstVisibleOffset < 64
+    fun nextPinned(wasPinned: Boolean, userScrolling: Boolean, firstVisibleIndex: Int, firstVisibleOffset: Int): Boolean =
+        if (userScrolling || pinned(firstVisibleIndex, firstVisibleOffset)) pinned(firstVisibleIndex, firstVisibleOffset) else wasPinned
+    fun shouldFollow(pinned: Boolean): Boolean = pinned
+}

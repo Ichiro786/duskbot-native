@@ -52,6 +52,19 @@ class Parity120Test {
         assertEquals(2, found[0].models.size)
     }
 
+    @Test fun scrollAnchorOnlyFollowsWhenPinned() {
+        assertTrue(ScrollAnchor.pinned(0, 0))
+        assertFalse(ScrollAnchor.pinned(1, 0))
+        assertFalse(ScrollAnchor.pinned(2, 0))
+        // User scrolls up one message to reply: unpinned, new/live must not yank down.
+        assertFalse(ScrollAnchor.nextPinned(true, true, 1, 0))
+        assertFalse(ScrollAnchor.shouldFollow(false))
+        // Insertion shifts index without user scrolling while pinned: stay pinned and follow.
+        assertTrue(ScrollAnchor.nextPinned(true, false, 1, 0))
+        // Returning to latest re-pins.
+        assertTrue(ScrollAnchor.nextPinned(false, true, 0, 0))
+    }
+
     @Test fun providerCountUsesOptions() {
         val o = buildJsonObject {
             put("instanceId", "hermes"); put("displayName", "Hermes")

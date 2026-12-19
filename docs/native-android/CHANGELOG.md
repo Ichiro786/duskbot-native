@@ -2,6 +2,8 @@
 
 ## 1.2.0
 
+![DuskBot Native 1.2.0](assets/duskbot-native-1.2.0-banner.jpg)
+
 - Hermes/Nous model catalog refresh uses the refresh response directly, so the full catalog shows instead of 1 model.
 - Routines can be duplicated as a paused copy.
 - Empty chats offer weather, live-score and stock prompt cards.
@@ -10,6 +12,7 @@
 - Pairing links from a newer app say to update, instead of calling the code broken.
 - Model search lists matching providers first, with a catalog Refresh action.
 - Antigravity sign-in offers Open in browser and Copy link instead of auto-opening.
+- Chat no longer auto-scrolls to the bottom while you are scrolled up reading or replying; it only follows new messages when pinned to latest.
 - Firebase push client is complete (closed-app delivery, read-elsewhere cancel); live push needs the Firebase app identifiers in the release build.
 
 ![DuskBot Native 1.0.0](assets/duskbot-native-1.0.0-banner.jpg)
