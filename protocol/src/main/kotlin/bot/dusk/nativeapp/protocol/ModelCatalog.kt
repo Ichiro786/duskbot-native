@@ -26,16 +26,36 @@ object ModelCatalog {
     fun isFast(selection: ModelSelection) = fast.containsMatchIn(selection.model.orEmpty()) ||
         fast.containsMatchIn(selection.variant.orEmpty())
 
+    private val fastRank = listOf("flash", "mini", "haiku", "lite", "nano", "turbo", "instant", "fast", "spark", "air", "small")
+
+    /** Deterministic fast-candidate order: closest family to [currentId] first, then fastest-sounding, then shortest. */
+    fun rankFast(candidates: List<ModelOption>, currentId: String?): List<ModelOption> {
+        fun family(id: String) = id.lowercase().split(Regex("[-_/. ]")).filter { it.isNotEmpty() }
+        val cur = family(currentId.orEmpty())
+        fun shared(id: String): Int {
+            val parts = family(id); var n = 0
+            while (n < minOf(cur.size, parts.size) && cur[n] == parts[n]) n++
+            return n
+        }
+        fun rank(id: String): Int {
+            val lower = id.lowercase()
+            return fastRank.indexOfFirst { token -> Regex("(^|[-_/. ])" + token + "(?=$|[-_/. \\d])").containsMatchIn(lower) }
+                .let { if (it < 0) fastRank.size else it }
+        }
+        return candidates.sortedWith(compareByDescending<ModelOption> { shared(it.id) }
+            .thenBy { rank(it.id) }.thenBy { it.id.length }.thenBy { it.id })
+    }
+
     fun toggleFast(instance: Instance, current: ModelSelection, session: List<ModelVariant>? = null): ModelSelection? {
         val model = instance.usableModels.find { it.id == (current.model ?: instance.defaultModel) }
             ?: if (current.model == null && instance.usableModels.map { it.provider }.distinct().size == 1)
-                return instance.usableModels.firstOrNull { !it.custom && fast.containsMatchIn(it.id) }
-                    ?.let { selectModel(current, instance, it) }
+                return rankFast(instance.usableModels.filter { !it.custom && fast.containsMatchIn(it.id) }, instance.defaultModel)
+                    .firstOrNull()?.let { selectModel(current, instance, it) }
             else return null
         val variants = session?.ifEmpty { null } ?: model.variants
         val wantFast = !isFast(current.copy(model = model.id))
         if (!fast.containsMatchIn(model.id)) {
-            if (!wantFast) return current.copy(variant = null)
+            if (!wantFast) return current.copy(variant = null, effort = current.effort?.takeIf { it in model.efforts || instance.efforts.contains(it) })
             variants.firstOrNull { fast.containsMatchIn(it.id) == wantFast }?.let {
                 return current.copy(variant = it.id, effort = null)
             }
@@ -43,10 +63,23 @@ object ModelCatalog {
         val candidates = instance.usableModels.filter {
             !it.custom && it.provider == model.provider && fast.containsMatchIn(it.id) == wantFast
         }
-        val next = if (wantFast) candidates.firstOrNull() else
+        val next = if (wantFast) rankFast(candidates, model.id).firstOrNull() else
             candidates.find { it.id == instance.defaultModel } ?: candidates.singleOrNull()
         if (next == null) return null
+        // selectModel drops an effort the target does not support.
         return selectModel(current.copy(variant = null), instance, next)
+    }
+
+    /** Why Fast model cannot toggle here, in plain words; null when it can. */
+    fun fastDisabledReason(instance: Instance?, current: ModelSelection, session: List<ModelVariant>? = null): String? {
+        if (instance == null) return "Pick a provider model first"
+        if (toggleFast(instance, current, session) != null) return null
+        val model = instance.usableModels.find { it.id == (current.model ?: instance.defaultModel) }
+            ?: return "Current model isn't in this provider's list; refresh models"
+        if (model.custom) return "Custom models have no fast alternative"
+        val fastNow = isFast(current.copy(model = model.id))
+        return if (fastNow) "No standard model from ${model.provider ?: instance.name} to switch back to"
+        else "No fast model from ${model.provider ?: instance.name}"
     }
 
     private val EFFORT_LABELS = mapOf(

@@ -29,7 +29,17 @@ data class Provider(
     val models: Int,
     val update: String?,
     val readOnly: Boolean,
+    val cli: String? = null,
+    val cliDefault: String? = null,
+    val configDir: String? = null,
+    val replyWaitMinutes: Int? = null,
+    val url: String? = null,
+    val providerId: String? = null,
 ) {
+    val isClaude: Boolean get() = driver == "claudeAgent"
+    val isOpenAiCompat: Boolean get() = driver == "openai-compat"
+    /** Drivers whose PATCH accepts the tools toggle (server/routes/instances.ts). */
+    val toolsEditable: Boolean get() = driver in setOf("openai-compat", "grok", "minimax", "mistral", "cerebras", "groq", "greenference", "meta")
     /** Not installed, rather than installed and refusing: the workspace's own words for a missing program. */
     val missing: Boolean get() = !ready && reason != null && MISSING.containsMatchIn(reason)
 
@@ -70,6 +80,12 @@ data class Provider(
                 models = o.obj("models")?.arr("options")?.size ?: 0,
                 update = snapshot?.obj("update")?.str("title"),
                 readOnly = o.bool("readOnly") == true || managed,
+                cli = o.str("cli")?.take(4096),
+                cliDefault = o.str("cliDefault")?.take(4096),
+                configDir = o.obj("claudeAccount")?.str("configDir")?.take(4096),
+                replyWaitMinutes = o.long("replyWaitMinutes")?.toInt()?.takeIf { it in 1..60 },
+                url = o.str("url")?.take(512),
+                providerId = o.str("providerId")?.take(80),
             )
         }
     }
@@ -178,3 +194,55 @@ fun removableAccount(id: String): Boolean =
     listOf("claude-", "chatgpt-", "antigravity-", "openai-compat-").any { id.startsWith(it) }
 
 suspend fun WorkspaceClient.removeAccount(id: String) { request("DELETE", "/api/instances/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") }
+
+/** Claude Code self-update on the workspace (`POST /api/instances/:id/claude-update`); answers the new version. */
+suspend fun WorkspaceClient.updateClaudeProvider(id: String): String? =
+    (request("POST", path(id, "claude-update"), buildJsonObject {}, timeoutMs = 10 * 60_000L) as? JsonObject)?.str("version")?.take(60)
+
+/** Fields `PATCH /api/instances/:id` accepts; null means leave alone, except [replyWaitMinutes] where [clearReplyWait] resets. */
+data class ProviderEdit(
+    val cli: String? = null,
+    val displayName: String? = null,
+    val configDir: String? = null,
+    val tools: Boolean? = null,
+    val replyWaitMinutes: Int? = null,
+    val clearReplyWait: Boolean = false,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        cli?.let { put("cli", it) }
+        displayName?.let { put("displayName", it) }
+        configDir?.let { put("configDir", it) }
+        tools?.let { put("tools", it) }
+        if (clearReplyWait) put("replyWaitMinutes", kotlinx.serialization.json.JsonNull)
+        else replyWaitMinutes?.let { put("replyWaitMinutes", it) }
+    }
+    val empty: Boolean get() = cli == null && displayName == null && configDir == null && tools == null && replyWaitMinutes == null && !clearReplyWait
+}
+
+suspend fun WorkspaceClient.editProvider(id: String, edit: ProviderEdit): List<Provider> {
+    require(!edit.empty)
+    edit.replyWaitMinutes?.let { require(it in 1..60) }
+    require(Provider.valid(id))
+    return (request("PATCH", "/api/instances/$id", edit.toJson(), timeoutMs = 60_000) as? JsonObject)?.arr("instances")
+        ?.mapNotNull { (it as? JsonObject)?.let(Provider::from) }.orEmpty()
+}
+
+/**
+ * Adds an OpenAI-compatible endpoint (`POST /api/instances/openai-compat`), the same route the desktop uses.
+ * Security: [key] goes only to this workspace over its existing connection and is never stored on the phone.
+ */
+suspend fun WorkspaceClient.addOpenAiCompatEndpoint(displayName: String, url: String, key: String, models: List<String> = emptyList()): String {
+    val name = displayName.trim(); val base = url.trim(); val secret = key.trim()
+    require(name.length in 1..80 && base.length in 1..512 && secret.length in 1..4096 && secret.none(Char::isWhitespace))
+    val uri = java.net.URI(base)
+    require(uri.scheme in setOf("https", "http") && uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null)
+    val cleanModels = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(64)
+    require(cleanModels.all { it.length <= 200 })
+    val answer = request("POST", "/api/instances/openai-compat", buildJsonObject {
+        put("displayName", name); put("url", base); put("key", secret)
+        if (cleanModels.isNotEmpty()) put("models", kotlinx.serialization.json.buildJsonArray {
+            cleanModels.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+        })
+    }, timeoutMs = 60_000) as? JsonObject
+    return answer?.str("instanceId")?.takeIf { Provider.valid(it) } ?: error("Missing provider instance")
+}

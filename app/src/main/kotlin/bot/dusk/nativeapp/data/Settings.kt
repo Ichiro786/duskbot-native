@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import bot.dusk.nativeapp.protocol.HomeLayout
+import bot.dusk.nativeapp.protocol.ModelSelection
 import bot.dusk.nativeapp.protocol.SyncedVoiceInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -84,6 +85,8 @@ private object K {
     fun recentBots(placeId: String) = stringPreferencesKey("home.recentBots.$placeId")
     fun lastChat(placeId: String) = stringPreferencesKey("home.lastChat.$placeId")
     fun starredModels(placeId: String) = stringPreferencesKey("model.starred.$placeId")
+    fun fastPrevious(placeId: String, botId: String, threadId: String) =
+        stringPreferencesKey("model.fastPrevious.$placeId.$botId.$threadId")
     val voiceSpeed = floatPreferencesKey("p3.voiceSpeed")
     val voiceLanguage = stringPreferencesKey("p3.voiceLanguage")
     val voiceAutoRead = booleanPreferencesKey("p3.voiceAutoRead")
@@ -157,6 +160,8 @@ class Settings(private val context: Context) {
         it.remove(K.recentBots(placeId))
         it.remove(K.lastChat(placeId))
         it.remove(K.starredModels(placeId))
+        it.asMap().keys.filter { key -> key.name.startsWith("model.fastPrevious.$placeId.") }
+            .forEach { key -> it.remove(stringPreferencesKey(key.name)) }
         val prefix = "draft.${placeId.length}:$placeId|"
         it.asMap().keys.filter { key -> key.name.startsWith(prefix) }.forEach { key -> it.remove(stringPreferencesKey(key.name)) }
     }
@@ -260,4 +265,21 @@ class Settings(private val context: Context) {
         if (!cur.add(modelKey)) cur.remove(modelKey)
         p[K.starredModels(placeId)] = cur.joinToString("\n")
     }
+
+    /** The model Fast model replaced, per bot/thread, so toggling off restores it even after reopening the sheet. */
+    fun fastPreviousModel(placeId: String, botId: String, threadId: String): Flow<ModelSelection?> =
+        context.store.data.map { p ->
+            p[K.fastPrevious(placeId, botId, threadId)]?.split("\n")?.takeIf { it.size == 4 }?.let { f ->
+                ModelSelection(f[0].ifEmpty { null }, f[1].ifEmpty { null }, f[2].ifEmpty { null }, f[3].ifEmpty { null })
+            }
+        }
+
+    suspend fun saveFastPreviousModel(placeId: String, botId: String, threadId: String, selection: ModelSelection?) =
+        context.store.edit { p ->
+            val key = K.fastPrevious(placeId, botId, threadId)
+            if (selection == null) p.remove(key)
+            else p[key] = listOf(selection.instanceId, selection.model, selection.effort, selection.variant)
+                .joinToString("\n") { it.orEmpty().replace("\n", "") }
+        }
 }
+
