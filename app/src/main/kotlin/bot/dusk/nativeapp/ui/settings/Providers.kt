@@ -91,6 +91,10 @@ import bot.dusk.nativeapp.protocol.installProgress
 import bot.dusk.nativeapp.protocol.installProvider
 import bot.dusk.nativeapp.protocol.providers
 import bot.dusk.nativeapp.protocol.refreshProviderModels
+import bot.dusk.nativeapp.protocol.updateClaudeProvider
+import bot.dusk.nativeapp.protocol.editProvider
+import bot.dusk.nativeapp.protocol.addOpenAiCompatEndpoint
+import bot.dusk.nativeapp.protocol.ProviderEdit
 import bot.dusk.nativeapp.protocol.signInStatus
 import bot.dusk.nativeapp.protocol.signOutProvider
 import bot.dusk.nativeapp.protocol.startSignIn
@@ -99,6 +103,8 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Add
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.common.GlassSheet
@@ -192,6 +198,10 @@ fun ProvidersScreen(model: AppModel, onBack: () -> Unit, open: (String) -> Unit)
         WorkspaceBanner(ws)
         SettingRow("Add API key", "Create a provider connection on ${ws.saved.shown}", Icons.Rounded.Key,
             onClick = { addKey = true }, modifier = Modifier.testTag("providers.key"))
+        var addEndpoint by remember(ws) { mutableStateOf(false) }
+        SettingRow("Add OpenAI-compatible endpoint", "Base URL and key for a custom server", Icons.Rounded.Terminal,
+            onClick = { addEndpoint = true }, modifier = Modifier.testTag("providers.endpoint"))
+        if (addEndpoint) EndpointSheet(ws, onDismiss = { addEndpoint = false }) { id -> fresh = true; reload++; open(id) }
         val all = loaded.list
         when {
             loaded.problem != null -> Empty("Providers unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
@@ -341,7 +351,19 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: Wo
     }
     var addKey by remember(ws) { mutableStateOf(false) }
     if (addKey) ProviderKeyDialog(ws, { addKey = false }) { id ->
-        note = Note("Saved connection $id. Choose it in your bot’s model settings.", ok = true)
+        note = Note("Saved connection $id. Choose it in your bot’s model settings, then remove the old connection if this replaced its key.", ok = true)
+        changed()
+    }
+    var editing by remember(ws, p.id) { mutableStateOf(false) }
+    if (editing && client != null) ProviderEditSheet(ws, p, client, onDismiss = { editing = false }) { list ->
+        editing = false
+        if (list.isNotEmpty()) modelsRefreshed(list) else changed()
+        note = Note("Provider settings saved", ok = true)
+    }
+    var replacingEndpoint by remember(ws, p.id) { mutableStateOf(false) }
+    if (replacingEndpoint) EndpointSheet(ws, onDismiss = { replacingEndpoint = false }, replacing = p) { id ->
+        replacingEndpoint = false
+        note = Note("Saved endpoint $id. Choose it in your bot’s model settings, then remove this old endpoint.", ok = true)
         changed()
     }
     val editable = client != null && !p.readOnly
@@ -385,12 +407,39 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: Wo
         SectionLabel("Details")
         SettingRow("Status", p.reason?.takeIf { !p.ready } ?: if (p.ready) "Ready for your bots" else "Not ready", if (p.ready) Icons.Rounded.CheckCircle else Icons.Rounded.Info)
         p.version?.let { SettingRow("Version", it, Icons.Rounded.Sell) }
-        p.update?.let { SettingRow("Update available", "$it · update it on the computer", Icons.Rounded.NewReleases) }
+        p.update?.let {
+            SettingRow("Update available",
+                if (p.isClaude && editable) "$it · tap Update below" else "$it · update it on the computer",
+                Icons.Rounded.NewReleases)
+        }
+        p.url?.let { SettingRow("Base URL", it, Icons.Rounded.Terminal) }
+        p.cli?.let { SettingRow("CLI path", it, Icons.Rounded.Terminal) }
+        p.configDir?.let { SettingRow("Config directory", it, Icons.Rounded.Info) }
+        p.replyWaitMinutes?.let { SettingRow("Reply wait", "$it min", Icons.Rounded.Info) }
         if (p.models > 0) SettingRow("Models", if (p.models == 1) "1 model" else "${p.models} models", Icons.AutoMirrored.Rounded.ViewList)
         p.signedIn?.let { SettingRow("Account", if (it) "Signed in" else "Not signed in", Icons.Rounded.Person) }
 
         val actions = editable || p.docsUrl != null
         if (actions) SectionLabel("Actions")
+        if (editable && p.isClaude && p.update != null) SettingRow(
+            if (busy == "update") "Updating…" else "Update Claude Code",
+            "Update ${p.name} on ${ws.saved.shown}; running Claude tasks block it",
+            Icons.Rounded.NewReleases,
+            onClick = { run("update") {
+                val version = client!!.updateClaudeProvider(p.id)
+                val list = runCatching { client.refreshProviderModels(p.id) }.getOrNull()
+                if (!list.isNullOrEmpty()) modelsRefreshed(list) else changed()
+                if (version != null) "${p.name} updated to $version" else "${p.name} updated"
+            } },
+            modifier = Modifier.testTag("provider.update"),
+            trailing = busyMark("update"),
+        )
+        if (editable) SettingRow("Edit provider", "Name, CLI path, tools and reply wait", Icons.Rounded.Edit,
+            onClick = { editing = true }, modifier = Modifier.testTag("provider.edit"))
+        if (editable && p.keyed && !p.isOpenAiCompat) SettingRow("Replace API key", "Add a new sealed connection with the new key", Icons.Rounded.Key,
+            onClick = { addKey = true }, modifier = Modifier.testTag("provider.replaceKey"))
+        if (editable && p.keyed && p.isOpenAiCompat) SettingRow("Replace endpoint / key", "Add the corrected endpoint, then remove this one", Icons.Rounded.Key,
+            onClick = { replacingEndpoint = true }, modifier = Modifier.testTag("provider.replaceEndpoint"))
         if (editable && p.keyed) SettingRow("Add API key", "Choose a provider for a new connection", Icons.Rounded.Key, onClick = { addKey = true })
         if (editable && p.missing && p.installable) {
             SettingRow(
@@ -619,6 +668,122 @@ private fun ProviderKeyDialog(ws: Workspace, close: () -> Unit, added: (String) 
             }
         }) { key ->
             added(checkNotNull(ws.client).addProviderKey(provider.id, key, fields.toMap()))
+        }
+    }
+}
+
+/** Edit the fields `PATCH /api/instances/:id` accepts for this provider; only changed fields are sent. */
+@Composable
+private fun ProviderEditSheet(
+    ws: Workspace, p: Provider, client: WorkspaceClient,
+    onDismiss: () -> Unit, onSaved: (List<Provider>) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+    var name by remember(p.id) { mutableStateOf(p.name) }
+    var cli by remember(p.id) { mutableStateOf(p.cli.orEmpty()) }
+    var configDir by remember(p.id) { mutableStateOf(p.configDir.orEmpty()) }
+    var tools by remember(p.id) { mutableStateOf<Boolean?>(null) }
+    var replyWait by remember(p.id) { mutableStateOf(p.replyWaitMinutes?.toString().orEmpty()) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val canRename = p.driver in setOf("claudeAgent", "codex")
+    GlassSheet(onDismiss, tag = "provider.editSheet") { sheet ->
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Edit ${p.name}", style = MaterialTheme.typography.titleLarge)
+            if (canRename) OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth().testTag("provider.edit.name"),
+                label = { Text("Account name") }, singleLine = true)
+            OutlinedTextField(cli, { cli = it.take(4096) }, Modifier.fillMaxWidth().testTag("provider.edit.cli"),
+                label = { Text("CLI path (blank = default${p.cliDefault?.let { ": $it" }.orEmpty()})") }, singleLine = true)
+            if (p.isClaude) OutlinedTextField(configDir, { configDir = it.take(4096) }, Modifier.fillMaxWidth().testTag("provider.edit.configDir"),
+                label = { Text("Config directory") }, singleLine = true)
+            if (p.toolsEditable) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Tools", style = MaterialTheme.typography.bodyLarge)
+                    Text("Let this provider call tools. Leave untouched to keep the workspace setting.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = tools ?: true, onCheckedChange = { tools = it }, modifier = Modifier.testTag("provider.edit.tools"))
+            }
+            if (p.isOpenAiCompat) OutlinedTextField(replyWait, { replyWait = it.filter(Char::isDigit).take(2) },
+                Modifier.fillMaxWidth().testTag("provider.edit.replyWait"),
+                label = { Text("Reply wait minutes (1-60, blank = default)") }, singleLine = true)
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            Button(onClick = {
+                val wait = replyWait.toIntOrNull()
+                if (p.isOpenAiCompat && replyWait.isNotBlank() && (wait == null || wait !in 1..60)) {
+                    problem = "Reply wait must be 1 to 60 minutes."; return@Button
+                }
+                val edit = ProviderEdit(
+                    cli = cli.trim().takeIf { it != p.cli.orEmpty() },
+                    displayName = name.trim().takeIf { canRename && it.isNotEmpty() && it != p.name },
+                    configDir = configDir.trim().takeIf { p.isClaude && it.isNotEmpty() && it != p.configDir.orEmpty() },
+                    tools = tools,
+                    replyWaitMinutes = wait?.takeIf { p.isOpenAiCompat && it != p.replyWaitMinutes },
+                    clearReplyWait = p.isOpenAiCompat && replyWait.isBlank() && p.replyWaitMinutes != null,
+                )
+                if (edit.empty) { problem = "Nothing changed."; return@Button }
+                busy = true; problem = null
+                scope.launch {
+                    try {
+                        val list = client.editProvider(p.id, edit)
+                        haptic(Haptic.CONFIRM)
+                        sheet.close { onSaved(list) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { problem = said(e) } finally { busy = false }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("provider.edit.save")) {
+                Text(if (busy) "Saving…" else "Save")
+            }
+        }
+    }
+}
+
+/** Add (or replace) an OpenAI-compatible endpoint: name, base URL, key, optional model ids. */
+@Composable
+private fun EndpointSheet(ws: Workspace, onDismiss: () -> Unit, replacing: Provider? = null, onAdded: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val haptic = rememberHaptic()
+    var name by remember { mutableStateOf(replacing?.name.orEmpty()) }
+    var url by remember { mutableStateOf(replacing?.url.orEmpty()) }
+    var key by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    GlassSheet(onDismiss, tag = "providers.endpointSheet") { sheet ->
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (replacing == null) "Add endpoint" else "Replace endpoint", style = MaterialTheme.typography.titleLarge)
+            Text("The key goes only to ${ws.saved.shown} over its existing connection and is not stored on this phone." +
+                if (replacing != null) " This creates a new endpoint; pick it for your bots, then remove the old one." else "",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth().testTag("endpoint.name"),
+                label = { Text("Display name") }, singleLine = true)
+            OutlinedTextField(url, { url = it.take(512) }, Modifier.fillMaxWidth().testTag("endpoint.url"),
+                label = { Text("Base URL (https://…/v1)") }, singleLine = true)
+            OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth().testTag("endpoint.key"),
+                label = { Text("API key") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+            OutlinedTextField(models, { models = it }, Modifier.fillMaxWidth().testTag("endpoint.models"),
+                label = { Text("Model ids, comma separated (optional)") }, singleLine = true)
+            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            Button(onClick = {
+                val client = ws.client ?: run { problem = "Not connected"; return@Button }
+                if (name.isBlank() || url.isBlank() || key.isBlank()) {
+                    problem = "Enter a display name, a base URL and an API key."; return@Button
+                }
+                busy = true; problem = null
+                scope.launch {
+                    try {
+                        val id = client.addOpenAiCompatEndpoint(name, url, key, models.split(","))
+                        key = ""
+                        haptic(Haptic.CONFIRM)
+                        sheet.close { onAdded(id) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { problem = said(e) } finally { busy = false }
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("endpoint.save")) {
+                Text(if (busy) "Adding…" else if (replacing == null) "Add endpoint" else "Add replacement")
+            }
         }
     }
 }

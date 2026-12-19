@@ -25,7 +25,7 @@ data class AppRelease(
 )
 
 /**
- * Reads this app's GitHub releases. An APK asset is named `duskbot-native-<version>-<build type>[-<abi>].apk`; only
+ * Reads this app's GitHub releases. An APK asset is named `Dusknative-<version>-<build type>[-<abi>].apk`; only
  * the build type that is installed can update it (debug and release builds have different package names and signers),
  * and an architecture-specific APK is chosen only when the device supports that ABI.
  */
@@ -33,7 +33,7 @@ object Releases {
     const val REPO = "Ichiro786/duskbot-native"
     const val API = "https://api.github.com/repos/$REPO/releases?per_page=10"
 
-    private val ApkName = Regex("""^duskbot-native-(\d+(?:\.\d+)*)-([a-z]+)(?:-(arm64-v8a|armeabi-v7a))?\.apk$""")
+    private val ApkName = Regex("""^(?:Dusknative|duskbot-native)-(\d+(?:\.\d+)*)-([a-z]+)(?:-(arm64-v8a|armeabi-v7a))?\.apk$""")
 
     /** The newest published (not draft) release with an APK of [buildType] for one of [abis] (most preferred first). */
     fun newest(releases: JsonArray, buildType: String, abis: List<String> = listOf("arm64-v8a", "armeabi-v7a")): AppRelease? = releases.mapNotNull { item ->

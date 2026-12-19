@@ -188,6 +188,9 @@ fun ModelSheet(
     var load by remember { mutableStateOf<ModelsLoad>(ModelsLoad.Loading) }
     var chosen by remember(bot.model) { mutableStateOf(bot.model ?: ModelSelection()) }
     var previousModel by remember(bot.id, threadId) { mutableStateOf<ModelSelection?>(null) }
+    val persistedPrevious by remember(settings, ws.saved.place.id, bot.id, threadId) {
+        settings?.fastPreviousModel(ws.saved.place.id, bot.id, threadId)
+    }?.collectAsStateWithLifecycle(null) ?: remember { mutableStateOf<ModelSelection?>(null) }
     var updateBotDefault by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
 
@@ -297,22 +300,35 @@ fun ModelSheet(
                         dark = dark,
                     )
 
-                    val defaultModel = catalog.ready.find { it.id == chosen.instanceId }?.defaultModel
+                    val engine = catalog.ready.find { it.id == chosen.instanceId }
+                    val defaultModel = engine?.defaultModel
                     val fast = ModelCatalog.isFast(chosen.copy(model = chosen.model ?: defaultModel))
-                    val alternative = catalog.ready.find { it.id == chosen.instanceId }?.let { engine ->
-                        previousModel?.takeIf { old ->
-                            fast && old.instanceId == engine.id && engine.usableModels.any {
-                                it.id == (old.model ?: engine.defaultModel) && it.provider == selectedOption?.provider
+                    val remembered = previousModel ?: persistedPrevious
+                    val alternative = engine?.let { eng ->
+                        remembered?.takeIf { old ->
+                            fast && old.instanceId == eng.id && eng.usableModels.any {
+                                it.id == (old.model ?: eng.defaultModel) && it.provider == selectedOption?.provider
                             }
-                        } ?: ModelCatalog.toggleFast(engine, chosen, liveSessionVariants)
+                        }?.let { old ->
+                            // Restore exactly, dropping an effort the restored model no longer supports.
+                            val opt = eng.usableModels.firstOrNull { it.id == (old.model ?: eng.defaultModel) }
+                            if (opt != null) ModelCatalog.selectModel(old, eng, opt, liveSessionVariants) else old
+                        } ?: ModelCatalog.toggleFast(eng, chosen, liveSessionVariants)
                     }
-                    SettingRow("Fast mode",
-                        alternative?.let { "Switch to " + (it.variant ?: it.model.orEmpty()) }
+                    val targetLabel = alternative?.let { alt ->
+                        val opt = engine?.usableModels?.firstOrNull { it.id == alt.model }
+                        listOfNotNull(opt?.label ?: alt.model, alt.variant).joinToString(" · ")
+                    }
+                    SettingRow("Fast model",
+                        alternative?.let { "Switch to $targetLabel" }
+                            ?: ModelCatalog.fastDisabledReason(engine, chosen, liveSessionVariants)
                             ?: "No alternative from this provider") {
                         androidx.compose.material3.Switch(checked = fast, enabled = alternative != null,
-                            onCheckedChange = { alternative?.let {
-                                previousModel = if (fast) null else chosen
-                                save(it)
+                            onCheckedChange = { alternative?.let { next ->
+                                val restore = if (fast) null else chosen
+                                previousModel = restore
+                                scope.launch { settings?.saveFastPreviousModel(ws.saved.place.id, bot.id, threadId, restore) }
+                                save(next)
                             } })
                     }
 
