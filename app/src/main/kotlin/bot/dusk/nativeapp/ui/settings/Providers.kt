@@ -247,7 +247,8 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
     val client = ws.signInClient()
     val returns = signInReturnDialog(ws.saved.place.id, client) { reload++ }
     val loaded = rememberProviders(ws, reload, client) { reload > 0 }
-    val p = loaded.list?.firstOrNull { it.id == id }
+    var refreshed by remember(ws, id) { mutableStateOf<List<Provider>?>(null) }
+    val p = (refreshed ?: loaded.list)?.firstOrNull { it.id == id }
     var removing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
@@ -273,7 +274,7 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
         }
         when {
             p != null -> key(ws.saved.place.id, p.id) {
-                ProviderBody(model, ws, p, client, returns, changed = { reload++ })
+                ProviderBody(model, ws, p, client, returns, changed = { reload++ }, modelsRefreshed = { refreshed = it })
             }
             loaded.problem != null -> Empty("Provider unavailable", loaded.problem, Modifier.fillMaxWidth()) { TextButton(onClick = { reload++ }) { Text("Try again") } }
             loaded.list != null -> Empty("Not found", "${ws.saved.shown} no longer lists this provider.", Modifier.fillMaxWidth())
@@ -283,7 +284,7 @@ fun ProviderScreen(model: AppModel, id: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: WorkspaceClient?, returns: ReturnSession, changed: () -> Unit) {
+private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: WorkspaceClient?, returns: ReturnSession, changed: () -> Unit, modelsRefreshed: (List<Provider>) -> Unit = {}) {
     val context = LocalContext.current
     @Suppress("DEPRECATION") // LocalClipboard is suspend-only; these copies happen in click handlers.
     val clipboard = LocalClipboardManager.current
@@ -446,7 +447,7 @@ private fun ProviderBody(model: AppModel, ws: Workspace, p: Provider, client: Wo
                 "Refresh models",
                 "Ask ${p.name} for its current model list",
                 Icons.Rounded.Refresh,
-                onClick = { run("models") { client.refreshProviderModels(p.id); changed(); "Models refreshed" } },
+                onClick = { run("models") { val list = client.refreshProviderModels(p.id); if (list.isNotEmpty()) modelsRefreshed(list) else changed(); "Models refreshed" } },
                 modifier = Modifier.testTag("provider.models"),
                 trailing = busyMark("models"),
             )

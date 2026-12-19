@@ -57,6 +57,7 @@ sealed interface Scanned {
         override fun toString() = "Code(redacted)"
     }
     data object Store : Scanned
+    data object NewerApp : Scanned
     /** A desktop's "sign in a phone" link: the account's email and, when it carries one, the one-time phone code. */
     data class SignIn(val email: String, val code: String?, val preview: Boolean) : Scanned {
         override fun toString() = "SignIn(redacted)"
@@ -105,6 +106,17 @@ object Links {
         val encoded = query(url.rawQuery ?: url.rawSchemeSpecificPart.substringAfter('?', ""))["m"] ?: return null
         if (encoded.length > 8192 || !B64URL.matches(encoded)) return null
         return runCatching { parsePayload(WireJson.parseToJsonElement(String(Codec.unbase64(encoded)))) }.getOrNull()
+    }
+
+    fun mobileLinkVersionOf(link: String): Int? {
+        val url = runCatching { URI(link.trim()) }.getOrNull() ?: return null
+        if (url.scheme != "duskbot") return null
+        val target = url.host ?: url.schemeSpecificPart.substringBefore('?').trimStart('/')
+        if (target != "pair") return null
+        val encoded = query(url.rawQuery ?: url.rawSchemeSpecificPart.substringAfter('?', ""))["m"] ?: return null
+        if (encoded.length > 8192 || !B64URL.matches(encoded)) return null
+        val parsed = runCatching { WireJson.parseToJsonElement(String(Codec.unbase64(encoded))) as? JsonObject }.getOrNull()
+        return (parsed?.get("v") as? JsonPrimitive)?.intOrNull
     }
 
     fun serverOrigin(input: String): String? {
@@ -227,7 +239,7 @@ object Links {
         if (isStoreLink(input)) return Scanned.Store
         val value = appLinkFromUniversal(input) ?: input.trim()
         if (value.startsWith("duskbot://signin")) return signIn(value)
-        if (value.startsWith("duskbot:")) return parseMobileLink(value)?.let(Scanned::Pair)
+        if (value.startsWith("duskbot:")) return if (pairingLinkIsNewer(value)) Scanned.NewerApp else parseMobileLink(value)?.let(Scanned::Pair)
         serverPairQr(value)?.let { return it }
         code(value)?.let { return Scanned.Code(it) }
         val host = value.takeWhile { !it.isWhitespace() }

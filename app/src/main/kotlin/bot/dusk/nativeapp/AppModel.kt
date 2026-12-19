@@ -431,6 +431,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (linkPrompt.value != null) return
         when (input) {
             Scanned.Store -> session.begin(PairState.Failed(PairFailure.StoreQr))
+            Scanned.NewerApp -> session.begin(PairState.Failed(PairFailure.NewerApp))
             is Scanned.SignIn -> session.begin(PairState.Failed(PairFailure.SignIn, input))
             else -> {
                 val review = PairState.Review(input, external, paste = paste)

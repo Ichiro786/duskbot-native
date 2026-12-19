@@ -175,11 +175,14 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** src/mobile/PhoneBrowserTakeover.tsx opensBrowserTakeoverDirectly: whether the computer button goes straight to the bot's browser. */
-fun opensBrowserDirectly(bot: Bot, cloudHome: Boolean): Boolean {
+fun ownsCloudDesktop(bot: Bot, vpsConfigured: Boolean): Boolean =
+    bot.computer == "cloud" && (vpsConfigured || bot.vpsAlias != null)
+
+fun opensBrowserDirectly(bot: Bot, cloudHome: Boolean, vpsConfigured: Boolean = false): Boolean {
     if (!bot.hasBrowser) return false
     val computer = bot.computer
     if (computer == "off") return false
-    val ownScreen = computer == "vm" || (cloudHome && computer != "browser")
+    val ownScreen = computer == "vm" || ownsCloudDesktop(bot, vpsConfigured) || (cloudHome && computer != "browser")
     return !ownScreen
 }
 
@@ -835,6 +838,7 @@ fun ComputerSheet(bot: Bot, cloudHome: Boolean, onDismiss: () -> Unit, watchBrow
                         when {
                             bot.computer == "off" -> "Its computer is switched off"
                             bot.computer == "vm" -> "Works on its own virtual computer"
+                            bot.computer == "cloud" -> "Works on its own NAS or server desktop"
                             cloudHome -> "Works on this Cloud's own screen"
                             else -> "Works on this computer"
                         },

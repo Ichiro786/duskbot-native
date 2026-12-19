@@ -2,6 +2,7 @@ package bot.dusk.nativeapp.ui.chat
 
 import bot.dusk.nativeapp.shareId
 import bot.dusk.nativeapp.data.Phase3Prefs
+import bot.dusk.nativeapp.protocol.ScrollAnchor
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -430,7 +431,7 @@ private fun Conversation(
         value = if (bot != null) ws.instances() else null
     }
     val openComputer: (() -> Unit)? = bot?.takeIf { it.hasBrowser || it.computer != "off" }?.let { b ->
-        { if (opensBrowserDirectly(b, cloudHome)) openBrowser(threadId, null) else computerOpen = true }
+        { if (opensBrowserDirectly(b, cloudHome, wsConfig.vpsConfigured)) openBrowser(threadId, null) else computerOpen = true }
     }
     var highlighted by remember { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
@@ -489,12 +490,18 @@ private fun Conversation(
             highlighted = null
         }
     }
+    // Follow new/live/typing items only while pinned to latest. Scrolling up to read or reply
+    // unpins (even one message); insertions shifting indices do not. Jump button returns.
+    var pinnedToLatest by remember(threadId) { mutableStateOf(true) }
+    LaunchedEffect(list, threadId) {
+        snapshotFlow { Triple(list.isScrollInProgress, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
+            .collect { (scrolling, index, offset) ->
+                pinnedToLatest = ScrollAnchor.nextPinned(pinnedToLatest, scrolling, index, offset)
+            }
+    }
     val newest = messages?.lastOrNull()?.id
     LaunchedEffect(newest, showLive) {
-        if (list.firstVisibleItemIndex == 0) list.scrollToItem(0)
-    }
-    LaunchedEffect(newest) {
-        if (list.firstVisibleItemIndex in 1..2) scrollToLatest()
+        if (ScrollAnchor.shouldFollow(pinnedToLatest)) list.scrollToItem(0)
     }
     val scrolledUnder by remember { derivedStateOf { list.canScrollForward } }
     val memberNameMap = remember(memberBots) { memberBots.associate { it.id to it.name } }
@@ -699,7 +706,10 @@ private fun Conversation(
                 }
                 if (loadingOlder) item(key = "older", contentType = "older") { Box(Modifier.listMotion(this, still).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(32.dp)) } }
                 if (entries.isEmpty() && !showLive) item(key = "empty", contentType = "empty") {
-                    Empty(bot?.let { "Say hello to ${it.name}" } ?: "Say hello", bot?.description?.ifBlank { null } ?: "Messages you send here go to the computer this phone is paired with.", Modifier.fillMaxWidth())
+                    Column {
+                        Empty(bot?.let { "Say hello to ${it.name}" } ?: "Say hello", bot?.description?.ifBlank { null } ?: "Messages you send here go to the computer this phone is paired with.", Modifier.fillMaxWidth())
+                        PromptCards { prompt -> haptic(Haptic.CONFIRM); ws.send(bot?.id, roomId, threadId, prompt) }
+                    }
                 }
             }
         }
@@ -767,7 +777,7 @@ private fun Conversation(
             away, Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { composerHeight.toDp() } + 8.dp),
             enter = if (still) EnterTransition.None else fadeIn() + scaleIn(initialScale = 0.6f), exit = if (still) ExitTransition.None else fadeOut() + scaleOut(targetScale = 0.6f),
         ) {
-            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { scope.launch { scrollToLatest() } }, size = 48)
+            GlassIconButton(Icons.Rounded.KeyboardArrowDown, "Jump to latest", { pinnedToLatest = true; scope.launch { scrollToLatest() } }, size = 48)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { composerHeight = it.height }.navigationBarsPadding()) {
             SlashCommandPopup(
@@ -792,7 +802,7 @@ private fun Conversation(
                 bot?.id, if (bot == null) roomIdOf(state, threadId) else null, threadId,
                 working = working, online = state.link.takesMessages,
                 placeholder = bot?.let { "Message ${it.name}" } ?: "Message ${roomName ?: "the room"}",
-                onSent = { scope.launch { scrollToLatest() } },
+                onSent = { pinnedToLatest = true; scope.launch { scrollToLatest() } },
                 members = memberBots,
                 model = bot?.model,
                 instances = instances,

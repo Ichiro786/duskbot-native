@@ -85,6 +85,9 @@ import bot.dusk.nativeapp.protocol.sendFeedback
 import bot.dusk.nativeapp.protocol.str
 import bot.dusk.nativeapp.protocol.updateChangelog
 import bot.dusk.nativeapp.protocol.updateCheck
+import bot.dusk.nativeapp.protocol.SyncedVoiceInput
+import bot.dusk.nativeapp.protocol.putVoiceInput
+import bot.dusk.nativeapp.protocol.voiceInput
 import bot.dusk.nativeapp.ui.LocalSnackbar
 import bot.dusk.nativeapp.ui.common.DialogAction
 import bot.dusk.nativeapp.ui.common.Empty
@@ -331,6 +334,25 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val prefs by model.settings.phase3.collectAsStateWithLifecycle(Phase3Prefs())
     val pushStatus by model.pushStatus.collectAsStateWithLifecycle()
+    val workspace by model.workspace.collectAsStateWithLifecycle()
+    LaunchedEffect(workspace?.client) {
+        val client = workspace?.client ?: return@LaunchedEffect
+        runCatching { client.voiceInput() }.getOrNull()?.let { remote ->
+            val local = model.settings.voiceInputSynced()
+            if (local == null || remote.at >= local.at) model.settings.applySyncedVoiceInput(remote)
+        }
+    }
+    fun syncVoice(change: (SyncedVoiceInput) -> SyncedVoiceInput) {
+        scope.launch {
+            val base = model.settings.voiceInputSynced() ?: SyncedVoiceInput(
+                language = prefs.voiceLanguage, cleanupOn = prefs.voiceCleanup,
+                engine = if (prefs.voiceInlineDictation) "system" else "provider",
+            )
+            val next = change(base).copy(at = System.currentTimeMillis())
+            model.settings.applySyncedVoiceInput(next)
+            runCatching { workspace?.client?.putVoiceInput(next) }
+        }
+    }
     var granted by remember { mutableStateOf(false) }
     var importance by remember { mutableIntStateOf(-1) }
     LifecycleResumeEffect(context) {
@@ -347,12 +369,12 @@ fun AdvancedSettingsScreen(model: AppModel, onBack: () -> Unit) {
         SettingRow(
             "Inline streaming dictation",
             "Show speech as you dictate with Android speech recognition",
-            trailing = { Switch(prefs.voiceInlineDictation, { scope.launch { model.settings.setVoiceInlineDictation(it) } }) },
+            trailing = { Switch(prefs.voiceInlineDictation, { on -> syncVoice { it.copy(engine = if (on) "system" else "provider") } }) },
         )
         SettingRow(
             "Clean up dictated text",
             "Send dictated text to your workspace AI for punctuation and cleanup",
-            trailing = { Switch(prefs.voiceCleanup, { scope.launch { model.settings.setVoiceCleanup(it) } }) },
+            trailing = { Switch(prefs.voiceCleanup, { on -> syncVoice { it.copy(cleanupOn = on) } }) },
         )
         SettingRow(
             "Auto-read bot replies",

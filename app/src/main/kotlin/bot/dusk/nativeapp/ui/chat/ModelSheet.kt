@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
@@ -240,6 +241,13 @@ fun ModelSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Model", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) {
+                        haptic(Haptic.TAP); reload++
+                    }.padding(horizontal = 10.dp, vertical = 6.dp).testTag("model.refresh"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp), tint = scheme.primary)
+                    Text("Refresh", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                }
                 if (onManageProviders != null) {
                     Row(
                         Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) {
@@ -370,18 +378,7 @@ fun ModelSheet(
                         )
 
                         val q = search.trim()
-                        val filteredProviders = remember(catalog.ready, q) {
-                            if (q.isEmpty()) catalog.ready
-                            else catalog.ready.mapNotNull { inst ->
-                                val matchesProvider = inst.name.contains(q, ignoreCase = true) || inst.kind.contains(q, ignoreCase = true)
-                                val matchingModels = if (matchesProvider) inst.models else inst.models.filter { opt ->
-                                    opt.label.contains(q, ignoreCase = true) ||
-                                        opt.id.contains(q, ignoreCase = true) ||
-                                        (opt.provider?.contains(q, ignoreCase = true) == true)
-                                }
-                                if (matchingModels.isEmpty()) null else inst.copy(models = matchingModels)
-                            }
-                        }
+                        val filteredProviders = remember(catalog.ready, q) { ModelCatalog.search(catalog.ready, q) }
 
                         val favoritePairs = remember(filteredProviders, starred) {
                             if (starred.isEmpty()) emptyList()

@@ -53,6 +53,7 @@ fun failureText(failure: PairFailure): Pair<String, String> = when (failure) {
     PairFailure.Refused -> "The workspace said no" to "It refused this phone. Make a new code and try again."
     PairFailure.Invalid -> "That isn't a dusk bot code" to "Scan the QR from Phone on the computer, or type its twelve-character code."
     PairFailure.Unsupported -> "This route needs a newer app" to "Try another way to connect, or update the app."
+    PairFailure.NewerApp -> "Update dusk bot to keep chatting" to "This QR code comes from a newer dusk bot than this app knows. Update the app, then scan it again."
 }
 
 internal fun Context.clipboardInput(): Scanned? = runCatching {

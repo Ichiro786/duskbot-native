@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import bot.dusk.nativeapp.protocol.HomeLayout
+import bot.dusk.nativeapp.protocol.SyncedVoiceInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -91,6 +92,7 @@ private object K {
     val restoreLastChat = booleanPreferencesKey("p3.restoreLastChat")
     val dragTimestamps = booleanPreferencesKey("p3.dragTimestamps")
     val sentFeedback = stringPreferencesKey("p3.sentFeedback")
+    val voiceInputSynced = stringPreferencesKey("p3.voiceInputSynced")
 }
 
 internal fun readAppearance(p: Preferences): Appearance {
@@ -199,6 +201,15 @@ class Settings(private val context: Context) {
     suspend fun setVoiceAutoRead(on: Boolean) = context.store.edit { it[K.voiceAutoRead] = on }
     suspend fun setVoiceCleanup(on: Boolean) = context.store.edit { it[K.voiceCleanup] = on }
     suspend fun setVoiceInlineDictation(on: Boolean) = context.store.edit { it[K.voiceInlineDictation] = on }
+    suspend fun voiceInputSynced(): SyncedVoiceInput? = context.store.data.first()[K.voiceInputSynced]?.let {
+        runCatching { SyncedVoiceInput.from(bot.dusk.nativeapp.protocol.WireJson.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject) }.getOrNull()
+    }
+    suspend fun applySyncedVoiceInput(value: SyncedVoiceInput) = context.store.edit {
+        it[K.voiceInputSynced] = value.toJson().toString()
+        it[K.voiceLanguage] = value.language
+        it[K.voiceCleanup] = value.cleanupOn
+        it[K.voiceInlineDictation] = value.engine == "system"
+    }
     suspend fun setRestoreLastChat(on: Boolean) = context.store.edit { it[K.restoreLastChat] = on }
     suspend fun setDragTimestamps(on: Boolean) = context.store.edit { it[K.dragTimestamps] = on }
     suspend fun recordFeedback(entry: String) = context.store.edit { p ->

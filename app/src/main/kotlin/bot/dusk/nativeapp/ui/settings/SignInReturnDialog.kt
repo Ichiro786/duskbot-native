@@ -6,6 +6,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -54,6 +57,7 @@ internal class ReturnSession : ViewModel() {
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var opened = false
+    val manualOpen: Boolean get() = provider == SignIn.PasteCode && name.contains("antigravity", ignoreCase = true)
 
     fun start(client: WorkspaceClient, name: String, initial: McpSignInState? = null,
               provider: SignIn? = null, composio: Boolean = false) {
@@ -176,7 +180,7 @@ internal fun signInReturnDialog(place: String, client: WorkspaceClient?, success
             session.flow = f.copy(phase = "failed")
             return@LaunchedEffect
         }
-        if (!session.opened) { session.opened = true; open() }
+        if (!session.opened && !session.manualOpen) { session.opened = true; open() }
         // Only the workspace knows whether the flow expired. Phone clocks can be ahead.
         while (session.flow === f && !session.busy) {
             delay(2_000)
@@ -215,7 +219,11 @@ internal fun signInReturnDialog(place: String, client: WorkspaceClient?, success
             })
             busy -> { Text("Finishing sign-in…"); LinearProgressIndicator() }
             else -> {
-                Text("Finish signing in with your browser, then return here.")
+                if (session.manualOpen) {
+                    Text("Open Google in your browser or copy the link to sign in with another browser, then paste the code it shows here.")
+                    TextButton(onClick = ::open, modifier = Modifier.testTag("provider.openBrowser")) { Text("Open in browser") }
+                    TextButton(onClick = { f.url?.let { clipboard.setText(AnnotatedString(it)) } }, modifier = Modifier.testTag("provider.copyLink")) { Text("Copy link") }
+                } else Text("Finish signing in with your browser, then return here.")
                 if (f.canPaste) {
                     val code = session.provider == SignIn.PasteCode
                     Text(if (code) "Paste the code shown or the full return URL."
@@ -226,7 +234,7 @@ internal fun signInReturnDialog(place: String, client: WorkspaceClient?, success
                     }
                     SecretField(input, ::change, if (code) "Code or return URL" else "Return URL")
                     TextButton(onClick = { change(runCatching { clipboard.getText()?.text }.getOrNull().orEmpty()) }) { Text("Paste from clipboard") }
-                    TextButton(onClick = ::open) { Text("Open page again") }
+                    if (!session.manualOpen) TextButton(onClick = ::open) { Text("Open page again") }
                 }
                 session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LinearProgressIndicator()
